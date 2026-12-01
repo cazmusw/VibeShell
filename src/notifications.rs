@@ -1,0 +1,611 @@
+use gtk::{gdk, gio, glib, prelude::*};
+use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+const API: &str = "org.freedesktop.Notifications";
+const PATH: &str = "/org/freedesktop/Notifications";
+const BUS: &str = "org.freedesktop.DBus";
+const BUS_PATH: &str = "/org/freedesktop/DBus";
+const VISIBLE: usize = 3;
+const MAX_PENDING: usize = 48;
+const XML: &str = r#"<node><interface name="org.freedesktop.Notifications">
+  <method name="GetCapabilities"><arg name="capabilities" type="as" direction="out"/></method>
+  <method name="GetServerInformation">
+    <arg name="name" type="s" direction="out"/><arg name="vendor" type="s" direction="out"/>
+    <arg name="version" type="s" direction="out"/><arg name="spec_version" type="s" direction="out"/>
+  </method>
+  <method name="Notify">
+    <arg name="app_name" type="s" direction="in"/><arg name="replaces_id" type="u" direction="in"/>
+    <arg name="app_icon" type="s" direction="in"/><arg name="summary" type="s" direction="in"/>
+    <arg name="body" type="s" direction="in"/><arg name="actions" type="as" direction="in"/>
+    <arg name="hints" type="a{sv}" direction="in"/><arg name="expire_timeout" type="i" direction="in"/>
+    <arg name="id" type="u" direction="out"/>
+  </method>
+  <method name="CloseNotification"><arg name="id" type="u" direction="in"/></method>
+  <signal name="NotificationClosed"><arg name="id" type="u"/><arg name="reason" type="u"/></signal>
+  <signal name="ActionInvoked"><arg name="id" type="u"/><arg name="action_key" type="s"/></signal>
+</interface></node>"#;
+
+#[derive(Default)]
+struct Notice {
+    id: u32,
+    sender: String,
+    app: String,
+    icon: Option<String>,
+    summary: String,
+    body: String,
+    actions: Vec<(String, String)>,
+    critical: bool,
+    timeout: Option<Duration>,
+    deadline: Option<Instant>,
+}
+
+#[derive(Default)]
+struct State {
+    next_id: u32,
+    entries: VecDeque<Notice>,
+}
+
+impl State {
+    fn submit(&mut self, mut notice: Notice, replaces: u32) -> (u32, Option<Notice>) {
+        if let Some(original) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == replaces && entry.sender == notice.sender)
+        {
+            notice.id = replaces;
+            *original = notice;
+            return (replaces, None);
+        }
+        let removed = (self.entries.len() >= MAX_PENDING)
+            .then(|| self.entries.remove(VISIBLE).expect("pending notification"));
+        loop {
+            self.next_id = self.next_id.wrapping_add(1).max(1);
+            if self.entries.iter().all(|entry| entry.id != self.next_id) {
+                break;
+            }
+        }
+        notice.id = self.next_id;
+        self.entries.push_back(notice);
+        (self.next_id, removed)
+    }
+
+    fn show(&mut self, now: Instant) {
+        for entry in self.entries.iter_mut().take(VISIBLE) {
+            if let Some(timeout) = entry.timeout {
+                entry.deadline.get_or_insert(now + timeout);
+            }
+        }
+    }
+
+    fn expire(&mut self, now: Instant) -> Vec<Notice> {
+        let mut closed = Vec::new();
+        let mut index = 0;
+        while index < self.entries.len() {
+            if self.entries[index]
+                .deadline
+                .is_some_and(|deadline| deadline <= now)
+            {
+                closed.push(self.entries.remove(index).expect("existing notification"));
+            } else {
+                index += 1;
+            }
+        }
+        closed
+    }
+}
+
+struct Connection {
+    bus: gio::DBusConnection,
+    registration: Option<gio::RegistrationId>,
+    _subscription: gio::SignalSubscription,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if let Some(id) = self.registration.take() {
+            let _ = self.bus.unregister_object(id);
+        }
+    }
+}
+
+pub(crate) struct Notifications {
+    window: gtk::ApplicationWindow,
+    cards: gtk::Box,
+    state: RefCell<State>,
+    connection: RefCell<Option<Connection>>,
+    timer: RefCell<Option<glib::SourceId>>,
+    claiming: Cell<bool>,
+    monitor: RefCell<Option<gdk::Monitor>>,
+    banner_ids: RefCell<Vec<u32>>,
+}
+
+impl Notifications {
+    pub fn start(app: &gtk::Application) -> Rc<Self> {
+        let window = gtk::ApplicationWindow::builder()
+            .application(app)
+            .decorated(false)
+            .default_width(355)
+            .build();
+        window.init_layer_shell();
+        window.set_namespace(Some("mosaic-notifications"));
+        window.set_layer(Layer::Top);
+        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_exclusive_zone(-1);
+        window.set_anchor(Edge::Top, true);
+        window.set_anchor(Edge::Right, true);
+        window.set_margin(Edge::Top, 48);
+        window.set_margin(Edge::Right, 16);
+        window.add_css_class("mosaic-notifications");
+        let cards = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        window.set_child(Some(&cards));
+        let server = Rc::new(Self {
+            window,
+            cards,
+            state: RefCell::default(),
+            connection: RefCell::default(),
+            timer: RefCell::default(),
+            claiming: Cell::default(),
+            monitor: RefCell::default(),
+            banner_ids: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&server);
+        gtk::prelude::WidgetExt::display(&server.window)
+            .monitors()
+            .connect_items_changed(move |_, _, _, _| {
+                if let Some(server) = weak.upgrade() {
+                    server.render();
+                }
+            });
+        let weak = Rc::downgrade(&server);
+        glib::spawn_future_local(async move {
+            let bus = gio::bus_get_future(gio::BusType::Session).await;
+            let Some(server) = weak.upgrade() else { return };
+            let result = bus.and_then(|bus| server.register(bus));
+            match result {
+                Ok(()) => server.claim(),
+                Err(error) => {
+                    crate::diagnostics::event("shell", "notifications_bus_failed", 1);
+                    eprintln!("VibeShell could not start notifications: {error}");
+                }
+            }
+        });
+        server
+    }
+
+    fn register(self: &Rc<Self>, bus: gio::DBusConnection) -> Result<(), glib::Error> {
+        let interface = gio::DBusNodeInfo::for_xml(XML)?
+            .lookup_interface(API)
+            .expect("static XML");
+        let weak = Rc::downgrade(self);
+        let id = bus
+            .register_object(PATH, &interface)
+            .method_call(move |_, sender, _, _, method, params, invocation| {
+                if let Some(server) = weak.upgrade() {
+                    server.call(sender.unwrap_or_default(), method, &params, invocation);
+                } else {
+                    invocation.return_dbus_error(
+                        "org.freedesktop.DBus.Error.Failed",
+                        "Notification server is stopping",
+                    );
+                }
+            })
+            .build()?;
+        let weak = Rc::downgrade(self);
+        let subscription = bus.subscribe_to_signal(
+            Some(BUS),
+            Some(BUS),
+            Some("NameOwnerChanged"),
+            Some(BUS_PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let Some((name, _, new_owner)) =
+                    signal.parameters.get::<(String, String, String)>()
+                else {
+                    return;
+                };
+                if !new_owner.is_empty() {
+                    return;
+                }
+                if let Some(server) = weak.upgrade() {
+                    if name == API {
+                        server.claim();
+                    } else if name.starts_with(':') {
+                        let mut changed = false;
+                        for notice in &mut server.state.borrow_mut().entries {
+                            if notice.sender == name && !notice.actions.is_empty() {
+                                notice.actions.clear();
+                                changed |= server.banner_ids.borrow().contains(&notice.id);
+                            }
+                        }
+                        if changed {
+                            server.repaint();
+                        }
+                    }
+                }
+            },
+        );
+        *self.connection.borrow_mut() = Some(Connection {
+            bus,
+            registration: Some(id),
+            _subscription: subscription,
+        });
+        Ok(())
+    }
+
+    fn bus(&self) -> Option<gio::DBusConnection> {
+        self.connection
+            .borrow()
+            .as_ref()
+            .map(|connection| connection.bus.clone())
+    }
+
+    fn claim(self: &Rc<Self>) {
+        let Some(bus) = self.bus() else { return };
+        if self.claiming.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            // DBUS_NAME_FLAG_DO_NOT_QUEUE. Never replace an external daemon.
+            let reply = bus
+                .call_future(
+                    Some(BUS),
+                    BUS_PATH,
+                    BUS,
+                    "RequestName",
+                    Some(&(API, 4u32).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NO_AUTO_START,
+                    3000,
+                )
+                .await;
+            let Some(server) = weak.upgrade() else { return };
+            server.claiming.set(false);
+            match reply.ok().and_then(|value| value.get::<(u32,)>()) {
+                Some((1 | 4,)) => (),
+                Some((3,)) => {
+                    crate::diagnostics::event("shell", "notification_name_in_use", 1);
+                    eprintln!("VibeShell left notifications with the current D-Bus owner");
+                }
+                _ => crate::diagnostics::event("shell", "notifications_claim_failed", 1),
+            }
+        });
+    }
+
+    fn call(
+        self: &Rc<Self>,
+        sender: &str,
+        method: &str,
+        params: &glib::Variant,
+        inv: gio::DBusMethodInvocation,
+    ) {
+        const INVALID: &str = "org.freedesktop.DBus.Error.InvalidArgs";
+        match method {
+            "GetCapabilities" => inv.return_value(Some(&(vec!["actions", "body"],).to_variant())),
+            "GetServerInformation" => inv.return_value(Some(
+                &("VibeShell", "Mosaic", env!("CARGO_PKG_VERSION"), "1.2").to_variant(),
+            )),
+            "Notify" => {
+                let Some((app, replaces, icon, summary, body, actions, hints, timeout)) = params
+                    .get::<(
+                        String,
+                        u32,
+                        String,
+                        String,
+                        String,
+                        Vec<String>,
+                        HashMap<String, glib::Variant>,
+                        i32,
+                    )>()
+                else {
+                    inv.return_dbus_error(INVALID, "Invalid notification");
+                    return;
+                };
+                let critical = hints.get("urgency").and_then(glib::Variant::get::<u8>) == Some(2);
+                let notice = Notice {
+                    sender: sender.to_owned(),
+                    app: text(&app, 96),
+                    icon: icon_name(&icon),
+                    summary: text(&summary, 200),
+                    body: text(&body, 2048),
+                    critical,
+                    timeout: match timeout {
+                        0 => None,
+                        1.. => Some(Duration::from_millis(timeout as u64)),
+                        _ if critical => None,
+                        _ => Some(Duration::from_secs(5)),
+                    },
+                    actions: actions
+                        .chunks_exact(2)
+                        .take(6)
+                        .filter_map(|pair| {
+                            (!pair[0].is_empty() && pair[0].len() <= 128)
+                                .then(|| (pair[0].clone(), text(&pair[1], 72)))
+                        })
+                        .collect(),
+                    ..Notice::default()
+                };
+                let (id, dropped) = self.state.borrow_mut().submit(notice, replaces);
+                inv.return_value(Some(&(id,).to_variant()));
+                if let Some(dropped) = dropped {
+                    self.closed(&dropped, 4);
+                }
+                if self
+                    .state
+                    .borrow()
+                    .entries
+                    .iter()
+                    .take(VISIBLE)
+                    .any(|entry| entry.id == id)
+                {
+                    self.repaint();
+                } else {
+                    self.render();
+                }
+            }
+            "CloseNotification" => {
+                let target = params.get::<(u32,)>().and_then(|(id,)| {
+                    self.state
+                        .borrow()
+                        .entries
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .map(|entry| (id, entry.sender == sender))
+                });
+                match target {
+                    Some((id, true)) => {
+                        inv.return_value(Some(&().to_variant()));
+                        self.dismiss(id, 3, None);
+                    }
+                    Some((_, false)) => inv.return_dbus_error(
+                        "org.freedesktop.DBus.Error.AccessDenied",
+                        "Another application owns this notification",
+                    ),
+                    None => inv.return_dbus_error(INVALID, "Unknown notification"),
+                }
+            }
+            _ => {
+                inv.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", "Unknown method")
+            }
+        }
+    }
+
+    fn signal(&self, notice: &Notice, signal: &str, params: &glib::Variant) {
+        if let Some(bus) = self.bus() {
+            let _ = bus.emit_signal(Some(&notice.sender), PATH, API, signal, Some(params));
+        }
+    }
+
+    fn closed(&self, notice: &Notice, reason: u32) {
+        self.signal(
+            notice,
+            "NotificationClosed",
+            &(notice.id, reason).to_variant(),
+        );
+    }
+
+    fn dismiss(self: &Rc<Self>, id: u32, reason: u32, action: Option<&str>) {
+        let entry = {
+            let mut state = self.state.borrow_mut();
+            let index = state.entries.iter().position(|entry| entry.id == id);
+            index.and_then(|index| state.entries.remove(index))
+        };
+        if let Some(entry) = entry {
+            if let Some(action) = action.filter(|key| entry.actions.iter().any(|(id, _)| id == key))
+            {
+                self.signal(&entry, "ActionInvoked", &(id, action).to_variant());
+            }
+            self.closed(&entry, reason);
+            self.render();
+        }
+    }
+
+    fn repaint(self: &Rc<Self>) {
+        self.banner_ids.borrow_mut().clear();
+        self.render();
+    }
+
+    fn render(self: &Rc<Self>) {
+        if let Some(timer) = self.timer.borrow_mut().take() {
+            timer.remove();
+        }
+        let now = Instant::now();
+        let mut state = self.state.borrow_mut();
+        for expired in state.expire(now) {
+            self.closed(&expired, 1);
+        }
+        let monitors = gtk::prelude::WidgetExt::display(&self.window).monitors();
+        let monitor = monitors.item(0).and_downcast::<gdk::Monitor>();
+        if *self.monitor.borrow() != monitor {
+            self.window.set_monitor(monitor.as_ref());
+            *self.monitor.borrow_mut() = monitor.clone();
+        }
+        if monitor.is_some() {
+            state.show(now);
+        }
+        let entries = state.entries.iter().take(VISIBLE);
+        let ids: Vec<_> = entries.clone().map(|entry| entry.id).collect();
+        if *self.banner_ids.borrow() != ids {
+            while let Some(child) = self.cards.first_child() {
+                self.cards.remove(&child);
+            }
+            for entry in entries.clone() {
+                self.cards.append(&self.card(entry));
+            }
+            *self.banner_ids.borrow_mut() = ids;
+        }
+        self.window
+            .set_visible(monitor.is_some() && !state.entries.is_empty());
+
+        if let Some(deadline) = entries.filter_map(|entry| entry.deadline).min() {
+            let weak = Rc::downgrade(self);
+            let delay = deadline
+                .saturating_duration_since(now)
+                .max(Duration::from_millis(1));
+            let timer = glib::timeout_add_local_once(delay, move || {
+                if let Some(server) = weak.upgrade() {
+                    server.timer.borrow_mut().take();
+                    server.render();
+                }
+            });
+            *self.timer.borrow_mut() = Some(timer);
+        }
+    }
+
+    fn card(self: &Rc<Self>, entry: &Notice) -> gtk::Box {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        card.add_css_class("mosaic-notification");
+        if entry.critical {
+            card.add_css_class("critical");
+        }
+        let id = entry.id;
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        if let Some(icon) = &entry.icon {
+            let image = gtk::Image::from_icon_name(icon);
+            image.set_pixel_size(18);
+            header.append(&image);
+        }
+        let app = label(
+            if entry.app.is_empty() {
+                "Уведомление"
+            } else {
+                &entry.app
+            },
+            1,
+        );
+        app.add_css_class("dim-label");
+        app.set_hexpand(true);
+        header.append(&app);
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("flat");
+        close.set_tooltip_text(Some("Закрыть уведомление"));
+        let weak = Rc::downgrade(self);
+        close.connect_clicked(move |_| {
+            if let Some(server) = weak.upgrade() {
+                server.dismiss(id, 2, None);
+            }
+        });
+        header.append(&close);
+        card.append(&header);
+        let summary = label(&entry.summary, 2);
+        summary.add_css_class("heading");
+        if entry.actions.iter().any(|(action, _)| action == "default") {
+            let open = gtk::Button::new();
+            open.add_css_class("flat");
+            open.set_child(Some(&summary));
+            self.action(&open, id, "default");
+            card.append(&open);
+        } else {
+            card.append(&summary);
+        }
+        if !entry.body.is_empty() {
+            card.append(&label(&entry.body, 4));
+        }
+        for (action, name) in entry
+            .actions
+            .iter()
+            .filter(|(action, _)| action != "default")
+        {
+            let button = gtk::Button::new();
+            button.set_child(Some(&label(
+                if name.is_empty() {
+                    "Выполнить"
+                } else {
+                    name
+                },
+                1,
+            )));
+            self.action(&button, id, action);
+            card.append(&button);
+        }
+        card
+    }
+
+    fn action(self: &Rc<Self>, button: &gtk::Button, id: u32, key: &str) {
+        let key = key.to_owned();
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(server) = weak.upgrade() {
+                server.dismiss(id, 2, Some(&key));
+            }
+        });
+    }
+}
+
+fn label(text: &str, lines: i32) -> gtk::Label {
+    let label = gtk::Label::new(Some(text));
+    label.set_xalign(0.);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.set_lines(lines);
+    label.set_max_width_chars(40);
+    label
+}
+
+fn text(input: &str, chars: usize) -> String {
+    input.chars().filter(|c| {
+        (*c == '\n' || !c.is_control()) &&
+        !matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    }).take(chars).collect()
+}
+
+fn icon_name(icon: &str) -> Option<String> {
+    (!icon.is_empty()
+        && icon.len() <= 96
+        && icon
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_')))
+    .then(|| icon.to_owned())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice(sender: &str, timeout: Option<Duration>) -> Notice {
+        Notice {
+            sender: sender.into(),
+            timeout,
+            ..Notice::default()
+        }
+    }
+
+    #[test]
+    fn replaces_only_the_owners_notice_and_restarts_its_timer() {
+        let start = Instant::now();
+        let mut state = State::default();
+        let duration = Some(Duration::from_secs(5));
+        let (original, _) = state.submit(notice(":1.2", duration), 0);
+        state.show(start);
+        let (other, _) = state.submit(notice(":1.3", duration), original);
+        assert_ne!(other, original);
+        let (updated, _) = state.submit(notice(":1.2", duration), original);
+        assert_eq!(updated, original);
+        state.show(start + Duration::from_secs(2));
+        assert!(state.expire(start + Duration::from_secs(5)).is_empty());
+        assert_eq!(state.expire(start + Duration::from_secs(7)).len(), 2);
+    }
+
+    #[test]
+    fn queued_notifications_start_their_timeout_when_promoted() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let interval = Duration::from_secs(5);
+        for _ in 0..VISIBLE + 1 {
+            state.submit(notice(":1.2", Some(interval)), 0);
+        }
+        state.show(now);
+        assert_eq!(state.expire(now + interval).len(), VISIBLE);
+        state.show(now + interval);
+        assert_eq!(state.entries.len(), 1);
+        assert!(state.expire(now + interval).is_empty());
+        assert_eq!(state.expire(now + interval * 2).len(), 1);
+    }
+}

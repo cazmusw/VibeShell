@@ -35,6 +35,7 @@ struct View {
     appearance_style: Cell<(u32, u32, SymbolicIconWeight)>,
     trash: Rc<crate::trash::Trash>,
     tray: Rc<crate::tray_ui::Tray>,
+    _notifications: Rc<crate::notifications::Notifications>,
     panels: RefCell<Vec<crate::panel::Panel>>,
     status_text: RefCell<String>,
     primary_dock: RefCell<Rc<DockView>>,
@@ -3338,6 +3339,7 @@ pub fn run(
             }
         }),
         tray: crate::tray_ui::Tray::new(),
+        _notifications: crate::notifications::Notifications::start(app),
         panels: RefCell::new(Vec::new()),
         status_text: RefCell::new(error.unwrap_or("").into()),
         primary_dock: RefCell::new(DockView::new(app)),

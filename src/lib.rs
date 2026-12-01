@@ -30,6 +30,8 @@ mod media_ui;
 pub mod network;
 #[cfg(feature = "desktop")]
 mod network_ui;
+#[cfg(feature = "desktop")]
+mod notifications;
 pub mod power;
 #[cfg(feature = "desktop")]
 mod power_ui;

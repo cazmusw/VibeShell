@@ -21,6 +21,7 @@ p.add_argument('--tray-external',action='store_true')
 p.add_argument('--overflow',action='store_true')
 p.add_argument('--calendar',action='store_true')
 p.add_argument('--control-center',action='store_true')
+p.add_argument('--notifications',action='store_true')
 p.add_argument('--launcher-check', action='store_true')
 p.add_argument('--alt-tab')
 p.add_argument('--files')
@@ -52,6 +53,8 @@ p.add_argument('--pointer')
 p.add_argument('--randr')
 p.add_argument('--scale',type=float,default=1)
 a=p.parse_args()
+if a.notifications and not (a.pointer and a.grim):
+    p.error('--notifications requires --pointer and --grim')
 if not a.inside:
     with tempfile.TemporaryDirectory(prefix='mosaic-private-bus-') as bus_dir:
         config=Path(bus_dir)/'bus.conf'
@@ -114,7 +117,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
     env['XDG_STATE_HOME'] = str(root/'state')
     if a.files:
         env['PATH'] = f'{Path(a.files).parent}:{env["PATH"]}'
-    if a.control_center or a.wifi_fixture or a.bluetooth_fixture or a.brightness_fixture or a.power_fixture:
+    if a.control_center or a.notifications or a.wifi_fixture or a.bluetooth_fixture or a.brightness_fixture or a.power_fixture:
         env['DBUS_SYSTEM_BUS_ADDRESS']=env['DBUS_SESSION_BUS_ADDRESS']
     if a.bluetooth_fixture:
         env['MOSAIC_BLUETOOTH_PAIRING']='1'
@@ -177,8 +180,13 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             fixture_path=root/'audio-hardware.json'
             initial_state(fixture_path)
             env['MOSAIC_HARDWARE_FIXTURE']=str(fixture_path)
+        if a.notifications:
+            from notifications_check import NotificationCheck
+            notifications = NotificationCheck(env['DBUS_SESSION_BUS_ADDRESS'])
         backend=spawn(a.services);ui=spawn(a.shell)
         wait(lambda:bus('org.mosaic.Shell1','/org/mosaic/Shell1','org.mosaic.Shell1','GetHealth').returncode==0)
+        if a.notifications:
+            notifications.run(a, env, children, wait)
         if a.dock_behavior:
             wait(lambda:tomllib.loads(ctl('dock','state').stdout)['width']>0)
             assert tomllib.loads(ctl('dock','state').stdout)['layout_revision']>0, 'Empty Dock did not construct its Applications button'

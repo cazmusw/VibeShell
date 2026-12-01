@@ -93,3 +93,23 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 .panel-tray-more > button:hover, .panel-tray-more > button:checked { background: #36475e; }
 .light .panel-tray-more > button { color: #172438; }
 .light .panel-tray-more > button:hover, .light .panel-tray-more > button:checked { background: #d5e1f2; }
+
+.mosaic-notifications {
+    background-color: transparent;
+}
+
+.mosaic-notification {
+    padding: 10px 12px;
+    background-color: #202936;
+    color: #eef4fa;
+    border: 1px solid #485b71;
+    border-radius: 12px;
+}
+
+.mosaic-notification.critical {
+    border-color: #e48a79;
+}
+
+.mosaic-notification button {
+    color: inherit;
+}
