@@ -28,6 +28,7 @@
         MOSAIC_GTK_ICON_DIR = "${pkgs.adwaita-icon-theme}/share/icons";
         MOSAIC_GTK_SCHEMA_DIR = "${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}/glib-2.0/schemas";
         MOSAIC_GRIM = "${pkgs.grim}/bin/grim";
+        MOSAIC_SWAYLOCK = "${pkgs.swaylock}/bin/swaylock";
         buildFeatures = [ "desktop" ];
         checkFeatures = [ "desktop" ];
         postBuild = ''

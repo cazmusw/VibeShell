@@ -34,6 +34,8 @@ pub mod power;
 #[cfg(feature = "desktop")]
 mod power_ui;
 pub mod process;
+#[cfg(feature = "desktop")]
+mod session_actions;
 pub mod settings;
 pub mod temperatures;
 #[cfg(feature = "desktop")]

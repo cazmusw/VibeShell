@@ -2748,6 +2748,9 @@ impl View {
             });
             header.pack_start(&back);
         }
+        if let Some(header) = body.first_child().and_downcast::<gtk::HeaderBar>() {
+            crate::session_actions::attach(&header, &body);
+        }
         let pane = crate::power_ui::PowerPane::new();
         body.append(&pane.widget);
         self.power_pane.replace(Some(pane));
