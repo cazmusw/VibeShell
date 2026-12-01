@@ -67,6 +67,8 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 .mosaic-window.light searchentry { background: #ffffff; color: #172438; border-color: #617b9e; }
 .light .mosaic-popup contents { background: #eef2f8; color: #172438; border-color: #8394ac; }
 .light .mosaic-popup button { background: #e0e8f4; color: #172438; }
+.mosaic-window button.session-confirm.destructive-action { background: #a83b45; color: #fff; border-color: #b94a53; }
+.mosaic-window button.session-confirm.destructive-action:hover { background: #98323b; }
 
 .tray-item { padding: 1px 4px; min-height: 24px; min-width: 24px; border-radius: 6px; }
 .tray-item.attention { background: #665023; border: 1px solid #e0b255; }

@@ -1,9 +1,20 @@
 use gtk::{gio, glib, prelude::*};
-use std::{cell::Cell, ffi::OsStr, future::Future, rc::Rc, time::Duration};
+use std::{
+    cell::Cell,
+    ffi::OsStr,
+    future::Future,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::Duration,
+};
 
 const LOGIN: &str = "org.freedesktop.login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 const PATH: &str = "/org/freedesktop/login1";
+const SYSTEMD: &str = "org.freedesktop.systemd1";
+const SYSTEMD_PATH: &str = "/org/freedesktop/systemd1";
+const SYSTEMD_MANAGER: &str = "org.freedesktop.systemd1.Manager";
+const COMPOSITOR_UNIT: &str = "wayland-wm@labwc.desktop.service";
 const LOCKER: &str = match option_env!("MOSAIC_SWAYLOCK") {
     Some(path) => path,
     None => "swaylock",
@@ -11,6 +22,35 @@ const LOCKER: &str = match option_env!("MOSAIC_SWAYLOCK") {
 
 thread_local! {
     static LOCK_PENDING: Cell<bool> = const { Cell::new(false) };
+    static ACTION_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+#[derive(Clone, Copy)]
+enum Action {
+    Lock,
+    Sleep,
+    Logout,
+    Reboot,
+    PowerOff,
+}
+
+impl Action {
+    fn power_methods(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Sleep => ("CanSuspend", "Suspend"),
+            Self::Reboot => ("CanReboot", "Reboot"),
+            Self::PowerOff => ("CanPowerOff", "PowerOff"),
+            Self::Lock | Self::Logout => unreachable!("not a logind power action"),
+        }
+    }
+
+    async fn execute(self, socket: Option<&Path>) -> Result<(), Failure> {
+        match self {
+            Self::Lock => lock().await,
+            Self::Logout => logout(socket.ok_or(Failure::LogoutUnavailable)?).await,
+            Self::Sleep | Self::Reboot | Self::PowerOff => power(self).await,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18,10 +58,12 @@ enum Failure {
     LockerUnavailable,
     LockInProgress,
     LockUnconfirmed,
-    SleepUnavailable,
-    SleepNeedsAuthorization,
-    SleepInhibited,
-    SleepRejected,
+    PowerUnavailable,
+    PowerNeedsAuthorization,
+    PowerInhibited,
+    PowerRejected,
+    LogoutUnavailable,
+    LogoutRejected,
 }
 
 impl Failure {
@@ -30,12 +72,14 @@ impl Failure {
             Self::LockerUnavailable => "Не удалось запустить swaylock",
             Self::LockInProgress => "Предыдущий запрос блокировки ещё выполняется",
             Self::LockUnconfirmed => "swaylock не подтвердил блокировку",
-            Self::SleepUnavailable => "Сон недоступен в текущей сессии",
-            Self::SleepNeedsAuthorization => {
-                "Для сна нужна дополнительная авторизация. Запрос сна отменён."
+            Self::PowerUnavailable => "Действие недоступно в текущем сеансе",
+            Self::PowerNeedsAuthorization => {
+                "Система требует дополнительную авторизацию для этого действия"
             }
-            Self::SleepInhibited => "Сон заблокирован другим приложением или системной службой",
-            Self::SleepRejected => "Система отклонила запрос сна или не подтвердила его",
+            Self::PowerInhibited => "Действие заблокировано приложением или системной службой",
+            Self::PowerRejected => "Система отклонила запрос или не подтвердила его",
+            Self::LogoutUnavailable => "Выход доступен в сеансе Labwc, запущенном через UWSM",
+            Self::LogoutRejected => "Не удалось завершить сеанс Labwc",
         }
     }
 }
@@ -80,8 +124,15 @@ async fn lock() -> Result<(), Failure> {
     confirmed.then_some(()).ok_or(Failure::LockUnconfirmed)
 }
 
-fn allowed_to_sleep(response: &str) -> bool {
-    response == "yes"
+fn check_power_permission(response: &str) -> Result<(), Failure> {
+    match response {
+        "yes" => Ok(()),
+        "inhibited" | "inhibitor-blocked" | "challenge-inhibitor-blocked" => {
+            Err(Failure::PowerInhibited)
+        }
+        "challenge" => Err(Failure::PowerNeedsAuthorization),
+        _ => Err(Failure::PowerUnavailable),
+    }
 }
 
 async fn after_lock<F: Future<Output = Result<(), Failure>>>(
@@ -110,35 +161,102 @@ async fn logind_call(
     .await
 }
 
-async fn sleep() -> Result<(), Failure> {
+async fn power(action: Action) -> Result<(), Failure> {
+    let (capability, method) = action.power_methods();
     let bus = gio::bus_get_future(gio::BusType::System)
         .await
-        .map_err(|_| Failure::SleepUnavailable)?;
-    let (status,) = logind_call(&bus, "CanSuspend", None)
+        .map_err(|_| Failure::PowerUnavailable)?;
+    let (status,) = logind_call(&bus, capability, None)
         .await
         .ok()
         .and_then(|result| result.get::<(String,)>())
-        .ok_or(Failure::SleepUnavailable)?;
-    if !allowed_to_sleep(&status) {
-        return Err(match status.as_str() {
-            "inhibited" | "inhibitor-blocked" | "challenge-inhibitor-blocked" => {
-                Failure::SleepInhibited
-            }
-            "challenge" => Failure::SleepNeedsAuthorization,
-            _ => Failure::SleepUnavailable,
-        });
-    }
-    after_lock(lock(), || async {
-        // An authorization prompt cannot be answered through a locked screen.
-        logind_call(&bus, "Suspend", Some(&(false,).to_variant()))
+        .ok_or(Failure::PowerUnavailable)?;
+    check_power_permission(&status)?;
+    let request = || async {
+        logind_call(&bus, method, Some(&(false,).to_variant()))
             .await
             .map(|_| ())
-            .map_err(|_| Failure::SleepRejected)
-    })
-    .await
+            .map_err(|_| Failure::PowerRejected)
+    };
+    if matches!(action, Action::Sleep) {
+        after_lock(lock(), request).await
+    } else {
+        request().await
+    }
 }
 
-pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box) {
+fn matches_compositor_pid(main_pid: u32, peer_pid: i32) -> bool {
+    main_pid != 0 && u32::try_from(peer_pid) == Ok(main_pid)
+}
+
+async fn logout(socket: &Path) -> Result<(), Failure> {
+    let client = gio::SocketClient::new();
+    client.set_enable_proxy(false);
+    client.set_timeout(2);
+    let connection = client
+        .connect_future(&gio::UnixSocketAddress::new(socket))
+        .await
+        .map_err(|_| Failure::LogoutUnavailable)?;
+    let peer = connection
+        .socket()
+        .credentials()
+        .and_then(|credentials| credentials.unix_pid())
+        .map_err(|_| Failure::LogoutUnavailable)?;
+    let bus = gio::bus_get_future(gio::BusType::Session)
+        .await
+        .map_err(|_| Failure::LogoutUnavailable)?;
+    let (unit,) = bus
+        .call_future(
+            Some(SYSTEMD),
+            SYSTEMD_PATH,
+            SYSTEMD_MANAGER,
+            "GetUnit",
+            Some(&(COMPOSITOR_UNIT,).to_variant()),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            3000,
+        )
+        .await
+        .ok()
+        .and_then(|reply| reply.get::<(glib::variant::ObjectPath,)>())
+        .ok_or(Failure::LogoutUnavailable)?;
+    let main_pid = bus
+        .call_future(
+            Some(SYSTEMD),
+            unit.as_str(),
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            Some(&("org.freedesktop.systemd1.Service", "MainPID").to_variant()),
+            None,
+            gio::DBusCallFlags::NO_AUTO_START,
+            3000,
+        )
+        .await
+        .ok()
+        .and_then(|reply| reply.get::<(glib::Variant,)>())
+        .and_then(|(pid,)| pid.get::<u32>())
+        .ok_or(Failure::LogoutUnavailable)?;
+    // The local socket must belong to this unit, even if a nested compositor
+    // has overwritten the user manager's exported Wayland environment.
+    if !matches_compositor_pid(main_pid, peer) {
+        return Err(Failure::LogoutUnavailable);
+    }
+    bus.call_future(
+        Some(SYSTEMD),
+        SYSTEMD_PATH,
+        SYSTEMD_MANAGER,
+        "StopUnit",
+        Some(&(COMPOSITOR_UNIT, "fail").to_variant()),
+        None,
+        gio::DBusCallFlags::NO_AUTO_START,
+        3000,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|_| Failure::LogoutRejected)
+}
+
+pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box, socket: Option<PathBuf>) {
     // Keep the confirmation on the layer surface that already owns keyboard focus.
     let prompt = gtk::Box::new(gtk::Orientation::Vertical, 8);
     prompt.set_margin_top(12);
@@ -153,6 +271,7 @@ pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box) {
     controls.set_halign(gtk::Align::End);
     let cancel = gtk::Button::with_label("Отмена");
     let confirm = gtk::Button::new();
+    confirm.add_css_class("session-confirm");
     controls.append(&cancel);
     controls.append(&confirm);
     prompt.append(&controls);
@@ -165,25 +284,49 @@ pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box) {
     notice.set_visible(false);
     body.append(&notice);
 
-    let selected = Rc::new(Cell::new(None::<bool>));
-    let busy = Rc::new(Cell::new(false));
-    for (suspend, label, title) in [
+    let selected = Rc::new(Cell::new(None::<Action>));
+    let menu = gtk::MenuButton::builder().label("Сеанс").build();
+    let popover = gtk::Popover::new();
+    popover.add_css_class("mosaic-popup");
+    let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    popover.set_child(Some(&items));
+    menu.set_popover(Some(&popover));
+    header.pack_end(&menu);
+    for (action, label, title) in [
+        (Action::Lock, "Блокировка", "Заблокировать экран?"),
         (
-            true,
+            Action::Sleep,
             "Сон",
             "Заблокировать экран и перевести компьютер в сон?",
         ),
-        (false, "Блокировка", "Заблокировать экран?"),
+        (
+            Action::Logout,
+            "Выйти из сеанса",
+            "Завершить сеанс? Открытые приложения закроются.",
+        ),
+        (
+            Action::Reboot,
+            "Перезагрузить",
+            "Перезагрузить компьютер? Открытые приложения закроются.",
+        ),
+        (
+            Action::PowerOff,
+            "Выключить",
+            "Выключить компьютер? Открытые приложения закроются.",
+        ),
     ] {
         let button = gtk::Button::with_label(label);
-        header.pack_end(&button);
+        items.append(&button);
         let selected = selected.clone();
-        let busy = busy.clone();
+        let popover = popover.downgrade();
         let prompt = prompt.downgrade();
         let question = question.downgrade();
         let confirm = confirm.downgrade();
         let cancel = cancel.downgrade();
         button.connect_clicked(move |_| {
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
             let (Some(prompt), Some(question), Some(confirm), Some(cancel)) = (
                 prompt.upgrade(),
                 question.upgrade(),
@@ -192,10 +335,15 @@ pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box) {
             ) else {
                 return;
             };
-            if !busy.get() {
-                selected.set(Some(suspend));
+            if !ACTION_PENDING.with(Cell::get) {
+                selected.set(Some(action));
                 question.set_text(title);
                 confirm.set_label(label);
+                if matches!(action, Action::Logout | Action::Reboot | Action::PowerOff) {
+                    confirm.add_css_class("destructive-action");
+                } else {
+                    confirm.remove_css_class("destructive-action");
+                }
                 prompt.set_visible(true);
                 cancel.grab_focus();
             }
@@ -213,7 +361,7 @@ pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box) {
     let prompt = prompt.downgrade();
     let notice = notice.downgrade();
     confirm.connect_clicked(move |_| {
-        let Some(suspend) = selected.take() else {
+        let Some(action) = selected.take() else {
             return;
         };
         let (Some(prompt), Some(notice)) = (prompt.upgrade(), notice.upgrade()) else {
@@ -221,12 +369,14 @@ pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box) {
         };
         prompt.set_visible(false);
         notice.set_visible(false);
-        busy.set(true);
-        let busy = busy.clone();
+        if ACTION_PENDING.with(|pending| pending.replace(true)) {
+            return;
+        }
         let notice = notice.downgrade();
+        let socket = socket.clone();
         glib::spawn_future_local(async move {
-            let result = if suspend { sleep().await } else { lock().await };
-            busy.set(false);
+            let result = action.execute(socket.as_deref()).await;
+            ACTION_PENDING.with(|pending| pending.set(false));
             if let Err(failure) = result {
                 crate::diagnostics::event("shell", "session_action_failed", 1);
                 if let Some(notice) = notice.upgrade() {
@@ -242,6 +392,24 @@ pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box) {
 mod tests {
     use super::*;
     use std::{cell::Cell, future::ready};
+
+    #[test]
+    fn each_confirmed_power_action_has_its_own_capability_check() {
+        assert_eq!(Action::Sleep.power_methods(), ("CanSuspend", "Suspend"));
+        assert_eq!(Action::Reboot.power_methods(), ("CanReboot", "Reboot"));
+        assert_eq!(
+            Action::PowerOff.power_methods(),
+            ("CanPowerOff", "PowerOff")
+        );
+    }
+
+    #[test]
+    fn logout_requires_the_pid_of_the_managed_compositor() {
+        assert!(matches_compositor_pid(1423, 1423));
+        assert!(!matches_compositor_pid(1423, 1424));
+        assert!(!matches_compositor_pid(0, 0));
+        assert!(!matches_compositor_pid(u32::MAX, -1));
+    }
 
     #[test]
     fn only_a_newline_acknowledges_lock() {
@@ -269,16 +437,24 @@ mod tests {
             || {
                 assert_eq!(calls.get(), 1);
                 calls.set(2);
-                ready(Err(Failure::SleepRejected))
+                ready(Err(Failure::PowerRejected))
             },
         ));
-        assert_eq!(outcome, Err(Failure::SleepRejected));
+        assert_eq!(outcome, Err(Failure::PowerRejected));
         assert_eq!(calls.get(), 2);
     }
 
     #[test]
-    fn sleep_requires_permission_without_a_prompt() {
-        assert!(allowed_to_sleep("yes"));
+    fn power_actions_require_permission_without_a_prompt() {
+        assert_eq!(check_power_permission("yes"), Ok(()));
+        assert_eq!(
+            check_power_permission("challenge"),
+            Err(Failure::PowerNeedsAuthorization)
+        );
+        assert_eq!(
+            check_power_permission("inhibitor-blocked"),
+            Err(Failure::PowerInhibited)
+        );
         for response in [
             "no",
             "na",
@@ -287,7 +463,7 @@ mod tests {
             "inhibitor-blocked",
             "",
         ] {
-            assert!(!allowed_to_sleep(response));
+            assert!(check_power_permission(response).is_err());
         }
     }
 }

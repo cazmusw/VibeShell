@@ -167,7 +167,7 @@
           --probe ${layerProbe}/bin/layer-smoke --pointer ${pointerFixture}/bin/mosaic-pointer-fixture \
           --control-center --wtype ${pkgs.wtype}/bin/wtype --grim ${pkgs.grim}/bin/grim --report $out/vertical.json
       '';
-      notificationsCheck = pkgs.runCommand "mosaic-notifications" {
+      desktopBusCheck = kind: pkgs.runCommand "mosaic-${kind}" {
         nativeBuildInputs = [
           (pkgs.python3.withPackages (ps: [ ps.pygobject3 ]))
           pkgs.gobject-introspection pkgs.dbus pkgs.systemd
@@ -181,8 +181,10 @@
           --shell ${tools}/bin/mosaic-shell --services ${tools}/bin/mosaic-services \
           --ctl ${tools}/bin/shellctl --probe ${layerProbe}/bin/layer-smoke \
           --pointer ${pointerFixture}/bin/mosaic-pointer-fixture \
-          --notifications --grim ${pkgs.grim}/bin/grim --report $out/vertical.json
+          --${kind} --grim ${pkgs.grim}/bin/grim --report $out/vertical.json
       '';
+      notificationsCheck = desktopBusCheck "notifications";
+      sessionActionsCheck = desktopBusCheck "session-actions";
       audioCheck = pkgs.runCommand "mosaic-audio-and-interrupt" {
         nativeBuildInputs = [ pkgs.python3 pkgs.dbus pkgs.systemd ];
         FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
@@ -389,7 +391,7 @@
       };
     in {
       packages.${system} = { default = tools; shellctl = tools; layer-smoke = layerProbe; labwc-headless = headlessLabwc; };
-      checks.${system} = { inherit tools; layer-build = layerProbe; scales = scaleCheck; vertical = verticalCheck; monitors = monitorCheck; dock-cards = cardsCheck; dock-edges = edgeCheck; desktop-drop = dropCheck; dock-trash = trashCheck; panel-calendar = calendarCheck; control-center = controlCenterCheck; notifications = notificationsCheck; audio = audioCheck; wifi = wifiCheck; bluetooth = bluetoothCheck; brightness = brightnessCheck; power = powerCheck; temperatures = temperaturesCheck; alt-tab = altTabCheck; files = filesCheck; panel-overflow = overflowCheck; tray-registry = trayRegistry; home-manager = homeConfig.activationPackage; }
+      checks.${system} = { inherit tools; layer-build = layerProbe; scales = scaleCheck; vertical = verticalCheck; monitors = monitorCheck; dock-cards = cardsCheck; dock-edges = edgeCheck; desktop-drop = dropCheck; dock-trash = trashCheck; panel-calendar = calendarCheck; control-center = controlCenterCheck; notifications = notificationsCheck; session-actions = sessionActionsCheck; audio = audioCheck; wifi = wifiCheck; bluetooth = bluetoothCheck; brightness = brightnessCheck; power = powerCheck; temperatures = temperaturesCheck; alt-tab = altTabCheck; files = filesCheck; panel-overflow = overflowCheck; tray-registry = trayRegistry; home-manager = homeConfig.activationPackage; }
         // lib.mapAttrs' (scale: check: lib.nameValuePair "dock-${scale}" check) dockChecks
         // lib.mapAttrs' (mode: check: lib.nameValuePair "tray-${mode}" check) trayChecks
         // lib.mapAttrs' (scale: check: lib.nameValuePair "menu-${scale}" check) menuChecks;

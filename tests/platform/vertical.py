@@ -22,6 +22,7 @@ p.add_argument('--overflow',action='store_true')
 p.add_argument('--calendar',action='store_true')
 p.add_argument('--control-center',action='store_true')
 p.add_argument('--notifications',action='store_true')
+p.add_argument('--session-actions',action='store_true')
 p.add_argument('--launcher-check', action='store_true')
 p.add_argument('--alt-tab')
 p.add_argument('--files')
@@ -55,6 +56,8 @@ p.add_argument('--scale',type=float,default=1)
 a=p.parse_args()
 if a.notifications and not (a.pointer and a.grim):
     p.error('--notifications requires --pointer and --grim')
+if a.session_actions and not (a.pointer and a.grim):
+    p.error('--session-actions requires --pointer and --grim')
 if not a.inside:
     with tempfile.TemporaryDirectory(prefix='mosaic-private-bus-') as bus_dir:
         config=Path(bus_dir)/'bus.conf'
@@ -117,7 +120,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
     env['XDG_STATE_HOME'] = str(root/'state')
     if a.files:
         env['PATH'] = f'{Path(a.files).parent}:{env["PATH"]}'
-    if a.control_center or a.notifications or a.wifi_fixture or a.bluetooth_fixture or a.brightness_fixture or a.power_fixture:
+    if a.control_center or a.notifications or a.session_actions or a.wifi_fixture or a.bluetooth_fixture or a.brightness_fixture or a.power_fixture:
         env['DBUS_SYSTEM_BUS_ADDRESS']=env['DBUS_SESSION_BUS_ADDRESS']
     if a.bluetooth_fixture:
         env['MOSAIC_BLUETOOTH_PAIRING']='1'
@@ -303,6 +306,9 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         if a.power_fixture:
             from power_check import run
             run(a,env,ctl,wait,spawn)
+        if a.session_actions:
+            from session_actions_check import run
+            run(a, env, ctl, wait, compositor.pid)
         ui.kill();ui.wait(timeout=5);assert backend.poll() is None
         ui=spawn(a.shell)
         wait(lambda:bus('org.mosaic.Shell1','/org/mosaic/Shell1','org.mosaic.Shell1','GetHealth').returncode==0)

@@ -31,6 +31,7 @@ struct AppEntry {
 }
 struct View {
     app: gtk::Application,
+    session_socket: Option<PathBuf>,
     appearance_css: gtk::CssProvider,
     appearance_style: Cell<(u32, u32, SymbolicIconWeight)>,
     trash: Rc<crate::trash::Trash>,
@@ -2750,7 +2751,7 @@ impl View {
             header.pack_start(&back);
         }
         if let Some(header) = body.first_child().and_downcast::<gtk::HeaderBar>() {
-            crate::session_actions::attach(&header, &body);
+            crate::session_actions::attach(&header, &body, self.session_socket.clone());
         }
         let pane = crate::power_ui::PowerPane::new();
         body.append(&pane.widget);
@@ -3272,6 +3273,7 @@ pub fn run(
     app: &gtk::Application,
     commands: async_channel::Receiver<Command>,
     shared: Shared,
+    session_socket: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !gtk4_layer_shell::is_supported() {
         return Err("wlr-layer-shell unavailable".into());
@@ -3326,6 +3328,7 @@ pub fn run(
     apps.sort_by_key(|a| a.name.to_lowercase());
     let view = Rc::new_cyclic(|owner: &std::rc::Weak<View>| View {
         app: app.clone(),
+        session_socket,
         appearance_css,
         appearance_style: Cell::default(),
         trash: crate::trash::Trash::new({

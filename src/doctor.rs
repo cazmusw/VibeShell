@@ -27,7 +27,7 @@ pub fn name_owned(listing: &str, name: &str) -> bool {
         .any(|line| line.split_whitespace().next() == Some(name))
 }
 
-fn socket_path() -> Result<PathBuf, &'static str> {
+pub fn socket_path() -> Result<PathBuf, &'static str> {
     if env::var_os("WAYLAND_SOCKET").is_some() {
         return Err(
             "WAYLAND_SOCKET задан: наследуемый fd не используется диагностикой; задайте WAYLAND_DISPLAY",

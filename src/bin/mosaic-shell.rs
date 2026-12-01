@@ -18,6 +18,8 @@ fn main() -> glib::ExitCode {
     }
     diagnostics::install_panic_hook("shell");
     diagnostics::event("shell", "start", 0);
+    // GTK may consume WAYLAND_SOCKET when connecting through an inherited fd.
+    let session_socket = mosaic_shell_tools::doctor::socket_path().ok();
     let app = gtk::Application::builder()
         .application_id("org.mosaic.Shell.Ui")
         .flags(gio::ApplicationFlags::NON_UNIQUE)
@@ -35,7 +37,9 @@ fn main() -> glib::ExitCode {
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let failure = failed.clone();
     app.connect_activate(move |app| {
-        if let Err(e) = mosaic_shell_tools::ui::run(app, rx.clone(), shared.clone()) {
+        if let Err(e) =
+            mosaic_shell_tools::ui::run(app, rx.clone(), shared.clone(), session_socket.clone())
+        {
             failure.set(true);
             diagnostics::event("shell", "ui_start_failed", 1);
             eprintln!("Mosaic UI startup failed: {e}");
