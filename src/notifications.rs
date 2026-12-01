@@ -325,10 +325,8 @@ impl Notifications {
                     actions: actions
                         .chunks_exact(2)
                         .take(6)
-                        .filter_map(|pair| {
-                            (!pair[0].is_empty() && pair[0].len() <= 128)
-                                .then(|| (pair[0].clone(), text(&pair[1], 72)))
-                        })
+                        .filter(|pair| !pair[0].is_empty() && pair[0].len() <= 128)
+                        .map(|pair| (pair[0].clone(), text(&pair[1], 72)))
                         .collect(),
                     ..Notice::default()
                 };
