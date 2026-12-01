@@ -152,6 +152,7 @@ fn shortcut(item: PanelItem) -> Option<(&'static str, &'static str)> {
         PanelItem::Dock => ("Настройки Dock", "video-display-symbolic"),
         PanelItem::Temperatures => ("Температуры", "temperature-symbolic"),
         PanelItem::Power => ("Питание", "battery-symbolic"),
+        PanelItem::Media => ("Медиа", "media-playback-start-symbolic"),
         _ => return None,
     })
 }

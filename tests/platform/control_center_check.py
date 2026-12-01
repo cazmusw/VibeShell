@@ -1,10 +1,12 @@
-"""Exercise quick appearance controls and panel shortcuts in a private Labwc session."""
+"""Exercise appearance, panel shortcuts, and media controls in a private Labwc session."""
 
 import json
 from pathlib import Path
 import re
 import select
+import signal
 import subprocess
+import sys
 import time
 import tomllib
 
@@ -133,6 +135,7 @@ def run(args, env, processes, ctl, wait, config_file):
         "brightness": "brightness",
         "audio": "audio",
         "power": "power",
+        "media": "media",
         "appearance": "settings",
         "dock": "settings",
     }
@@ -150,6 +153,121 @@ def run(args, env, processes, ctl, wait, config_file):
     open_first("audio")
     set_panel(["audio", "wifi", *base_order], ["audio", *base_hidden])
     open_first("wifi")
+
+    def media_image(geometry):
+        return subprocess.check_output(
+            [args.grim, "-g", geometry, "-"], env=env, timeout=5,
+        )
+
+    def start_player(name, identity):
+        events_path = config_file.with_name(f"{name}-mpris-events")
+        fixture = Path(__file__).with_name("mpris_player.py")
+        player = subprocess.Popen(
+            [sys.executable, str(fixture), name, identity, str(events_path)], env=env,
+        )
+        processes.append(player)
+
+        def events():
+            assert player.poll() is None, f"MPRIS fixture {identity} exited"
+            return events_path.read_text().splitlines() if events_path.exists() else []
+
+        wait(lambda: events() == ["ready"])
+        return player, events
+
+    def expect_methods(events, *methods):
+        expected = ["ready", *methods]
+        wait(lambda: len(events()) >= len(expected))
+        assert events() == expected
+
+    set_panel(["media", *base_order], base_hidden)
+    time.sleep(.22)  # Let the panel reflow before clicking the first item.
+    track_area = "516,290 318x40"
+    picker_name = "443,229 155x18"
+    if args.grim:
+        before_opening = media_image(track_area)
+    click(16, 16)
+    wait(lambda: showing("media"))
+    if args.grim:
+        wait(lambda: media_image(track_area) != before_opening)
+        empty = media_image(track_area)
+
+    alpha, alpha_events = start_player("mosaic_alpha", "Alpha Fixture")
+    if args.grim:
+        wait(lambda: media_image(track_area) != empty)
+        original_track = media_image(track_area)
+        alpha.send_signal(signal.SIGUSR1)
+        wait(lambda: media_image(track_area) != original_track)
+        alpha.send_signal(signal.SIGUSR1)
+        wait(lambda: media_image(track_area) == original_track)
+        subprocess.run(
+            [args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-media.png"))],
+            env=env, check=True, timeout=5,
+        )
+
+    beta, beta_events = start_player("mosaic_beta", "Beta Fixture")
+    if args.grim:
+        # A closed chooser keeps the same name when another player arrives.
+        popup_area = "448,260 360x24"
+        closed_picker = media_image(popup_area)
+
+        def chooser_open():
+            click(640, 239)
+            time.sleep(.12)
+            return media_image(popup_area) != closed_picker
+
+        wait(chooser_open)
+    else:
+        time.sleep(.4)
+        click(640, 239)
+    keys("End", "Return")
+    if args.grim:
+        beta_name = media_image(picker_name)
+    play_icon = "632,373 16x16"
+    send("move 640 381")
+    time.sleep(.15)
+    if args.grim:
+        stopped_icon = media_image(play_icon)
+    click(640, 381)  # Play/Pause for the selected player.
+    expect_methods(beta_events, "Play")
+    # The same control must now send Pause after receiving PlaybackStatus.
+    if args.grim:
+        wait(lambda: media_image(play_icon) != stopped_icon)
+    time.sleep(.25)  # Let the in-flight command and property refresh settle.
+    if args.grim:
+        subprocess.run(
+            [args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-media-playing.png"))],
+            env=env, check=True, timeout=5,
+        )
+    click(640, 381)
+    expect_methods(beta_events, "Play", "Pause")
+    time.sleep(.25)
+    click(692, 381)
+    expect_methods(beta_events, "Play", "Pause", "Next")
+    time.sleep(.25)
+    click(588, 381)
+    expect_methods(beta_events, "Play", "Pause", "Next", "Previous")
+    assert alpha_events() == ["ready"]
+
+    beta.terminate()
+    beta.wait(timeout=5)
+    if args.grim:
+        wait(lambda: media_image(picker_name) != beta_name)
+    else:
+        time.sleep(.25)
+    click(640, 381)
+    expect_methods(alpha_events, "Play")
+    alpha.terminate()
+    alpha.wait(timeout=5)
+    if args.grim:
+        wait(lambda: media_image(track_area) == empty)
+    assert showing("media")
+    click(447, 179)  # Back.
+    wait(lambda: showing("control-center"))
+    click(790, 321)  # Media in the control center.
+    wait(lambda: showing("media"))
+    keys("Escape")
+    wait(lambda: not dialog()["mapped"])
+
     set_panel(base_order, base_hidden)
     open_first("launcher")
 
@@ -163,6 +281,9 @@ def run(args, env, processes, ctl, wait, config_file):
         "stale_write_rolled_back": True,
         "managed_config_keeps_shortcut": True, "escape_closes": True,
         "individual_panel_shortcuts_open": True, "panel_shortcuts_reorder_hide_and_restore": True,
+        "mpris_transport_reaches_selected_player": True, "media_returns_to_control_center": True,
+        "mpris_metadata_updates_visible": bool(args.grim),
+        "mpris_empty_state_recovers": bool(args.grim),
     }
     (Path(args.report).parent / "control-center.json").write_text(
         json.dumps(result, indent=2) + "\n"

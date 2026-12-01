@@ -23,6 +23,10 @@ pub mod files_locale;
 #[cfg(feature = "desktop")]
 pub mod ipc;
 #[cfg(feature = "desktop")]
+pub mod media;
+#[cfg(feature = "desktop")]
+mod media_ui;
+#[cfg(feature = "desktop")]
 pub mod network;
 #[cfg(feature = "desktop")]
 mod network_ui;

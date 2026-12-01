@@ -60,6 +60,7 @@ struct View {
     temperature_snapshot: RefCell<Option<Temperatures>>,
     power_pane: RefCell<Option<Rc<crate::power_ui::PowerPane>>>,
     audio_pane: RefCell<Option<Rc<crate::audio_ui::AudioPane>>>,
+    media_pane: RefCell<Option<Rc<crate::media_ui::MediaPane>>>,
     dialog: RefCell<Option<ShellDialog>>,
     syncing: Cell<bool>,
     dropping_file: Cell<bool>,
@@ -390,6 +391,7 @@ enum DialogKind {
     Temperatures,
     Power,
     Audio,
+    Media,
     EmptyTrash,
 }
 impl DialogKind {
@@ -404,6 +406,7 @@ impl DialogKind {
             Self::Temperatures => "temperatures",
             Self::Power => "power",
             Self::Audio => "audio",
+            Self::Media => "media",
             Self::EmptyTrash => "empty-trash",
         }
     }
@@ -760,6 +763,7 @@ impl View {
                     PanelItem::Temperatures => view.show_temperatures(Some(&source), ""),
                     PanelItem::Power => view.show_power(Some(&source), ""),
                     PanelItem::Audio => view.show_audio(&source),
+                    PanelItem::Media => view.show_media(&source),
                     PanelItem::Appearance => {
                         view.settings_section(Some(&source), PreferencesSection::Appearance);
                     }
@@ -2280,6 +2284,9 @@ impl View {
                         Some(DialogKind::Audio) => {
                             view.audio_pane.borrow_mut().take();
                         }
+                        Some(DialogKind::Media) => {
+                            view.media_pane.borrow_mut().take();
+                        }
                         _ => (),
                     }
                 }
@@ -2574,6 +2581,16 @@ impl View {
             }
         });
         system_pages.append(&power);
+        let media = gtk::Button::with_label("Медиа");
+        media.set_hexpand(true);
+        let weak = Rc::downgrade(self);
+        let source = monitor.clone();
+        media.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.show_media(&source);
+            }
+        });
+        system_pages.append(&media);
         content.append(&system_pages);
         let audio = crate::audio_ui::AudioPane::new(true);
         content.append(audio.widget());
@@ -2883,6 +2900,29 @@ impl View {
             .build();
         body.append(&scroll);
         self.audio_pane.replace(Some(pane));
+        window.present();
+    }
+
+    fn show_media(self: &Rc<Self>, monitor: &gdk::Monitor) {
+        let Some((window, body)) =
+            self.dialog_window(DialogKind::Media, monitor, "Медиа", 450, 320)
+        else {
+            return;
+        };
+        if let Some(header) = body.first_child().and_downcast::<gtk::HeaderBar>() {
+            let back = gtk::Button::with_label("Назад");
+            let weak = Rc::downgrade(self);
+            let source = monitor.clone();
+            back.connect_clicked(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.toggle_control_center(Some(&source), "");
+                }
+            });
+            header.pack_start(&back);
+        }
+        let pane = crate::media_ui::MediaPane::new();
+        body.append(&pane.widget);
+        self.media_pane.replace(Some(pane));
         window.present();
     }
 
@@ -3319,6 +3359,7 @@ pub fn run(
         temperature_snapshot: RefCell::new(None),
         power_pane: RefCell::new(None),
         audio_pane: RefCell::new(None),
+        media_pane: RefCell::new(None),
         dialog: RefCell::new(None),
         syncing: Cell::new(false),
         dropping_file: Cell::new(false),

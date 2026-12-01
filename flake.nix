@@ -151,7 +151,11 @@
           --calendar --wtype ${pkgs.wtype}/bin/wtype --grim ${pkgs.grim}/bin/grim --report $out/vertical.json
       '';
       controlCenterCheck = pkgs.runCommand "mosaic-control-center" {
-        nativeBuildInputs = [ pkgs.python3 pkgs.dbus pkgs.systemd ];
+        nativeBuildInputs = [
+          (pkgs.python3.withPackages (ps: [ ps.pygobject3 ]))
+          pkgs.gobject-introspection pkgs.dbus pkgs.systemd
+        ];
+        buildInputs = [ pkgs.glib ];
         FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
       } ''
         mkdir -p $out

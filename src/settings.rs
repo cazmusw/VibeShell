@@ -35,6 +35,7 @@ pub enum PanelItem {
     Dock,
     Temperatures,
     Power,
+    Media,
 }
 impl PanelItem {
     pub const BUILT_IN: [Self; 7] = [
@@ -47,7 +48,7 @@ impl PanelItem {
         Self::Settings,
     ];
 
-    pub const SHORTCUTS: [Self; 8] = [
+    pub const SHORTCUTS: [Self; 9] = [
         Self::Wifi,
         Self::Bluetooth,
         Self::Brightness,
@@ -56,6 +57,7 @@ impl PanelItem {
         Self::Dock,
         Self::Temperatures,
         Self::Power,
+        Self::Media,
     ];
 
     pub fn can_hide(self) -> bool {
