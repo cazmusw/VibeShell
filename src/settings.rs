@@ -36,6 +36,7 @@ pub enum PanelItem {
     Temperatures,
     Power,
     Media,
+    Notifications,
 }
 impl PanelItem {
     pub const BUILT_IN: [Self; 7] = [
@@ -48,7 +49,7 @@ impl PanelItem {
         Self::Settings,
     ];
 
-    pub const SHORTCUTS: [Self; 9] = [
+    pub const SHORTCUTS: [Self; 10] = [
         Self::Wifi,
         Self::Bluetooth,
         Self::Brightness,
@@ -58,6 +59,7 @@ impl PanelItem {
         Self::Temperatures,
         Self::Power,
         Self::Media,
+        Self::Notifications,
     ];
 
     pub fn can_hide(self) -> bool {
@@ -91,6 +93,7 @@ impl Default for Panel {
 #[serde(deny_unknown_fields, default)]
 pub struct General {
     pub reduced_motion: bool,
+    pub do_not_disturb: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub borderless_fullscreen_apps: Vec<String>,
 }

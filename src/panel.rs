@@ -153,6 +153,7 @@ fn shortcut(item: PanelItem) -> Option<(&'static str, &'static str)> {
         PanelItem::Temperatures => ("Температуры", "temperature-symbolic"),
         PanelItem::Power => ("Питание", "battery-symbolic"),
         PanelItem::Media => ("Медиа", "media-playback-start-symbolic"),
+        PanelItem::Notifications => ("Уведомления", "preferences-system-notifications-symbolic"),
         _ => return None,
     })
 }

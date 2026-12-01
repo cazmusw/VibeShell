@@ -1,0 +1,163 @@
+"""Verify notification history and Do Not Disturb in an isolated Labwc session."""
+
+import json
+from pathlib import Path
+import select
+import subprocess
+import time
+import tomllib
+
+from gi.repository import GLib
+
+from notifications_check import BUS, SERVICE, Client, dispatch
+
+
+def run(args, env, children, ctl, wait, config_file):
+    sender = Client(env["DBUS_SESSION_BUS_ADDRESS"])
+    wait(lambda: sender.call("NameHasOwner", "(s)", (SERVICE,), service=BUS) == (True,))
+    sender.subscribe()
+
+    def settings():
+        return tomllib.loads(ctl("config", "get").stdout)["general"]
+
+    def dialog():
+        return tomllib.loads(ctl("dialog", "state").stdout)
+
+    def open_history():
+        ctl("notifications", "show", "HEADLESS-1")
+        wait(lambda: (state := dialog())["mapped"] and state["kind"] == "notifications"
+             and state["connector"] == "HEADLESS-1")
+        wait(lambda: capture(page) != desktop)
+
+    def close_history():
+        ctl("dialog", "close")
+        wait(lambda: not dialog()["mapped"])
+
+    def capture(geometry):
+        return subprocess.check_output([args.grim, "-g", geometry, "-"], env=env, timeout=5)
+
+    def stays(geometry, expected, message):
+        # History refreshes asynchronously, so allow a presentation after the change.
+        until = time.monotonic() + .4
+        while time.monotonic() < until:
+            assert capture(geometry) == expected, message
+            time.sleep(.05)
+
+    def closed(notification, reason):
+        def received():
+            dispatch()
+            return any(event[0] == "NotificationClosed" and event[1][0] == notification
+                       for event in sender.events)
+
+        try:
+            wait(received, seconds=4)
+        except TimeoutError as error:
+            raise AssertionError(f"notification {notification} did not close") from error
+        assert ("NotificationClosed", (notification, reason)) in sender.events, sender.events
+
+    assert settings().get("do_not_disturb") is False, "Do Not Disturb must default to off"
+    ctl("config", "set", "theme.mode='light'\ngeneral.reduced_motion=true")
+    pointer = subprocess.Popen([args.pointer, "1280", "720"], env=env, stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, text=True, bufsize=1)
+    children.append(pointer)
+
+    def pointer_command(command):
+        pointer.stdin.write(command + "\n")
+        pointer.stdin.flush()
+        assert select.select([pointer.stdout], [], [], 3)[0], command
+        assert pointer.stdout.readline().strip() == "ok", command
+
+    def click(x, y):
+        pointer_command(f"move {x} {y}")
+        pointer_command("button 272 1")
+        pointer_command("button 272 0")
+        pointer_command("move 10 600")
+
+    # Keep banner and history captures separate from the panel clock and dock.
+    banners = "870,32 410x540"
+    page = "415,85 450x470"
+    history = "435,235 410x304"
+    first_summary = "437,262 360x20"
+    below_first_row = "435,312 410x224"
+    toggle = (470, 160)
+    clear = (770, 203)
+
+    def toggle_dnd(expected):
+        click(*toggle)
+        wait(lambda: settings()["do_not_disturb"] is expected)
+        assert tomllib.loads(config_file.read_text())["general"]["do_not_disturb"] is expected
+
+    try:
+        pointer_command("move 10 600")
+        time.sleep(.15)  # Allow GTK to bind the new virtual pointer and present the fixture.
+        empty_banners = capture(banners)
+        desktop = capture(page)
+        open_history()
+        empty_history = capture(history)
+
+        transient = sender.notify("Transient message", hints={"transient": GLib.Variant("b", True)})
+        wait(lambda: capture(banners) != empty_banners)
+        sender.close(transient)
+        closed(transient, 3)
+        wait(lambda: capture(banners) == empty_banners)
+        stays(history, empty_history, "a transient notification appeared in history")
+
+        original = sender.notify("Original history entry")
+        wait(lambda: capture(history) != empty_history)
+        original_summary = capture(first_summary)
+        original_below = capture(below_first_row)
+        assert sender.notify("Updated history entry", replaces=original) == original
+        wait(lambda: capture(first_summary) != original_summary)
+        assert capture(below_first_row) == original_below, "replacement added another history row"
+        active = [original, *(sender.notify(f"Ordinary message {n}") for n in range(3))]
+        wait(lambda: capture(banners) != empty_banners)
+        toggle_dnd(True)
+        for notification in active:
+            closed(notification, 4)
+        close_history()
+        wait(lambda: capture(banners) == empty_banners)
+
+        open_history()
+        assert capture(history) != empty_history, "history vanished on reopening"
+        click(*clear)
+        wait(lambda: capture(history) == empty_history)
+        suppressed = sender.notify("Suppressed message kept in history")
+        closed(suppressed, 4)
+        wait(lambda: capture(history) != empty_history)
+        assert capture(banners) == empty_banners, "Do Not Disturb displayed a suppressed banner"
+        preview = Path(args.report).with_name("preview-notification-history.png")
+        preview.write_bytes(subprocess.check_output([args.grim, "-o", "HEADLESS-1", "-"],
+                                                   env=env, timeout=5))
+
+        click(*clear)
+        wait(lambda: capture(history) == empty_history)
+        close_history()
+        critical = sender.notify("Critical message", hints={"urgency": GLib.Variant("y", 2)})
+        wait(lambda: capture(banners) != empty_banners)
+        sender.close(critical)
+        closed(critical, 3)
+        wait(lambda: capture(banners) == empty_banners)
+        expiring = sender.notify("Expiring critical message", timeout=350,
+                                 hints={"urgency": GLib.Variant("y", 2)})
+        closed(expiring, 1)
+
+        open_history()
+        toggle_dnd(False)
+        close_history()
+        stays(banners, empty_banners, "a suppressed banner returned after disabling DND")
+        normal = sender.notify("New ordinary message after Do Not Disturb")
+        wait(lambda: capture(banners) != empty_banners)
+        sender.close(normal)
+        closed(normal, 3)
+    finally:
+        if pointer.poll() is None:
+            pointer.stdin.write("quit\n")
+            pointer.stdin.flush()
+            assert pointer.wait(timeout=3) == 0
+
+    result = {"passed": True, "dnd_toggle_persisted": True, "active_and_queued_banners_closed": True,
+              "ordinary_banners_suppressed": True, "critical_banners_bypass_dnd": True,
+              "suppressed_banners_never_replay": True, "history_replacement": True,
+              "transient_excluded_from_history": True, "history_cleared": True}
+    Path(args.report).with_name("notification-history.json").write_text(json.dumps(result, indent=2) + "\n")
+    print(json.dumps(result), flush=True)

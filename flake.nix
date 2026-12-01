@@ -184,6 +184,7 @@
           --${kind} --grim ${pkgs.grim}/bin/grim --report $out/vertical.json
       '';
       notificationsCheck = desktopBusCheck "notifications";
+      notificationHistoryCheck = desktopBusCheck "notification-history";
       sessionActionsCheck = desktopBusCheck "session-actions";
       audioCheck = pkgs.runCommand "mosaic-audio-and-interrupt" {
         nativeBuildInputs = [ pkgs.python3 pkgs.dbus pkgs.systemd ];
@@ -391,7 +392,7 @@
       };
     in {
       packages.${system} = { default = tools; shellctl = tools; layer-smoke = layerProbe; labwc-headless = headlessLabwc; };
-      checks.${system} = { inherit tools; layer-build = layerProbe; scales = scaleCheck; vertical = verticalCheck; monitors = monitorCheck; dock-cards = cardsCheck; dock-edges = edgeCheck; desktop-drop = dropCheck; dock-trash = trashCheck; panel-calendar = calendarCheck; control-center = controlCenterCheck; notifications = notificationsCheck; session-actions = sessionActionsCheck; audio = audioCheck; wifi = wifiCheck; bluetooth = bluetoothCheck; brightness = brightnessCheck; power = powerCheck; temperatures = temperaturesCheck; alt-tab = altTabCheck; files = filesCheck; panel-overflow = overflowCheck; tray-registry = trayRegistry; home-manager = homeConfig.activationPackage; }
+      checks.${system} = { inherit tools; layer-build = layerProbe; scales = scaleCheck; vertical = verticalCheck; monitors = monitorCheck; dock-cards = cardsCheck; dock-edges = edgeCheck; desktop-drop = dropCheck; dock-trash = trashCheck; panel-calendar = calendarCheck; control-center = controlCenterCheck; notifications = notificationsCheck; notification-history = notificationHistoryCheck; session-actions = sessionActionsCheck; audio = audioCheck; wifi = wifiCheck; bluetooth = bluetoothCheck; brightness = brightnessCheck; power = powerCheck; temperatures = temperaturesCheck; alt-tab = altTabCheck; files = filesCheck; panel-overflow = overflowCheck; tray-registry = trayRegistry; home-manager = homeConfig.activationPackage; }
         // lib.mapAttrs' (scale: check: lib.nameValuePair "dock-${scale}" check) dockChecks
         // lib.mapAttrs' (mode: check: lib.nameValuePair "tray-${mode}" check) trayChecks
         // lib.mapAttrs' (scale: check: lib.nameValuePair "menu-${scale}" check) menuChecks;

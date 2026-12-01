@@ -87,6 +87,12 @@ def run(args, env, processes, ctl, wait, config_file):
     saved = tomllib.loads(config_file.read_text())
 
     keys("Tab", "Return")
+    wait(lambda: showing("notifications"))
+    keys("Escape")
+    wait(lambda: not dialog()["mapped"])
+    ctl("control-center")
+    wait(lambda: showing("control-center"))
+    keys("Tab", "Tab", "Tab", "Tab", "Return")
     wait(lambda: showing("settings"))
     keys("Escape")
     wait(lambda: not dialog()["mapped"])
@@ -263,7 +269,7 @@ def run(args, env, processes, ctl, wait, config_file):
     assert showing("media")
     click(447, 179)  # Back.
     wait(lambda: showing("control-center"))
-    keys("Tab", "Tab", "Tab", "Tab", "Tab", "Tab", "Return")  # Media in the control center.
+    keys("Tab", "Tab", "Tab", "Tab", "Tab", "Tab", "Tab", "Return")  # Media.
     wait(lambda: showing("media"))
     keys("Escape")
     wait(lambda: not dialog()["mapped"])
@@ -277,7 +283,8 @@ def run(args, env, processes, ctl, wait, config_file):
 
     result = {
         "passed": True, "panel_button_opens": True, "repeat_toggles": True,
-        "keyboard_settings_persist": True, "external_config_sync": True,
+        "keyboard_settings_persist": True, "keyboard_notifications_entry": True,
+        "external_config_sync": True,
         "stale_write_rolled_back": True,
         "managed_config_keeps_shortcut": True, "escape_closes": True,
         "individual_panel_shortcuts_open": True, "panel_shortcuts_reorder_hide_and_restore": True,

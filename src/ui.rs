@@ -36,7 +36,7 @@ struct View {
     appearance_style: Cell<(u32, u32, SymbolicIconWeight)>,
     trash: Rc<crate::trash::Trash>,
     tray: Rc<crate::tray_ui::Tray>,
-    _notifications: Rc<crate::notifications::Notifications>,
+    notifications: Rc<crate::notifications::Notifications>,
     panels: RefCell<Vec<crate::panel::Panel>>,
     status_text: RefCell<String>,
     primary_dock: RefCell<Rc<DockView>>,
@@ -63,6 +63,7 @@ struct View {
     power_pane: RefCell<Option<Rc<crate::power_ui::PowerPane>>>,
     audio_pane: RefCell<Option<Rc<crate::audio_ui::AudioPane>>>,
     media_pane: RefCell<Option<Rc<crate::media_ui::MediaPane>>>,
+    notification_preferences: RefCell<Option<NotificationPreferences>>,
     dialog: RefCell<Option<ShellDialog>>,
     syncing: Cell<bool>,
     dropping_file: Cell<bool>,
@@ -382,6 +383,11 @@ struct QuickAppearance {
     error: gtk::Label,
     _audio: Rc<crate::audio_ui::AudioPane>,
 }
+struct NotificationPreferences {
+    quiet: gtk::CheckButton,
+    managed_note: gtk::Label,
+    error: gtk::Label,
+}
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DialogKind {
     Launcher,
@@ -394,6 +400,7 @@ enum DialogKind {
     Power,
     Audio,
     Media,
+    Notifications,
     EmptyTrash,
 }
 impl DialogKind {
@@ -409,6 +416,7 @@ impl DialogKind {
             Self::Power => "power",
             Self::Audio => "audio",
             Self::Media => "media",
+            Self::Notifications => "notifications",
             Self::EmptyTrash => "empty-trash",
         }
     }
@@ -766,6 +774,7 @@ impl View {
                     PanelItem::Power => view.show_power(Some(&source), ""),
                     PanelItem::Audio => view.show_audio(&source),
                     PanelItem::Media => view.show_media(&source),
+                    PanelItem::Notifications => view.show_notifications(Some(&source), ""),
                     PanelItem::Appearance => {
                         view.settings_section(Some(&source), PreferencesSection::Appearance);
                     }
@@ -1040,6 +1049,10 @@ impl View {
                 quick.error.set_text(&self.status_text.borrow());
                 quick.error.set_visible(true);
             }
+            if let Some(prefs) = self.notification_preferences.borrow().as_ref() {
+                prefs.error.set_text(&self.status_text.borrow());
+                prefs.error.set_visible(true);
+            }
         }
     }
     fn pin(self: &Rc<Self>, id: &str, pinned: bool) {
@@ -1194,6 +1207,7 @@ impl View {
     }
     fn reconfigure(self: &Rc<Self>) {
         let s = self.settings.borrow().clone();
+        self.notifications.set_quiet(s.general.do_not_disturb);
         self.sync_appearance_style(&s);
         let reduced = self.reduced_motion();
         for dock in self.docks() {
@@ -1268,6 +1282,13 @@ impl View {
         }
         if let Some(p) = self.preferences.borrow().as_ref() {
             self.sync_full_preferences(p, &s);
+        }
+        if let Some(prefs) = self.notification_preferences.borrow().as_ref() {
+            let managed = self.path.is_symlink();
+            prefs.quiet.set_active(s.general.do_not_disturb);
+            prefs.quiet.set_sensitive(!managed);
+            prefs.managed_note.set_visible(managed);
+            prefs.error.set_visible(false);
         }
         self.syncing.set(false);
     }
@@ -2289,6 +2310,9 @@ impl View {
                         Some(DialogKind::Media) => {
                             view.media_pane.borrow_mut().take();
                         }
+                        Some(DialogKind::Notifications) => {
+                            view.notification_preferences.borrow_mut().take();
+                        }
                         _ => (),
                     }
                 }
@@ -2569,7 +2593,21 @@ impl View {
                 view.settings(Some(&source));
             }
         });
-        content.append(&full);
+        let links = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let notifications = gtk::Button::with_label("Уведомления");
+        let weak = Rc::downgrade(self);
+        let source = monitor.clone();
+        notifications.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.show_notifications(Some(&source), "");
+            }
+        });
+        links.append(&notifications);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        links.append(&spacer);
+        links.append(&full);
+        content.append(&links);
         let system_pages = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         temperatures.set_hexpand(true);
         system_pages.append(&temperatures);
@@ -2618,6 +2656,62 @@ impl View {
         self.sync_preferences();
         window.present();
         focus.grab_focus();
+    }
+
+    fn show_notifications(self: &Rc<Self>, source: Option<&gdk::Monitor>, hint: &str) {
+        let Some(monitor) = self.dialog_monitor(source, hint) else {
+            return;
+        };
+        let Some((window, body)) =
+            self.dialog_window(DialogKind::Notifications, &monitor, "Уведомления", 450, 470)
+        else {
+            return;
+        };
+        if let Some(header) = body.first_child().and_downcast::<gtk::HeaderBar>() {
+            let back = gtk::Button::with_label("Назад");
+            let weak = Rc::downgrade(self);
+            back.connect_clicked(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.toggle_control_center(Some(&monitor), "");
+                }
+            });
+            header.pack_start(&back);
+        }
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        content.set_margin_top(16);
+        content.set_margin_bottom(16);
+        content.set_margin_start(20);
+        content.set_margin_end(20);
+        content.set_vexpand(true);
+        let quiet = gtk::CheckButton::with_label("Не беспокоить");
+        let weak = Rc::downgrade(self);
+        quiet.connect_toggled(move |check| {
+            if let Some(view) = weak.upgrade() {
+                view.change(&format!(
+                    "[general]\ndo_not_disturb = {}",
+                    check.is_active()
+                ));
+            }
+        });
+        content.append(&quiet);
+        let managed_note = label("Настройки управляются декларативной конфигурацией.");
+        managed_note.set_wrap(true);
+        managed_note.set_xalign(0.);
+        content.append(&managed_note);
+        let error = label("");
+        error.set_wrap(true);
+        error.set_xalign(0.);
+        content.append(&error);
+        content.append(&self.notifications.history_widget());
+        body.append(&content);
+        self.notification_preferences
+            .replace(Some(NotificationPreferences {
+                quiet,
+                managed_note,
+                error,
+            }));
+        self.sync_preferences();
+        window.present();
     }
 
     fn show_wifi(self: &Rc<Self>, source: Option<&gdk::Monitor>, hint: &str) {
@@ -3342,7 +3436,7 @@ pub fn run(
             }
         }),
         tray: crate::tray_ui::Tray::new(),
-        _notifications: crate::notifications::Notifications::start(app),
+        notifications: crate::notifications::Notifications::start(app),
         panels: RefCell::new(Vec::new()),
         status_text: RefCell::new(error.unwrap_or("").into()),
         primary_dock: RefCell::new(DockView::new(app)),
@@ -3368,6 +3462,7 @@ pub fn run(
         power_pane: RefCell::new(None),
         audio_pane: RefCell::new(None),
         media_pane: RefCell::new(None),
+        notification_preferences: RefCell::new(None),
         dialog: RefCell::new(None),
         syncing: Cell::new(false),
         dropping_file: Cell::new(false),
@@ -3440,6 +3535,7 @@ pub fn run(
                 Command::Brightness(hint) => view.show_brightness(None, &hint),
                 Command::Temperatures(hint) => view.show_temperatures(None, &hint),
                 Command::Power(hint) => view.show_power(None, &hint),
+                Command::Notifications(hint) => view.show_notifications(None, &hint),
                 Command::Settings => view.settings(None),
                 Command::CloseDialog => view.close_dialog(),
                 Command::DialogInfo(reply) => {

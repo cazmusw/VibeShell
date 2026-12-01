@@ -13,6 +13,7 @@ const BUS: &str = "org.freedesktop.DBus";
 const BUS_PATH: &str = "/org/freedesktop/DBus";
 const VISIBLE: usize = 3;
 const MAX_PENDING: usize = 48;
+const MAX_HISTORY: usize = 100;
 const XML: &str = r#"<node><interface name="org.freedesktop.Notifications">
   <method name="GetCapabilities"><arg name="capabilities" type="as" direction="out"/></method>
   <method name="GetServerInformation">
@@ -41,38 +42,88 @@ struct Notice {
     body: String,
     actions: Vec<(String, String)>,
     critical: bool,
+    transient: bool,
     timeout: Option<Duration>,
     deadline: Option<Instant>,
+}
+
+struct HistoryItem {
+    id: u32,
+    app: String,
+    summary: String,
+    body: String,
+    time: glib::GString,
 }
 
 #[derive(Default)]
 struct State {
     next_id: u32,
     entries: VecDeque<Notice>,
+    history: VecDeque<HistoryItem>,
+    quiet: bool,
 }
 
 impl State {
     fn submit(&mut self, mut notice: Notice, replaces: u32) -> (u32, Option<Notice>) {
-        if let Some(original) = self
+        let replacement = self
             .entries
-            .iter_mut()
-            .find(|entry| entry.id == replaces && entry.sender == notice.sender)
-        {
-            notice.id = replaces;
-            *original = notice;
-            return (replaces, None);
+            .iter()
+            .position(|entry| entry.id == replaces && entry.sender == notice.sender);
+        let id = if replacement.is_some() {
+            replaces
+        } else {
+            loop {
+                self.next_id = self.next_id.wrapping_add(1).max(1);
+                if self.entries.iter().all(|entry| entry.id != self.next_id) {
+                    break self.next_id;
+                }
+            }
+        };
+        notice.id = id;
+        self.remember(&notice);
+        if self.quiet && !notice.critical {
+            if let Some(index) = replacement {
+                self.entries.remove(index);
+            }
+            return (id, Some(notice));
+        }
+        if let Some(index) = replacement {
+            self.entries[index] = notice;
+            return (id, None);
         }
         let removed = (self.entries.len() >= MAX_PENDING)
             .then(|| self.entries.remove(VISIBLE).expect("pending notification"));
-        loop {
-            self.next_id = self.next_id.wrapping_add(1).max(1);
-            if self.entries.iter().all(|entry| entry.id != self.next_id) {
-                break;
-            }
-        }
-        notice.id = self.next_id;
         self.entries.push_back(notice);
-        (self.next_id, removed)
+        (id, removed)
+    }
+
+    fn remember(&mut self, notice: &Notice) {
+        self.history.retain(|entry| entry.id != notice.id);
+        if notice.transient {
+            return;
+        }
+        let time = glib::DateTime::now_local()
+            .and_then(|now| now.format("%H:%M"))
+            .unwrap_or_default();
+        self.history.push_front(HistoryItem {
+            id: notice.id,
+            app: notice.app.clone(),
+            summary: notice.summary.clone(),
+            body: notice.body.clone(),
+            time,
+        });
+        self.history.truncate(MAX_HISTORY);
+    }
+
+    fn set_quiet(&mut self, quiet: bool) -> VecDeque<Notice> {
+        if std::mem::replace(&mut self.quiet, quiet) == quiet || !quiet {
+            return VecDeque::new();
+        }
+        let (remaining, closed) = std::mem::take(&mut self.entries)
+            .into_iter()
+            .partition(|entry| entry.critical);
+        self.entries = remaining;
+        closed
     }
 
     fn show(&mut self, now: Instant) {
@@ -123,6 +174,8 @@ pub(crate) struct Notifications {
     claiming: Cell<bool>,
     monitor: RefCell<Option<gdk::Monitor>>,
     banner_ids: RefCell<Vec<u32>>,
+    history_rows: glib::WeakRef<gtk::ListBox>,
+    history_refresh_pending: Cell<bool>,
 }
 
 impl Notifications {
@@ -153,6 +206,8 @@ impl Notifications {
             claiming: Cell::default(),
             monitor: RefCell::default(),
             banner_ids: RefCell::default(),
+            history_rows: glib::WeakRef::new(),
+            history_refresh_pending: Cell::default(),
         });
         let weak = Rc::downgrade(&server);
         gtk::prelude::WidgetExt::display(&server.window)
@@ -176,6 +231,93 @@ impl Notifications {
             }
         });
         server
+    }
+
+    pub(crate) fn set_quiet(self: &Rc<Self>, quiet: bool) {
+        let closed = self.state.borrow_mut().set_quiet(quiet);
+        if !closed.is_empty() {
+            for entry in closed {
+                self.closed(&entry, 4);
+            }
+            self.render();
+        }
+    }
+
+    pub(crate) fn history_widget(self: &Rc<Self>) -> gtk::Box {
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        page.set_vexpand(true);
+        let clear = gtk::Button::with_label("Очистить историю");
+        clear.set_halign(gtk::Align::End);
+        page.append(&clear);
+        let rows = gtk::ListBox::new();
+        rows.set_selection_mode(gtk::SelectionMode::None);
+        rows.add_css_class("notification-history");
+        let empty = gtk::Label::new(Some("История уведомлений пуста"));
+        empty.set_margin_top(24);
+        empty.add_css_class("dim-label");
+        rows.set_placeholder(Some(&empty));
+        self.history_rows.set(Some(&rows));
+        self.render_history();
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&rows)
+            .build();
+        page.append(&scroll);
+        let weak = Rc::downgrade(self);
+        clear.connect_clicked(move |_| {
+            if let Some(server) = weak.upgrade() {
+                server.state.borrow_mut().history.clear();
+                server.render_history();
+            }
+        });
+        page
+    }
+
+    fn schedule_history_refresh(self: &Rc<Self>) {
+        if self.history_rows.upgrade().is_none() || self.history_refresh_pending.replace(true) {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            if let Some(server) = weak.upgrade() {
+                server.history_refresh_pending.set(false);
+                server.render_history();
+            }
+        });
+    }
+
+    fn render_history(&self) {
+        let Some(rows) = self.history_rows.upgrade() else {
+            return;
+        };
+        while let Some(row) = rows.row_at_index(0) {
+            rows.remove(&row);
+        }
+        for item in &self.state.borrow().history {
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let app = if item.app.is_empty() {
+                "Уведомление"
+            } else {
+                &item.app
+            };
+            let app = label(app, 1);
+            app.set_hexpand(true);
+            app.add_css_class("dim-label");
+            let time = gtk::Label::new(Some(&item.time));
+            time.add_css_class("dim-label");
+            header.append(&app);
+            header.append(&time);
+            card.append(&header);
+            let title = label(&item.summary, 2);
+            title.add_css_class("heading");
+            card.append(&title);
+            if !item.body.is_empty() {
+                card.append(&label(&item.body, 6));
+            }
+            rows.append(&card);
+        }
     }
 
     fn register(self: &Rc<Self>, bus: gio::DBusConnection) -> Result<(), glib::Error> {
@@ -316,6 +458,8 @@ impl Notifications {
                     summary: text(&summary, 200),
                     body: text(&body, 2048),
                     critical,
+                    transient: hints.get("transient").and_then(glib::Variant::get::<bool>)
+                        == Some(true),
                     timeout: match timeout {
                         0 => None,
                         1.. => Some(Duration::from_millis(timeout as u64)),
@@ -330,8 +474,21 @@ impl Notifications {
                         .collect(),
                     ..Notice::default()
                 };
-                let (id, dropped) = self.state.borrow_mut().submit(notice, replaces);
+                let transient = notice.transient;
+                let (id, dropped, history_changed) = {
+                    let mut state = self.state.borrow_mut();
+                    let previous_len = state.history.len();
+                    let (id, dropped) = state.submit(notice, replaces);
+                    (
+                        id,
+                        dropped,
+                        !transient || state.history.len() != previous_len,
+                    )
+                };
                 inv.return_value(Some(&(id,).to_variant()));
+                if history_changed {
+                    self.schedule_history_refresh();
+                }
                 if let Some(dropped) = dropped {
                     self.closed(&dropped, 4);
                 }
@@ -566,6 +723,54 @@ fn icon_name(icon: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_updates_replacements_and_is_bounded_newest_first() {
+        let mut state = State::default();
+        let (id, _) = state.submit(notice(":1.2", None), 0);
+        let mut replacement = notice(":1.2", None);
+        replacement.summary = "updated".into();
+        assert_eq!(state.submit(replacement, id).0, id);
+        assert_eq!(state.history.len(), 1);
+        assert_eq!(state.history[0].summary, "updated");
+        for i in 0..MAX_HISTORY + 2 {
+            let mut entry = notice(":1.2", None);
+            entry.summary = i.to_string();
+            state.submit(entry, 0);
+        }
+        assert_eq!(state.history.len(), MAX_HISTORY);
+        assert_eq!(state.history[0].summary, (MAX_HISTORY + 1).to_string());
+        assert_eq!(state.history[MAX_HISTORY - 1].summary, "2");
+    }
+
+    #[test]
+    fn transient_delivery_is_not_kept_in_history_even_on_replacement() {
+        let mut state = State::default();
+        let (id, _) = state.submit(notice(":1.2", None), 0);
+        let mut transient = notice(":1.2", None);
+        transient.transient = true;
+        assert_eq!(state.submit(transient, id).0, id);
+        assert!(state.history.is_empty());
+        assert_eq!(state.entries.len(), 1);
+    }
+
+    #[test]
+    fn quiet_mode_keeps_ordinary_notifications_in_history_without_replaying() {
+        let mut state = State::default();
+        let (shown, _) = state.submit(notice(":1.2", None), 0);
+        let mut critical = notice(":1.2", None);
+        critical.critical = true;
+        let (urgent, _) = state.submit(critical, 0);
+        let mut closed = state.set_quiet(true);
+        assert_eq!(closed.len(), 1);
+        assert_eq!(closed.pop_back().unwrap().id, shown);
+        let (quiet, dropped) = state.submit(notice(":1.2", None), 0);
+        assert_eq!(dropped.unwrap().id, quiet);
+        assert_eq!(state.history.len(), 3);
+        assert!(state.set_quiet(false).is_empty());
+        assert_eq!(state.entries.len(), 1);
+        assert_eq!(state.entries[0].id, urgent);
+    }
 
     fn notice(sender: &str, timeout: Option<Duration>) -> Notice {
         Notice {

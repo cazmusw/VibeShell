@@ -61,6 +61,9 @@ fn main() -> ExitCode {
         | ["power", "show" | "status"]
         | ["power", "show", _]
         | ["power", "set", _, _, _]
+        | ["notifications"]
+        | ["notifications", "show"]
+        | ["notifications", "show", _]
         | ["wifi", "show" | "scan", _]
         | ["wifi", "connect", _, _, _]
         | ["wifi", "disconnect", _, _]
@@ -135,6 +138,7 @@ fn main() -> ExitCode {
             println!(
                 "Питание: shellctl power status | power show [OUTPUT] | power set OWNER EXPECTED PROFILE"
             );
+            println!("Уведомления: shellctl notifications [show [OUTPUT]]");
             ExitCode::SUCCESS
         }
         _ => {

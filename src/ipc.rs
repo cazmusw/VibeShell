@@ -78,6 +78,7 @@ pub enum Command {
     Brightness(String),
     Temperatures(String),
     Power(String),
+    Notifications(String),
     Settings,
     DialogInfo(Reply<DialogInfo>),
     CloseDialog,
@@ -158,6 +159,10 @@ impl ShellApi {
     fn show_power(&self, output_hint: &str) -> zbus::fdo::Result<()> {
         Self::validate_output_hint(output_hint)?;
         self.send(Command::Power(output_hint.into()))
+    }
+    fn show_notifications(&self, output_hint: &str) -> zbus::fdo::Result<()> {
+        Self::validate_output_hint(output_hint)?;
+        self.send(Command::Notifications(output_hint.into()))
     }
     fn show_dock(&self, output_hint: &str) -> Result<(), ApiError> {
         Self::validate_output_hint(output_hint)
@@ -768,6 +773,9 @@ pub fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         }
         ["power", "show", hint @ ..] if hint.len() <= 1 => {
             proxy.call::<_, _, ()>("ShowPower", &(hint.first().copied().unwrap_or(""),))?
+        }
+        ["notifications", args @ ..] if matches!(args, [] | ["show"] | ["show", _]) => {
+            proxy.call::<_, _, ()>("ShowNotifications", &(args.get(1).copied().unwrap_or(""),))?
         }
         ["control-center", hint @ ..] if hint.len() <= 1 => proxy.call::<_, _, ()>(
             "ToggleControlCenter",
