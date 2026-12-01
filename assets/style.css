@@ -112,4 +112,22 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 
 .mosaic-notification button {
     color: inherit;
+    background: #2b3a4d;
+    border-color: #536982;
+    box-shadow: none;
+}
+
+.mosaic-notification button.flat {
+    background: transparent;
+    border-color: transparent;
+}
+
+.mosaic-notification button:hover,
+.mosaic-notification button:focus-visible {
+    background: #3a4d65;
+    border-color: #6f89a6;
+}
+
+.mosaic-notification button:active {
+    background: #35465b;
 }
