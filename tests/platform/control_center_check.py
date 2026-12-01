@@ -263,7 +263,7 @@ def run(args, env, processes, ctl, wait, config_file):
     assert showing("media")
     click(447, 179)  # Back.
     wait(lambda: showing("control-center"))
-    click(790, 321)  # Media in the control center.
+    keys("Tab", "Tab", "Tab", "Tab", "Tab", "Tab", "Return")  # Media in the control center.
     wait(lambda: showing("media"))
     keys("Escape")
     wait(lambda: not dialog()["mapped"])
