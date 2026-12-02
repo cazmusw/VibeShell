@@ -84,7 +84,10 @@
         '';
         meta.platforms = [ system ];
       };
-      headlessLabwc = (pkgs.labwc.override { wlroots_0_19 = pkgs.wlroots_0_20; }).overrideAttrs (old: {
+      headlessLabwc = pkgs.labwc.overrideAttrs (_: {
+        mesonFlags = [ "-Dxwayland=disabled" ];
+      });
+      forceHeadlessLabwc = (pkgs.labwc.override { wlroots_0_19 = pkgs.wlroots_0_20; }).overrideAttrs (old: {
         version = "0.20.3";
         src = pkgs.fetchFromGitHub {
           owner = "labwc";
@@ -278,7 +281,7 @@
       } ''
         mkdir -p $out
         python3 ${src}/tests/platform/vertical.py \
-          --labwc ${headlessLabwc}/bin/labwc \
+          --labwc ${forceHeadlessLabwc}/bin/labwc \
           --shell ${tools}/bin/mosaic-shell --services ${tools}/bin/mosaic-services \
           --ctl ${tools}/bin/shellctl --probe ${layerProbe}/bin/layer-smoke \
           --pointer ${pointerFixture}/bin/mosaic-pointer-fixture --wtype ${pkgs.wtype}/bin/wtype \
@@ -416,7 +419,7 @@
         } ];
       };
     in {
-      packages.${system} = { default = tools; shellctl = tools; layer-smoke = layerProbe; labwc-headless = headlessLabwc; };
+      packages.${system} = { default = tools; shellctl = tools; layer-smoke = layerProbe; labwc-headless = headlessLabwc; labwc-force-headless = forceHeadlessLabwc; };
       checks.${system} = { inherit tools; layer-build = layerProbe; scales = scaleCheck; vertical = verticalCheck; monitors = monitorCheck; dock-cards = cardsCheck; dock-close = dockCloseCheck; dock-edges = edgeCheck; desktop-drop = dropCheck; dock-trash = trashCheck; panel-calendar = calendarCheck; control-center = controlCenterCheck; notifications = notificationsCheck; notification-history = notificationHistoryCheck; session-actions = sessionActionsCheck; audio = audioCheck; wifi = wifiCheck; bluetooth = bluetoothCheck; brightness = brightnessCheck; power = powerCheck; temperatures = temperaturesCheck; alt-tab = altTabCheck; files = filesCheck; panel-overflow = overflowCheck; tray-registry = trayRegistry; home-manager = homeConfig.activationPackage; }
         // lib.mapAttrs' (scale: check: lib.nameValuePair "dock-${scale}" check) dockChecks
         // lib.mapAttrs' (mode: check: lib.nameValuePair "tray-${mode}" check) trayChecks
