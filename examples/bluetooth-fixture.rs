@@ -116,7 +116,8 @@ impl Manager {
                 DEVICE,
                 props([
                     ("Adapter", value(path(HCI0))),
-                    ("Alias", value("Discovered Keyboard")),
+                    ("Alias", value("00-11-22-33-44-66")),
+                    ("Name", value("Discovered Keyboard")),
                     ("Address", value("00:11:22:33:44:66")),
                     ("Paired", value(state.paired)),
                     ("Connected", value(state.powered && state.connected)),

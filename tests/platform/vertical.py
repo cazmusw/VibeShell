@@ -46,6 +46,8 @@ p.add_argument('--tray',action='store_true')
 p.add_argument('--tray-fixture')
 p.add_argument('--monitors',action='store_true')
 p.add_argument('--dock-behavior',action='store_true')
+p.add_argument('--dock-close',action='store_true')
+p.add_argument('--task-manager')
 p.add_argument('--dock-edges',action='store_true')
 p.add_argument('--drop-fixture')
 p.add_argument('--gvfsd')
@@ -78,6 +80,13 @@ def wait(check,seconds=12):
 with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
     root=Path(directory);runtime=root/'runtime';runtime.mkdir(mode=0o700)
     cfg=root/'labwc';cfg.mkdir();(cfg/'rc.xml').write_text('<labwc_config/>\n');(cfg/'autostart').write_text('');(cfg/'environment').write_text('')
+    if a.task_manager:
+        from xml.sax.saxutils import quoteattr
+        command = quoteattr(a.task_manager)
+        (cfg/'rc.xml').write_text(
+            '<labwc_config><keyboard><keybind key="C-S-Escape">'
+            f'<action name="Execute" command={command}/>'
+            '</keybind></keyboard></labwc_config>\n')
     if a.files:
         (cfg/'rc.xml').write_text(
             '<labwc_config><windowRules>'
@@ -282,6 +291,18 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             from trash_check import run
             run(a,env,children,ctl,wait,root,uri_marker)
         ctl('window','close',epoch,ident);wait(lambda:not fixture())
+        if a.dock_close:
+            from dock_close_check import run
+            run(a, env, children, logs, ctl, wait, windows)
+        if a.task_manager:
+            subprocess.run([a.wtype, '-M', 'ctrl', '-M', 'shift', '-k', 'Escape',
+                            '-m', 'shift', '-m', 'ctrl'], env=env, timeout=5, check=True)
+            manager = wait(lambda: next((window for window in windows()
+                           if window[2] == '"org.mosaic.TaskManager"'), None))
+            ctl('window', 'close', *manager[:2])
+            wait(lambda: all(window[:2] != manager[:2] for window in windows()))
+            (Path(a.report).parent / 'task-manager.json').write_text(
+                json.dumps({'passed': True, 'hotkey_opened_independent_window': True}) + '\n')
         assert ctl('window','activate',epoch,ident,ok=False).returncode!=0
         if a.files_trash:
             from trash_check import files_trash

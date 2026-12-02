@@ -17,6 +17,8 @@ use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
 use wayland_protocols_wlr::foreign_toplevel::v1::client::{
     zwlr_foreign_toplevel_handle_v1 as handle, zwlr_foreign_toplevel_manager_v1 as manager,
 };
+mod force;
+use force::mosaic_toplevel_control_v1 as force_control;
 
 pub type Snapshot = (Vec<Window>, bool);
 struct Entry {
@@ -38,6 +40,8 @@ struct State {
     next: u32,
     seat: Option<wl_seat::WlSeat>,
     manager: Option<manager::ZwlrForeignToplevelManagerV1>,
+    force_control: Option<(u32, force_control::MosaicToplevelControlV1)>,
+    force_denied: bool,
     entries: HashMap<u32, Entry>,
     preview: PreviewCatalog,
     tx: async_channel::Sender<Snapshot>,
@@ -110,6 +114,8 @@ impl Tracker {
             outputs: HashMap::new(),
             seat: None,
             manager: None,
+            force_control: None,
+            force_denied: false,
             entries: HashMap::new(),
             preview: PreviewCatalog::default(),
             tx,
@@ -167,6 +173,13 @@ impl Tracker {
     pub(crate) fn preview_available(&self) -> bool {
         self.state.preview.available()
     }
+    pub(crate) fn force_close_available(&self) -> bool {
+        self.state.force_control.is_some()
+    }
+
+    pub(crate) fn take_force_denied(&mut self) -> bool {
+        std::mem::take(&mut self.state.force_denied)
+    }
     pub(crate) fn preview_identifier(&self, key: (u64, u32)) -> Option<&str> {
         let state = &self.state;
         if !state.preview.available()
@@ -209,6 +222,14 @@ impl Tracker {
             "fullscreen" => entry.handle.set_fullscreen(None),
             "unfullscreen" => entry.handle.unset_fullscreen(),
             "close" => entry.handle.close(),
+            "force-close" => {
+                let (_, control) = self
+                    .state
+                    .force_control
+                    .as_ref()
+                    .ok_or("Принудительное закрытие недоступно в этой версии Labwc")?;
+                control.force_close(entry.handle.id().protocol_id());
+            }
             _ => return Err("Неизвестное действие".into()),
         }
         self.connection
@@ -216,6 +237,22 @@ impl Tracker {
             .map_err(|_| "Wayland отключён".into())
     }
 }
+impl Dispatch<force_control::MosaicToplevelControlV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &force_control::MosaicToplevelControlV1,
+        event: force_control::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, force_control::Event::ForceCloseDenied { .. }) {
+            state.force_denied = true;
+            state.publish(true);
+        }
+    }
+}
+
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
         state: &mut Self,
@@ -249,6 +286,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "zwlr_foreign_toplevel_manager_v1" => {
                     state.manager = Some(registry.bind(name, version.min(3), qh, ()))
                 }
+                "mosaic_toplevel_control_v1" if state.force_control.is_none() => {
+                    state.force_control = Some((name, registry.bind(name, 1, qh, ())));
+                }
                 "ext_foreign_toplevel_list_v1" => state.preview.list_global = Some(name),
                 "ext_foreign_toplevel_image_capture_source_manager_v1" => {
                     state.preview.source_global = Some(name);
@@ -257,6 +297,14 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 _ => {}
             }
         } else if let wl_registry::Event::GlobalRemove { name } = event {
+            if state
+                .force_control
+                .as_ref()
+                .is_some_and(|(id, _)| *id == name)
+                && let Some((_, control)) = state.force_control.take()
+            {
+                control.destroy();
+            }
             if state.preview.source_global == Some(name) {
                 state.preview.source_global = None;
             }

@@ -138,6 +138,8 @@ def run(args, env, children, ctl, wait, spawn):
         return next((device for device in primary()["devices"]
                      if device["path"] == keyboard_path), {})
 
+    assert keyboard()["name"] == "Discovered Keyboard"
+
     refused = action("ChangeBluetoothDevice", "sssss", owner, adapter, keyboard_path,
                      "00:11:22:33:44:FF", "connect", ok=False)
     assert refused.returncode and "Bluetooth device changed" in refused.stderr, refused.stderr

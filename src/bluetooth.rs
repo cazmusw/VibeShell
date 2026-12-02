@@ -58,14 +58,40 @@ fn get<'a, T: TryFrom<&'a OwnedValue>>(properties: &'a Properties, key: &str) ->
 }
 
 fn label(properties: &Properties, default: &str) -> String {
-    let name = get::<&str>(properties, "Alias")
-        .or_else(|| get(properties, "Name"))
-        .filter(|name| !name.trim().is_empty())
+    label_with_address(properties, "", default)
+}
+
+fn label_with_address(properties: &Properties, address: &str, default: &str) -> String {
+    let compact = |text: &str| {
+        text.bytes()
+            .filter(|byte| !matches!(byte, b':' | b'-' | b'_'))
+            .map(|byte| byte.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    };
+    let address = compact(address);
+    let name = ["Alias", "Name"]
+        .into_iter()
+        .filter_map(|key| get::<&str>(properties, key).map(str::trim))
+        .filter(|name| !name.is_empty())
+        .find(|name| address.len() != 12 || compact(name) != address)
         .unwrap_or(default);
     crate::network::ssid_label(name.as_bytes())
         .chars()
         .take(96)
         .collect()
+}
+
+fn device_kind(properties: &Properties) -> &'static str {
+    match get::<&str>(properties, "Icon") {
+        Some("audio-headset" | "audio-headphones" | "audio-handsfree") => "Гарнитура Bluetooth",
+        Some("audio-speakers" | "audio-card") => "Аудиоустройство Bluetooth",
+        Some("input-keyboard") => "Клавиатура Bluetooth",
+        Some("input-mouse") => "Мышь Bluetooth",
+        Some("input-gaming") => "Геймпад Bluetooth",
+        Some("phone") => "Телефон Bluetooth",
+        Some("computer") => "Компьютер Bluetooth",
+        _ => "Устройство Bluetooth",
+    }
 }
 
 fn decode(owner: &str, objects: &ManagedObjects) -> Snapshot {
@@ -100,14 +126,7 @@ fn decode(owner: &str, objects: &ManagedObjects) -> Snapshot {
         let address = get::<&str>(device, "Address").unwrap_or_default();
         adapter.devices.push(Device {
             path: path.to_string(),
-            name: label(
-                device,
-                if address.is_empty() {
-                    "Устройство Bluetooth"
-                } else {
-                    address
-                },
-            ),
+            name: label_with_address(device, address, device_kind(device)),
             address: address.into(),
             paired: get(device, "Paired").unwrap_or(false),
             connected: get(device, "Connected").unwrap_or(false),
@@ -557,6 +576,41 @@ fn bluez_error(error: zbus::Error) -> ApiError {
 mod tests {
     use super::*;
     use zbus::zvariant::OwnedObjectPath;
+
+    #[test]
+    fn a_blank_or_address_alias_does_not_hide_the_remote_name() {
+        let address = "A0:B1:C2:D3:E4:F5";
+        for alias in ["", "  ", " a0-b1-c2-d3-e4-f5 "] {
+            let properties = Properties::from([
+                (
+                    "Alias".into(),
+                    OwnedValue::from(zbus::zvariant::Str::from(alias)),
+                ),
+                (
+                    "Name".into(),
+                    OwnedValue::from(zbus::zvariant::Str::from(" Headset ")),
+                ),
+            ]);
+            assert_eq!(
+                label_with_address(&properties, address, "Устройство"),
+                "Headset"
+            );
+        }
+        let properties = Properties::from([
+            (
+                "Alias".into(),
+                OwnedValue::from(zbus::zvariant::Str::from("a0_b1_c2_d3_e4_f5")),
+            ),
+            (
+                "Icon".into(),
+                OwnedValue::from(zbus::zvariant::Str::from("input-mouse")),
+            ),
+        ]);
+        assert_eq!(
+            label_with_address(&properties, address, device_kind(&properties)),
+            "Мышь Bluetooth"
+        );
+    }
 
     #[test]
     fn devices_are_grouped_by_adapter_and_report_zero_battery() {

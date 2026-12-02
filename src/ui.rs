@@ -1784,6 +1784,11 @@ impl View {
         popover.set_parent(button);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let windows = self.windows.borrow();
+        let (close_action, close_label) = if self.tracker.borrow().force_close_available() {
+            ("force-close", "Принудительно закрыть окно")
+        } else {
+            ("close", "Закрыть окно")
+        };
         let mut menu_windows = Vec::new();
         for w in self
             .dock_windows(dock, &windows)
@@ -1814,13 +1819,14 @@ impl View {
             });
             row.append(&b);
             let close = gtk::Button::with_label("×");
-            close.update_property(&[gtk::accessible::Property::Label("Закрыть окно")]);
+            close.update_property(&[gtk::accessible::Property::Label(close_label)]);
+            close.set_tooltip_text(Some(close_label));
             let weak = Rc::downgrade(self);
             let w = w.clone();
             let p = popover.downgrade();
             close.connect_clicked(move |_| {
                 if let Some(v) = weak.upgrade() {
-                    v.action(&w, "close");
+                    v.action(&w, close_action);
                 }
                 if let Some(p) = p.upgrade() {
                     p.popdown();
@@ -1828,6 +1834,36 @@ impl View {
             });
             row.append(&close);
             content.append(&row);
+        }
+        if !menu_windows.is_empty() {
+            let close = gtk::Button::with_label("Закрыть все");
+            let weak = Rc::downgrade(self);
+            let owner = Rc::downgrade(dock);
+            let app = id.to_owned();
+            let targets = menu_windows.clone();
+            let p = popover.downgrade();
+            close.connect_clicked(move |_| {
+                if let (Some(v), Some(dock)) = (weak.upgrade(), owner.upgrade()) {
+                    let is_current = v
+                        .dock_windows(&dock, &v.windows.borrow())
+                        .filter(|window| v.key(window) == app)
+                        .map(|w| (w.epoch, w.id))
+                        .eq(targets.iter().copied());
+                    if is_current {
+                        v.release_dock_focus();
+                        let tracker = v.tracker.borrow();
+                        for &(epoch, id) in &targets {
+                            if let Err(error) = tracker.request(epoch, id, "close") {
+                                v.fail(&error);
+                            }
+                        }
+                    }
+                }
+                if let Some(p) = p.upgrade() {
+                    p.popdown();
+                }
+            });
+            content.append(&close);
         }
         let known = self.app_entry(id).is_some();
         let pins = self.settings.borrow().pins.clone();
@@ -3520,6 +3556,10 @@ pub fn run(
             }
             *v.windows.borrow_mut() = windows;
             v.redraw();
+            if v.tracker.borrow_mut().take_force_denied() {
+                crate::diagnostics::event("shell", "force_close_denied", 1);
+                v.fail("Labwc не смог подтвердить безопасное завершение процесса окна");
+            }
         }
     });
     glib::MainContext::default().spawn_local(async move {

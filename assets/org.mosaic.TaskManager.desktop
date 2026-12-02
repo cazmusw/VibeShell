@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mosaic Task Manager
+Name[ru]=Диспетчер задач Mosaic
+Comment=View and manage your running processes
+Comment[ru]=Просмотр и управление запущенными процессами
+Exec=mosaic-task-manager
+Icon=utilities-system-monitor
+Categories=System;Monitor;
+Terminal=false

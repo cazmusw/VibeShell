@@ -1,0 +1,205 @@
+--- /dev/null
++++ b/protocols/mosaic-toplevel-control-v1.xml
+@@ -0,0 +1,35 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="mosaic_toplevel_control_v1">
++  <copyright>Copyright © 2026 Mosaic Shell contributors. SPDX-License-Identifier: MIT</copyright>
++
++  <interface name="mosaic_toplevel_control_v1" version="1">
++    <description summary="force termination of a toplevel's client">
++      A compositor may advertise this interface to trusted clients that use
++      zwlr_foreign_toplevel_manager_v1. Both objects use the same connection.
++    </description>
++
++    <request name="force_close">
++      <description summary="terminate the process owning the supplied toplevel">
++        Force termination can affect other windows owned by the same process.
++        A compositor that cannot safely identify or terminate the process sends
++        force_close_denied. On success, observe the usual toplevel closed event.
++      </description>
++      <arg name="toplevel_id" type="uint" summary="object ID of a foreign toplevel on this connection"/>
++    </request>
++
++    <request name="destroy" type="destructor">
++      <description summary="release this control object"/>
++    </request>
++
++    <enum name="denial_reason">
++      <entry name="unavailable" value="0" summary="the toplevel or its process no longer exists"/>
++      <entry name="unsupported" value="1" summary="the compositor cannot safely terminate this process"/>
++      <entry name="shared_process" value="2" summary="the process also owns a window from another application"/>
++    </enum>
++
++    <event name="force_close_denied">
++      <description summary="a force close request was denied"/>
++      <arg name="reason" type="uint" enum="denial_reason"/>
++    </event>
++  </interface>
++</protocol>
+--- a/protocols/meson.build
++++ b/protocols/meson.build
+@@ -16,0 +17 @@
++	'mosaic-toplevel-control-v1.xml',
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -121,0 +122 @@
++		"mosaic_toplevel_control_v1",
+--- a/include/foreign-toplevel/wlr-foreign.h
++++ b/include/foreign-toplevel/wlr-foreign.h
+@@ -36,0 +37 @@
++void mosaic_toplevel_control_init(void);
+--- a/src/server.c
++++ b/src/server.c
+@@ -62,0 +63 @@
++#include "foreign-toplevel/wlr-foreign.h"
+@@ -793,0 +795 @@
++	mosaic_toplevel_control_init();
+--- a/src/foreign-toplevel/wlr-foreign.c
++++ b/src/foreign-toplevel/wlr-foreign.c
+@@ -1,0 +2,3 @@
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
+@@ -3,0 +7,10 @@
++#include <errno.h>
++#include <signal.h>
++#include <string.h>
++#include <sys/socket.h>
++#include <unistd.h>
++#if defined(__linux__) && defined(SO_PEERPIDFD)
++#include <sys/pidfd.h>
++#endif
++#include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_security_context_v1.h>
+@@ -8,0 +22,2 @@
++#include "session-lock.h"
++#include "mosaic-toplevel-control-v1-protocol.h"
+@@ -197,0 +213,2 @@
++	wlr_toplevel->handle->data = wlr_toplevel;
++
+@@ -250,0 +268,125 @@
++
++static bool
++mosaic_client_trusted(struct wl_client *client)
++{
++	uid_t uid;
++	wl_client_get_credentials(client, NULL, &uid, NULL);
++	return uid == geteuid()
++		&& !wlr_security_context_manager_v1_lookup_client(
++			server.security_context_manager_v1, client);
++}
++
++static struct view *
++mosaic_find_view(struct wl_client *client, uint32_t id)
++{
++	struct wl_resource *target = wl_client_get_object(client, id);
++	if (!target || !server.foreign_toplevel_manager) {
++		return NULL;
++	}
++	struct wlr_foreign_toplevel_handle_v1 *handle;
++	wl_list_for_each(handle, &server.foreign_toplevel_manager->toplevels, link) {
++		struct wl_resource *resource;
++		wl_resource_for_each(resource, &handle->resources) {
++			if (resource == target) {
++				struct wlr_foreign_toplevel *toplevel = handle->data;
++				return toplevel ? toplevel->view : NULL;
++			}
++		}
++	}
++	return NULL;
++}
++
++static void
++mosaic_force_close(struct wl_client *client, struct wl_resource *resource, uint32_t id)
++{
++	uint32_t reason = MOSAIC_TOPLEVEL_CONTROL_V1_DENIAL_REASON_UNSUPPORTED;
++	if (!mosaic_client_trusted(client)
++			|| (server.session_lock_manager && server.session_lock_manager->locked)) {
++		goto denied;
++	}
++	struct view *view = mosaic_find_view(client, id);
++	if (!view || !view->surface) {
++		reason = MOSAIC_TOPLEVEL_CONTROL_V1_DENIAL_REASON_UNAVAILABLE;
++		goto denied;
++	}
++#if defined(__linux__) && defined(SO_PEERPIDFD)
++	/* X11 window properties are not a trusted process identifier. */
++	if (view->type != LAB_XDG_SHELL_VIEW) {
++		goto denied;
++	}
++	struct wl_client *peer = wl_resource_get_client(view->surface->resource);
++	pid_t pid;
++	uid_t uid;
++	wl_client_get_credentials(peer, &pid, &uid, NULL);
++	if (pid <= 1 || pid == getpid() || uid != geteuid()) {
++		goto denied;
++	}
++
++	struct view *other;
++	wl_list_for_each(other, &server.views, link) {
++		if (other == view || !other->mapped || !other->surface
++				|| other->type != LAB_XDG_SHELL_VIEW) {
++			continue;
++		}
++		pid_t other_pid;
++		wl_client_get_credentials(wl_resource_get_client(other->surface->resource),
++			&other_pid, NULL, NULL);
++		if (other_pid == pid && (!view->app_id || !other->app_id
++				|| !*view->app_id || strcmp(view->app_id, other->app_id))) {
++			reason = MOSAIC_TOPLEVEL_CONTROL_V1_DENIAL_REASON_SHARED_PROCESS;
++			goto denied;
++		}
++	}
++	int fd = -1;
++	socklen_t length = sizeof(fd);
++	if (getsockopt(wl_client_get_fd(peer), SOL_SOCKET, SO_PEERPIDFD, &fd, &length) < 0
++			|| fd < 0) {
++		goto denied;
++	}
++	int result = pidfd_send_signal(fd, SIGKILL, NULL, 0);
++	int signal_error = errno;
++	close(fd);
++	if (!result) {
++		return;
++	}
++	if (signal_error == ESRCH) {
++		reason = MOSAIC_TOPLEVEL_CONTROL_V1_DENIAL_REASON_UNAVAILABLE;
++	}
++#endif
++denied:
++	mosaic_toplevel_control_v1_send_force_close_denied(resource, reason);
++}
++
++static void
++mosaic_control_destroy(struct wl_client *client, struct wl_resource *resource)
++{
++	(void)client;
++	wl_resource_destroy(resource);
++}
++
++static const struct mosaic_toplevel_control_v1_interface mosaic_control_impl = {
++	.force_close = mosaic_force_close,
++	.destroy = mosaic_control_destroy,
++};
++
++static void
++mosaic_control_bind(struct wl_client *client, void *data, uint32_t version, uint32_t id)
++{
++	(void)data;
++	struct wl_resource *resource = wl_resource_create(client,
++		&mosaic_toplevel_control_v1_interface, version, id);
++	if (!resource) {
++		wl_client_post_no_memory(client);
++		return;
++	}
++	wl_resource_set_implementation(resource, &mosaic_control_impl, NULL, NULL);
++}
++
++void
++mosaic_toplevel_control_init(void)
++{
++	if (!wl_global_create(server.wl_display, &mosaic_toplevel_control_v1_interface,
++			1, NULL, mosaic_control_bind)) {
++		wlr_log(WLR_ERROR, "cannot create Mosaic toplevel control");
++	}
++}

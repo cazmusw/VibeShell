@@ -43,6 +43,14 @@ unsafe extern "C" {
     fn g_type_name_from_instance(instance: *mut c_void) -> *const std::ffi::c_char;
     fn g_object_ref(object: *mut c_void) -> *mut c_void;
     fn g_object_unref(object: *mut c_void);
+    fn g_signal_connect_data(
+        instance: *mut c_void,
+        signal: *const std::ffi::c_char,
+        callback: extern "C" fn(*mut c_void, *mut c_void) -> c_int,
+        data: *mut c_void,
+        destroy: Option<extern "C" fn(*mut c_void, *mut c_void)>,
+        flags: c_int,
+    ) -> std::ffi::c_ulong;
 }
 #[link(name = "gtk4-layer-shell")]
 unsafe extern "C" {
@@ -60,9 +68,16 @@ unsafe extern "C" {
     fn g_set_prgname(name: *const std::ffi::c_char);
 }
 
+extern "C" fn ignore_close(_: *mut c_void, _: *mut c_void) -> c_int {
+    println!("close requested");
+    1
+}
+
 fn main() {
     let mode = std::env::args().nth(1);
     let control = mode.as_deref() == Some("--window-control");
+    let other = mode.as_deref() == Some("--dock-close-other");
+    let stubborn = mode.as_deref() == Some("--dock-close-ignore");
     let preview = match mode.as_deref() {
         Some("--preview-red") => Some((c"Red preview fixture", c"window { background: #fb194f; }")),
         Some("--preview-blue") => {
@@ -70,11 +85,18 @@ fn main() {
         }
         _ => None,
     };
-    let hold = mode.as_deref() == Some("--hold-window") || preview.is_some();
+    let hold = mode.as_deref() == Some("--hold-window") || preview.is_some() || other || stubborn;
     // SAFETY: ABI declarations checked against GTK 4.22.5 and layer-shell 1.3.0
     // headers. Valid GTK objects only, C string literals, single main thread.
     let passed = unsafe {
-        g_set_prgname(c"mosaic-stage-0-probe".as_ptr());
+        g_set_prgname(
+            if other {
+                c"mosaic-dock-close-other"
+            } else {
+                c"mosaic-stage-0-probe"
+            }
+            .as_ptr(),
+        );
         if gtk_init_check() == 0 || gtk_layer_is_supported() == 0 {
             eprintln!("GTK4 Wayland/layer-shell unavailable");
             std::process::exit(1);
@@ -92,7 +114,11 @@ fn main() {
             gtk_widget_realize(window);
             gdk_wayland_toplevel_set_application_id(
                 gtk_native_get_surface(window),
-                c"mosaic-stage-0-probe".as_ptr(),
+                if other {
+                    c"mosaic-dock-close-other".as_ptr()
+                } else {
+                    c"mosaic-stage-0-probe".as_ptr()
+                },
             );
             if control {
                 Some(toplevel::Probe::new().expect("toplevel probe connection"))
@@ -121,6 +147,17 @@ fn main() {
         } else {
             ptr::null_mut()
         };
+        if stubborn {
+            gtk_window_set_title(window, c"Ignores close requests".as_ptr());
+            g_signal_connect_data(
+                window,
+                c"close-request".as_ptr(),
+                ignore_close,
+                ptr::null_mut(),
+                None,
+                0,
+            );
+        }
         gtk_window_set_default_size(window, 480, if preview.is_some() { 270 } else { 40 });
         gtk_window_set_child(
             window,
