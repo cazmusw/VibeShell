@@ -2784,6 +2784,7 @@ impl View {
         else {
             return;
         };
+        let pane = crate::bluetooth_ui::BluetoothPane::new();
         if let Some(header) = body.first_child().and_downcast::<gtk::HeaderBar>() {
             let back = gtk::Button::with_label("Назад");
             let weak = Rc::downgrade(self);
@@ -2793,8 +2794,8 @@ impl View {
                 }
             });
             header.pack_start(&back);
+            header.pack_end(&pane.classic_search);
         }
-        let pane = crate::bluetooth_ui::BluetoothPane::new();
         body.append(&pane.widget);
         self.bluetooth_pane.replace(Some(pane));
         window.present();

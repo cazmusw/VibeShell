@@ -20,7 +20,22 @@ const BLUEZ: &str = "org.bluez";
 const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 const BATTERY: &str = "org.bluez.Battery1";
-const SEARCH_DURATION: Duration = Duration::from_secs(15);
+const SEARCH_DURATION: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy)]
+pub(crate) enum ScanTransport {
+    Auto,
+    Classic,
+}
+
+impl ScanTransport {
+    fn bluez_value(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Classic => "bredr",
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Snapshot {
@@ -468,7 +483,12 @@ impl Service {
         Ok(())
     }
 
-    pub async fn scan(&self, expected_owner: &str, path: &str) -> Result<(), ApiError> {
+    pub(crate) async fn scan(
+        &self,
+        expected_owner: &str,
+        path: &str,
+        transport: ScanTransport,
+    ) -> Result<(), ApiError> {
         // This connection owns only this scan. Closing it releases the lease even if StopDiscovery fails.
         let bus = system_bus().await.map_err(bluez_error)?;
         let (owner, adapter) = self.adapter(&bus, expected_owner, path).await?;
@@ -496,6 +516,17 @@ impl Service {
             stop,
         };
         let proxy = Proxy::new_owned(bus.clone(), owner, path.to_owned(), ADAPTER).await?;
+        // BlueZ binds both the filter and discovery to the caller's connection.
+        let filter = HashMap::from([("Transport", Value::from(transport.bluez_value()))]);
+        proxy
+            .call_with_flags::<_, _, ()>(
+                "SetDiscoveryFilter",
+                MethodFlags::NoAutoStart.into(),
+                &(filter,),
+            )
+            .await
+            .map_err(bluez_error)?
+            .ok_or(zbus::Error::InvalidReply)?;
         proxy
             .call_with_flags::<_, _, ()>("StartDiscovery", MethodFlags::NoAutoStart.into(), &())
             .await

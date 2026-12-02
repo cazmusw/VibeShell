@@ -402,7 +402,14 @@ impl Services {
         self.bluetooth.set_power(owner, adapter, powered).await
     }
     async fn scan_bluetooth(&self, owner: &str, adapter: &str) -> Result<(), ApiError> {
-        self.bluetooth.scan(owner, adapter).await
+        self.bluetooth
+            .scan(owner, adapter, crate::bluetooth::ScanTransport::Auto)
+            .await
+    }
+    async fn scan_bluetooth_classic(&self, owner: &str, adapter: &str) -> Result<(), ApiError> {
+        self.bluetooth
+            .scan(owner, adapter, crate::bluetooth::ScanTransport::Classic)
+            .await
     }
     async fn stop_bluetooth_scan(&self, owner: &str, adapter: &str) {
         self.bluetooth.stop_scan(owner, adapter).await;

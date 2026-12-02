@@ -105,6 +105,7 @@ def run(args, env, children, ctl, wait, spawn):
     click(793, 166)
     wait(lambda: primary()["searching"] and len(primary()["devices"]) == 2)
     assert counters() == [1, 0, 1]
+    assert data(fixture_call("LastTransport")) == "auto"
     repeat = action("ScanBluetooth", "ss", owner, adapter, ok=False)
     assert repeat.returncode and "already running" in repeat.stderr
     time.sleep(2.1)
@@ -118,7 +119,7 @@ def run(args, env, children, ctl, wait, spawn):
     wait(lambda: primary()["searching"] and counters() == [2, 1, 1])
     ctl("dialog", "close")
     wait(lambda: not dialog()["mapped"])
-    wait(lambda: not primary()["searching"] and counters() == [2, 2, 0], seconds=23)
+    wait(lambda: not primary()["searching"] and counters() == [2, 2, 0], seconds=38)
     assert primary()["discovering"]
 
     action("ScanBluetooth", "ss", owner, adapter)
@@ -259,6 +260,13 @@ def run(args, env, children, ctl, wait, spawn):
     assert not resumed["adapters"][0]["powered"]
     refused = action("SetBluetoothPower", "ssb", owner, adapter, "true", ok=False)
     assert refused.returncode and "restarted" in refused.stderr
+    action("SetBluetoothPower", "ssb", resumed["owner"], adapter, "true")
+    time.sleep(2.2)
+    click(764, 108)  # Поиск колонок
+    wait(lambda: any(device["name"] == "Fixture Bluetooth Speaker"
+                    for device in primary()["devices"]), seconds=4)
+    assert data(fixture_call("LastTransport")) == "bredr"
+    action("StopBluetoothScan", "ss", resumed["owner"], adapter)
     time.sleep(.4)
     subprocess.run([args.wtype, "-s", "100", "-k", "Escape"], env=env, check=True, timeout=5)
     wait(lambda: not dialog()["mapped"])
@@ -270,6 +278,7 @@ def run(args, env, children, ctl, wait, spawn):
         "passed": True, "opens_from_control_center": True, "opens_from_cli": True,
         "adapter_inventory": True, "zero_battery": True, "gtk_adapter_power": True,
         "gtk_start_and_stop": True, "search_discovers_devices": True,
+        "classic_search_discovers_speaker": True,
         "duplicate_and_unpowered_search_refused": True,
         "external_search_preserved": True, "lease_expires_with_pane_closed": True,
         "stale_owner_refused": True, "bluez_restart": True,

@@ -28,6 +28,9 @@ struct State {
     clients: HashSet<String>,
     external: bool,
     found: bool,
+    classic_found: bool,
+    filters: HashMap<String, String>,
+    last_transport: String,
     starts: u32,
     stops: u32,
     agents: HashMap<String, OwnedObjectPath>,
@@ -125,6 +128,18 @@ impl Manager {
                 ]),
             );
         }
+        if state.classic_found {
+            attach(
+                "/org/bluez/hci0/dev_00_11_22_33_44_99",
+                DEVICE,
+                props([
+                    ("Adapter", value(path(HCI0))),
+                    ("Alias", value("00-11-22-33-44-99")),
+                    ("Name", value("Fixture Bluetooth Speaker")),
+                    ("Address", value("00:11:22:33:44:99")),
+                ]),
+            );
+        }
         attach(
             "/org/bluez/hci1/dev_00_11_22_33_44_77",
             DEVICE,
@@ -170,16 +185,43 @@ impl FirstAdapter {
         }
     }
 
+    fn set_discovery_filter(
+        &self,
+        filter: Properties,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), FixtureError> {
+        let transport = filter
+            .get("Transport")
+            .and_then(|value| <&str>::try_from(value).ok());
+        let Some(transport @ ("auto" | "bredr")) = transport else {
+            return Err(FixtureError::InvalidArguments(
+                "expected an explicit Transport".into(),
+            ));
+        };
+        let sender = header.sender().unwrap().to_string();
+        self.0
+            .lock()
+            .unwrap()
+            .filters
+            .insert(sender, transport.into());
+        Ok(())
+    }
+
     fn start_discovery(&self, #[zbus(header)] header: Header<'_>) -> Result<(), FixtureError> {
         let mut state = self.0.lock().unwrap();
         if !state.powered {
             return Err(FixtureError::NotReady("fixture powered off".into()));
         }
         let sender = header.sender().unwrap().to_string();
+        let transport = state.filters.get(&sender).cloned().ok_or_else(|| {
+            FixtureError::InvalidArguments("scan connection must configure its filter first".into())
+        })?;
         if !state.clients.insert(sender) {
             return Err(FixtureError::InProgress("already scanning".into()));
         }
         state.found = true;
+        state.classic_found |= transport == "bredr";
+        state.last_transport = transport;
         state.starts += 1;
         Ok(())
     }
@@ -429,6 +471,10 @@ impl TestControl {
         (state.starts, state.stops, state.clients.len() as u32)
     }
 
+    fn last_transport(&self) -> String {
+        self.0.lock().unwrap().last_transport.clone()
+    }
+
     fn device_counters(&self) -> (u32, u32, u32, u32, u32, u32, u32, u32, u32, u32) {
         let state = self.0.lock().unwrap();
         (
@@ -530,6 +576,7 @@ fn main() -> zbus::Result<()> {
             let sender = args.name().as_str();
             let mut state = state.lock().unwrap();
             state.agents.remove(sender);
+            state.filters.remove(sender);
             if state.pairing.as_deref() == Some(sender) {
                 state.cancel_requested = true;
             }

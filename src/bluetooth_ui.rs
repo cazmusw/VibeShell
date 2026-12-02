@@ -55,6 +55,7 @@ pub struct BluetoothPane {
     adapters: gtk::DropDown,
     power: gtk::Button,
     search: gtk::Button,
+    pub(crate) classic_search: gtk::Button,
     status: gtk::Label,
     inline: gtk::Box,
     devices: gtk::Box,
@@ -82,6 +83,10 @@ impl BluetoothPane {
         adapters.set_hexpand(true);
         let power = gtk::Button::with_label("Включить");
         let search = gtk::Button::with_label("Найти устройства");
+        let classic_search = gtk::Button::with_label("Поиск колонок");
+        classic_search.set_tooltip_text(Some(
+            "Классический поиск Bluetooth. Включите режим сопряжения колонки.",
+        ));
         controls.append(&adapters);
         controls.append(&power);
         controls.append(&search);
@@ -106,6 +111,7 @@ impl BluetoothPane {
             adapters,
             power,
             search,
+            classic_search,
             status,
             inline,
             devices,
@@ -122,6 +128,7 @@ impl BluetoothPane {
         pane.adapters.set_sensitive(false);
         pane.power.set_sensitive(false);
         pane.search.set_sensitive(false);
+        pane.classic_search.set_sensitive(false);
         let weak = Rc::downgrade(&pane);
         pane.adapters.connect_selected_notify(move |_| {
             if let Some(pane) = weak.upgrade().filter(|pane| !pane.syncing.get()) {
@@ -133,13 +140,19 @@ impl BluetoothPane {
         let weak = Rc::downgrade(&pane);
         pane.power.connect_clicked(move |_| {
             if let Some(pane) = weak.upgrade() {
-                pane.action(true);
+                pane.action("SetBluetoothPower");
             }
         });
         let weak = Rc::downgrade(&pane);
         pane.search.connect_clicked(move |_| {
             if let Some(pane) = weak.upgrade() {
-                pane.action(false);
+                pane.action("ScanBluetooth");
+            }
+        });
+        let weak = Rc::downgrade(&pane);
+        pane.classic_search.connect_clicked(move |_| {
+            if let Some(pane) = weak.upgrade() {
+                pane.action("ScanBluetoothClassic");
             }
         });
         pane.refresh();
@@ -254,6 +267,10 @@ impl BluetoothPane {
             .set_sensitive(adapter.is_some() && controls_enabled);
         self.search
             .set_sensitive(adapter.is_some_and(|adapter| adapter.powered) && controls_enabled);
+        self.classic_search.set_sensitive(
+            adapter.is_some_and(|adapter| adapter.powered && !adapter.searching)
+                && controls_enabled,
+        );
         while let Some(row) = self.devices.first_child() {
             self.devices.remove(&row);
         }
@@ -286,7 +303,7 @@ impl BluetoothPane {
         } else if !adapter.powered {
             "Bluetooth выключен на этом адаптере"
         } else if adapter.searching {
-            "Идёт поиск устройств…"
+            "Идёт поиск. Для колонки включите режим сопряжения."
         } else if adapter.discovering {
             "Поиск запущен другим приложением"
         } else if adapter.devices.is_empty() {
@@ -494,7 +511,7 @@ impl BluetoothPane {
         (description, actions)
     }
 
-    fn action(self: &Rc<Self>, change_power: bool) {
+    fn action(self: &Rc<Self>, requested: &'static str) {
         if self.pending.get() || self.removal.borrow().is_some() {
             return;
         }
@@ -506,7 +523,7 @@ impl BluetoothPane {
             return;
         };
         let arguments = (snapshot.owner.as_str(), adapter.path.as_str());
-        let (method, parameters) = if change_power {
+        let (method, parameters) = if requested == "SetBluetoothPower" {
             (
                 "SetBluetoothPower",
                 (arguments.0, arguments.1, !adapter.powered).to_variant(),
@@ -514,7 +531,7 @@ impl BluetoothPane {
         } else if adapter.searching {
             ("StopBluetoothScan", arguments.to_variant())
         } else {
-            ("ScanBluetooth", arguments.to_variant())
+            (requested, arguments.to_variant())
         };
         drop(state);
         self.run_action(method, parameters, 12000);
