@@ -77,10 +77,12 @@ def run(args, env, children, ctl, wait, config_file):
     banners = "870,32 410x540"
     page = "415,85 450x470"
     history = "435,235 410x304"
-    first_summary = "437,262 360x20"
-    below_first_row = "435,312 410x224"
+    first_summary = "437,306 360x33"
+    below_first_row = "435,373 410x162"
     toggle = (470, 160)
     clear = (770, 203)
+    remove_first_group = (818, 264)
+    remove_first_item = (818, 323)
 
     def toggle_dnd(expected):
         click(*toggle)
@@ -131,6 +133,25 @@ def run(args, env, children, ctl, wait, config_file):
 
         click(*clear)
         wait(lambda: capture(history) == empty_history)
+        sender.notify("Message from another application", app="Other fixture")
+        wait(lambda: capture(history) != empty_history)
+        other_history = capture(history)
+        sender.notify("First message in group")
+        wait(lambda: capture(history) != other_history)
+        one_message = capture(history)
+        latest = sender.notify("Second message in group",
+                               hints={"urgency": GLib.Variant("y", 2)})
+        wait(lambda: capture(history) != one_message)
+        wait(lambda: capture(banners) != empty_banners)
+        click(*remove_first_item)
+        wait(lambda: capture(history) == one_message)
+        assert capture(banners) != empty_banners, "deleting history dismissed an active banner"
+        sender.close(latest)
+        closed(latest, 3)
+        click(*remove_first_group)
+        wait(lambda: capture(history) == other_history)
+        click(*clear)
+        wait(lambda: capture(history) == empty_history)
         close_history()
         critical = sender.notify("Critical message", hints={"urgency": GLib.Variant("y", 2)})
         wait(lambda: capture(banners) != empty_banners)
@@ -158,6 +179,7 @@ def run(args, env, children, ctl, wait, config_file):
     result = {"passed": True, "dnd_toggle_persisted": True, "active_and_queued_banners_closed": True,
               "ordinary_banners_suppressed": True, "critical_banners_bypass_dnd": True,
               "suppressed_banners_never_replay": True, "history_replacement": True,
-              "transient_excluded_from_history": True, "history_cleared": True}
+              "transient_excluded_from_history": True, "history_cleared": True,
+              "history_item_removed": True, "history_group_removed": True}
     Path(args.report).with_name("notification-history.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)

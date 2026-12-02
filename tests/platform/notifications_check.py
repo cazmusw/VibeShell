@@ -36,9 +36,9 @@ class Client:
                                          Gio.DBusSignalFlags.NONE, append_event)
         self.call("GetId", service=BUS)  # Ensure the daemon has installed the signal match.
 
-    def notify(self, summary, *, replaces=0, timeout=0, actions=(), hints=None):
+    def notify(self, summary, *, app="Notification fixture", replaces=0, timeout=0, actions=(), hints=None):
         return self.call("Notify", "(susssasa{sv}i)",
-                         ("Notification fixture", replaces, "", summary,
+                         (app, replaces, "", summary,
                           "Integration test message", list(actions), hints or {}, timeout))[0]
 
     def close(self, notification):
