@@ -9,7 +9,7 @@ import tomllib
 
 from gi.repository import GLib
 
-from notifications_check import BUS, SERVICE, Client, dispatch, image_hint, shows_color
+from notifications_check import BUS, SERVICE, Client, dispatch, image_file, image_hint, shows_color
 
 
 def run(args, env, children, ctl, wait, config_file):
@@ -179,6 +179,17 @@ def run(args, env, children, ctl, wait, config_file):
         open_history()
         wait(lambda: shows_color(args, env, history, color))
         close_history()
+
+        file_color = b"\x14\xd9\x8c"
+        path = image_file(env, file_color)
+        local = sender.notify("Saved local image", hints={"image_path": GLib.Variant("s", str(path))})
+        wait(lambda: shows_color(args, env, banners, file_color))
+        sender.close(local)
+        closed(local, 3)
+        path.unlink()
+        open_history()
+        wait(lambda: shows_color(args, env, history, file_color))
+        close_history()
     finally:
         if pointer.poll() is None:
             pointer.stdin.write("quit\n")
@@ -190,6 +201,7 @@ def run(args, env, children, ctl, wait, config_file):
               "suppressed_banners_never_replay": True, "history_replacement": True,
               "transient_excluded_from_history": True, "history_cleared": True,
               "history_item_removed": True, "history_group_removed": True,
-              "image_stays_in_history_after_banner_close": True}
+              "image_stays_in_history_after_banner_close": True,
+              "file_preview_survives_source_removal": True}
     Path(args.report).with_name("notification-history.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)

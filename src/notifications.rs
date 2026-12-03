@@ -5,6 +5,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
+    path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
 };
@@ -16,6 +17,7 @@ const BUS_PATH: &str = "/org/freedesktop/DBus";
 const VISIBLE: usize = 3;
 const MAX_PENDING: usize = 48;
 const MAX_HISTORY: usize = 100;
+const MAX_FILE_IMAGE_QUEUE: usize = 8;
 const XML: &str = r#"<node><interface name="org.freedesktop.Notifications">
   <method name="GetCapabilities"><arg name="capabilities" type="as" direction="out"/></method>
   <method name="GetServerInformation">
@@ -40,7 +42,7 @@ struct Notice {
     sender: String,
     app: String,
     icon: Option<String>,
-    image: Option<gdk::Texture>,
+    image: NotificationImage,
     summary: String,
     body: String,
     actions: Vec<(String, String)>,
@@ -56,7 +58,33 @@ struct HistoryItem {
     summary: String,
     body: String,
     time: glib::GString,
-    image: Option<gdk::Texture>,
+    image: NotificationImage,
+}
+
+#[derive(Clone, Default)]
+struct NotificationImage {
+    texture: Option<gdk::Texture>,
+    request: Option<Rc<PathBuf>>,
+}
+
+impl NotificationImage {
+    fn waits_for(&self, request: &Rc<PathBuf>) -> bool {
+        self.request
+            .as_ref()
+            .is_some_and(|pending| Rc::ptr_eq(pending, request))
+    }
+
+    fn receive(&mut self, request: &Rc<PathBuf>, texture: Option<&gdk::Texture>) -> bool {
+        if !self.waits_for(request) {
+            return false;
+        }
+        self.request = None;
+        if let Some(texture) = texture {
+            self.texture = Some(texture.clone());
+            return true;
+        }
+        false
+    }
 }
 
 #[derive(Default)]
@@ -120,6 +148,34 @@ impl State {
         self.history.truncate(MAX_HISTORY);
     }
 
+    fn waits_for_image(&self, request: &Rc<PathBuf>) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.image.waits_for(request))
+            || self
+                .history
+                .iter()
+                .any(|item| item.image.waits_for(request))
+    }
+
+    fn receive_image(
+        &mut self,
+        request: &Rc<PathBuf>,
+        texture: Option<&gdk::Texture>,
+    ) -> (bool, bool) {
+        let visible = self
+            .entries
+            .iter_mut()
+            .enumerate()
+            .find(|(_, entry)| entry.image.waits_for(request))
+            .is_some_and(|(index, entry)| entry.image.receive(request, texture) && index < VISIBLE);
+        let history = self
+            .history
+            .iter_mut()
+            .any(|item| item.image.receive(request, texture));
+        (visible, history)
+    }
+
     fn set_quiet(&mut self, quiet: bool) -> VecDeque<Notice> {
         if std::mem::replace(&mut self.quiet, quiet) == quiet || !quiet {
             return VecDeque::new();
@@ -181,6 +237,7 @@ pub(crate) struct Notifications {
     banner_ids: RefCell<Vec<u32>>,
     history_rows: glib::WeakRef<gtk::ListBox>,
     history_refresh_pending: Cell<bool>,
+    image_requests: async_channel::Sender<Rc<PathBuf>>,
 }
 
 impl Notifications {
@@ -202,6 +259,7 @@ impl Notifications {
         window.add_css_class("mosaic-notifications");
         let cards = gtk::Box::new(gtk::Orientation::Vertical, 8);
         window.set_child(Some(&cards));
+        let (image_requests, image_receiver) = async_channel::bounded(MAX_FILE_IMAGE_QUEUE);
         let server = Rc::new(Self {
             window,
             cards,
@@ -213,7 +271,9 @@ impl Notifications {
             banner_ids: RefCell::default(),
             history_rows: glib::WeakRef::new(),
             history_refresh_pending: Cell::default(),
+            image_requests,
         });
+        server.load_images(image_receiver);
         let weak = Rc::downgrade(&server);
         gtk::prelude::WidgetExt::display(&server.window)
             .monitors()
@@ -356,7 +416,7 @@ impl Notifications {
         if !item.body.is_empty() {
             card.append(&label(&item.body, 6));
         }
-        if let Some(texture) = &item.image {
+        if let Some(texture) = &item.image.texture {
             card.append(&image_preview(texture));
         }
         card
@@ -487,6 +547,55 @@ impl Notifications {
         });
     }
 
+    fn notification_image(&self, hints: &HashMap<String, glib::Variant>) -> NotificationImage {
+        if let Some(texture) = pixels::inline_texture(hints) {
+            return NotificationImage {
+                texture: Some(texture),
+                request: None,
+            };
+        }
+        let request = pixels::file_path(hints)
+            .map(Rc::new)
+            .filter(|request| self.image_requests.try_send(request.clone()).is_ok());
+        NotificationImage {
+            texture: pixels::legacy_texture(hints),
+            request,
+        }
+    }
+
+    fn load_images(self: &Rc<Self>, receiver: async_channel::Receiver<Rc<PathBuf>>) {
+        let server = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(request) = receiver.recv().await {
+                if !server
+                    .upgrade()
+                    .is_some_and(|server| server.state.borrow().waits_for_image(&request))
+                {
+                    continue;
+                }
+                let path = (*request).clone();
+                let result = gio::spawn_blocking(move || pixels::file_preview(&path))
+                    .await
+                    .ok()
+                    .flatten();
+                let Some(server) = server.upgrade() else {
+                    return;
+                };
+                let texture = result.map(pixels::file_texture);
+                let (visible, history) = server
+                    .state
+                    .borrow_mut()
+                    .receive_image(&request, texture.as_ref());
+                if visible {
+                    server.repaint();
+                }
+                if history {
+                    server.schedule_history_refresh();
+                }
+            }
+        });
+    }
+
     fn call(
         self: &Rc<Self>,
         sender: &str,
@@ -523,7 +632,7 @@ impl Notifications {
                     sender: sender.to_owned(),
                     app: text(&app, 96),
                     icon: icon_name(&icon),
-                    image: pixels::texture(&hints),
+                    image: self.notification_image(&hints),
                     summary: text(&summary, 200),
                     body: text(&body, 2048),
                     critical,
@@ -732,7 +841,7 @@ impl Notifications {
         if !entry.body.is_empty() {
             card.append(&label(&entry.body, 4));
         }
-        if let Some(texture) = &entry.image {
+        if let Some(texture) = &entry.image.texture {
             card.append(&image_preview(texture));
         }
         for (action, name) in entry
@@ -803,6 +912,26 @@ fn icon_name(icon: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_discards_the_old_image_request_even_for_the_same_path() {
+        let path = PathBuf::from("/tmp/image.png");
+        let first = Rc::new(path.clone());
+        let next = Rc::new(path);
+        let mut state = State::default();
+        let mut original = notice(":1.2", None);
+        original.image.request = Some(first.clone());
+        let (id, _) = state.submit(original, 0);
+        assert!(state.waits_for_image(&first));
+        let mut replacement = notice(":1.2", None);
+        replacement.image.request = Some(next.clone());
+        assert_eq!(state.submit(replacement, id).0, id);
+        assert!(!state.waits_for_image(&first));
+        assert_eq!(state.receive_image(&first, None), (false, false));
+        assert!(state.waits_for_image(&next));
+        state.receive_image(&next, None);
+        assert!(!state.waits_for_image(&next));
+    }
 
     #[test]
     fn history_updates_replacements_and_is_bounded_newest_first() {

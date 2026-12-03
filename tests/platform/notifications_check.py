@@ -3,8 +3,10 @@
 import json
 from pathlib import Path
 import select
+import struct
 import subprocess
 import time
+import zlib
 
 from gi.repository import Gio, GLib
 
@@ -70,6 +72,19 @@ def shows_color(args, env, geometry, color):
     return sum(pixels[offset:offset + 3] == color for offset in range(0, len(pixels), 3)) >= 120
 
 
+def image_file(env, color):
+    def chunk(kind, payload):
+        return (struct.pack(">I", len(payload)) + kind + payload
+                + struct.pack(">I", zlib.crc32(kind + payload)))
+
+    path = Path(env["XDG_RUNTIME_DIR"]) / "notification picture.png"
+    pixels = (b"\x00" + color * 24) * 20
+    header = struct.pack(">IIBBBBB", 24, 20, 8, 2, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                     + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+    return path
+
+
 class NotificationCheck:
     def __init__(self, address):
         self.existing = Client(address)
@@ -132,7 +147,8 @@ class NotificationCheck:
                   "service_available_after_release": True, "sender_owned_replacement_and_close": True,
                   "expiration_and_client_close_signals": True, "unicast_signals": True,
                   "three_visible_banners": True, "queued_banner_promoted": True,
-                  "action_from_banner": True, "image_banner_and_replacement": True}
+                  "action_from_banner": True, "image_banner_and_replacement": True,
+                  "file_image_and_inline_precedence": True}
         Path(args.report).with_name("notifications.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result), flush=True)
 
@@ -206,5 +222,19 @@ def banner_check(args, env, children, wait, sender, observer, saw):
     ) == notification
     wait(lambda: not shows_color(args, env, region, color))
     assert capture(*banner_region) != baseline, "invalid image removed the notification"
+    sender.close(notification)
+    wait(lambda: capture(*banner_region) == baseline)
+
+    file_color = b"\x14\xd9\x8c"
+    path = image_file(env, file_color)
+    file_hint = {"image-path": GLib.Variant("s", path.as_uri())}
+    notification = sender.notify("Local image", hints=file_hint)
+    wait(lambda: shows_color(args, env, region, file_color))
+    assert sender.notify(
+        "Pixels take precedence", replaces=notification,
+        hints={**file_hint, "image-data": image_hint(color)},
+    ) == notification
+    wait(lambda: shows_color(args, env, region, color))
+    assert not shows_color(args, env, region, file_color)
     sender.close(notification)
     wait(lambda: capture(*banner_region) == baseline)

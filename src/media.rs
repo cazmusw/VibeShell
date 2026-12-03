@@ -268,22 +268,45 @@ fn art_path(uri: &str) -> Option<PathBuf> {
 }
 
 pub(crate) fn artwork(path: &Path) -> Option<image::RgbaImage> {
+    let formats = [
+        image::ImageFormat::Jpeg,
+        image::ImageFormat::Png,
+        image::ImageFormat::WebP,
+    ];
+    Some(
+        decode_local_image(path, &formats)?
+            .thumbnail(144, 144)
+            .into_rgba8(),
+    )
+}
+
+pub(crate) fn decode_local_image(
+    path: &Path,
+    formats: &[image::ImageFormat],
+) -> Option<image::DynamicImage> {
     use rustix::fs::{Mode, OFlags};
-    let info = path.symlink_metadata().ok()?;
-    if !info.is_file() || info.len() > ART_BYTES {
-        return None;
-    }
+    use std::os::fd::AsRawFd;
+
     let fd = rustix::fs::open(
         path,
-        OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOFOLLOW,
+        OFlags::PATH | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
     )
     .ok()?;
-    let file = std::fs::File::from(fd);
-    let info = file.metadata().ok()?;
-    if !info.is_file() || info.len() > ART_BYTES {
+    let handle = std::fs::File::from(fd);
+    let info = handle.metadata().ok()?;
+    if !info.is_file() || info.len() == 0 || info.len() > ART_BYTES {
         return None;
     }
+    // Reopen the checked inode so a path replacement cannot open a FIFO or device.
+    let file = std::fs::File::from(
+        rustix::fs::open(
+            format!("/proc/self/fd/{}", handle.as_raw_fd()),
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )
+        .ok()?,
+    );
     let mut bytes = Vec::new();
     file.take(ART_BYTES + 1).read_to_end(&mut bytes).ok()?;
     if bytes.len() as u64 > ART_BYTES {
@@ -292,10 +315,7 @@ pub(crate) fn artwork(path: &Path) -> Option<image::RgbaImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
-    if !matches!(
-        reader.format(),
-        Some(image::ImageFormat::Jpeg | image::ImageFormat::Png | image::ImageFormat::WebP)
-    ) {
+    if !formats.contains(&reader.format()?) {
         return None;
     }
     let mut limits = image::Limits::default();
@@ -303,8 +323,7 @@ pub(crate) fn artwork(path: &Path) -> Option<image::RgbaImage> {
     limits.max_image_height = Some(ART_SIDE);
     limits.max_alloc = Some(24 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
-    Some(image.thumbnail(144, 144).into_rgba8())
+    reader.decode().ok()
 }
 
 #[cfg(test)]

@@ -1,5 +1,8 @@
-use gtk::{gdk, glib, prelude::*};
-use std::collections::HashMap;
+use gtk::{gdk, gio, glib, prelude::*};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 const MAX_SOURCE_EDGE: usize = 1024;
 const MAX_SOURCE_BYTES: usize = MAX_SOURCE_EDGE * MAX_SOURCE_EDGE * 4;
@@ -13,29 +16,73 @@ struct Preview {
     bytes: Vec<u8>,
 }
 
-pub(super) fn texture(hints: &HashMap<String, glib::Variant>) -> Option<gdk::Texture> {
-    let preview = ["image-data", "image_data", "icon_data"]
+pub(super) fn inline_texture(hints: &HashMap<String, glib::Variant>) -> Option<gdk::Texture> {
+    ["image-data", "image_data"]
         .into_iter()
         .filter_map(|key| hints.get(key))
-        .find_map(Preview::parse)?;
-    let format = if preview.channels == 4 {
-        gdk::MemoryFormat::R8g8b8a8
-    } else {
-        gdk::MemoryFormat::R8g8b8
-    };
-    Some(
-        gdk::MemoryTexture::new(
-            preview.width as i32,
-            preview.height as i32,
-            format,
-            &glib::Bytes::from_owned(preview.bytes),
-            preview.width * preview.channels,
-        )
-        .upcast(),
-    )
+        .find_map(Preview::parse)
+        .map(Preview::texture)
+}
+
+pub(super) fn legacy_texture(hints: &HashMap<String, glib::Variant>) -> Option<gdk::Texture> {
+    Preview::parse(hints.get("icon_data")?).map(Preview::texture)
+}
+
+pub(super) fn file_path(hints: &HashMap<String, glib::Variant>) -> Option<PathBuf> {
+    ["image-path", "image_path"]
+        .into_iter()
+        .filter_map(|key| hints.get(key)?.str())
+        .find_map(local_path)
+}
+
+fn local_path(value: &str) -> Option<PathBuf> {
+    if value.len() > 4096 {
+        return None;
+    }
+    if value.starts_with("file:///") {
+        return gio::File::for_uri(value)
+            .path()
+            .filter(|path| path.is_absolute());
+    }
+    let path = Path::new(value);
+    path.is_absolute().then(|| path.to_owned())
+}
+
+pub(super) fn file_preview(path: &Path) -> Option<image::RgbaImage> {
+    let formats = [image::ImageFormat::Png, image::ImageFormat::Jpeg];
+    let source = crate::media::decode_local_image(path, &formats)?;
+    let width = source.width().min(MAX_WIDTH as u32);
+    let height = source.height().min(MAX_HEIGHT as u32);
+    Some(source.thumbnail(width, height).into_rgba8())
+}
+
+pub(super) fn file_texture(image: image::RgbaImage) -> gdk::Texture {
+    Preview {
+        width: image.width() as usize,
+        height: image.height() as usize,
+        channels: 4,
+        bytes: image.into_raw(),
+    }
+    .texture()
 }
 
 impl Preview {
+    fn texture(self) -> gdk::Texture {
+        let format = if self.channels == 4 {
+            gdk::MemoryFormat::R8g8b8a8
+        } else {
+            gdk::MemoryFormat::R8g8b8
+        };
+        gdk::MemoryTexture::new(
+            self.width as i32,
+            self.height as i32,
+            format,
+            &glib::Bytes::from_owned(self.bytes),
+            self.width * self.channels,
+        )
+        .upcast()
+    }
+
     fn parse(value: &glib::Variant) -> Option<Self> {
         if value.type_().as_str() != "(iiibiiay)" {
             return None;
@@ -89,6 +136,43 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepts_absolute_and_percent_encoded_local_paths() {
+        assert_eq!(
+            local_path("/tmp/картинка.png"),
+            Some(PathBuf::from("/tmp/картинка.png"))
+        );
+        assert_eq!(
+            local_path("file:///tmp/hello%20world.png"),
+            Some(PathBuf::from("/tmp/hello world.png"))
+        );
+        for invalid in [
+            "./picture.png",
+            "https://example.com/image.png",
+            "file://server/path.png",
+        ] {
+            assert!(local_path(invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn resizes_local_files_and_ignores_symlinks_and_corrupt_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notification.png");
+        image::RgbaImage::new(500, 300).save(&file).unwrap();
+        let image = file_preview(&file).unwrap();
+        assert_eq!(image.dimensions(), (187, 112));
+        let link = dir.path().join("linked.png");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(file_preview(&link).is_none());
+        assert!(file_preview(Path::new("/dev/zero")).is_none());
+        std::fs::write(&file, b"not an image").unwrap();
+        assert!(file_preview(&file).is_none());
+        let webp = dir.path().join("notification.webp");
+        image::RgbaImage::new(24, 20).save(&webp).unwrap();
+        assert!(file_preview(&webp).is_none());
+    }
 
     #[test]
     fn accepts_padding_between_rows_and_preserves_rgba() {
