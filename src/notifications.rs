@@ -1,3 +1,5 @@
+mod pixels;
+
 use gtk::{gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::{
@@ -38,6 +40,7 @@ struct Notice {
     sender: String,
     app: String,
     icon: Option<String>,
+    image: Option<gdk::Texture>,
     summary: String,
     body: String,
     actions: Vec<(String, String)>,
@@ -53,6 +56,7 @@ struct HistoryItem {
     summary: String,
     body: String,
     time: glib::GString,
+    image: Option<gdk::Texture>,
 }
 
 #[derive(Default)]
@@ -111,6 +115,7 @@ impl State {
             summary: notice.summary.clone(),
             body: notice.body.clone(),
             time,
+            image: notice.image.clone(),
         });
         self.history.truncate(MAX_HISTORY);
     }
@@ -351,6 +356,9 @@ impl Notifications {
         if !item.body.is_empty() {
             card.append(&label(&item.body, 6));
         }
+        if let Some(texture) = &item.image {
+            card.append(&image_preview(texture));
+        }
         card
     }
 
@@ -488,7 +496,9 @@ impl Notifications {
     ) {
         const INVALID: &str = "org.freedesktop.DBus.Error.InvalidArgs";
         match method {
-            "GetCapabilities" => inv.return_value(Some(&(vec!["actions", "body"],).to_variant())),
+            "GetCapabilities" => inv.return_value(Some(
+                &(vec!["actions", "body", "icon-static"],).to_variant(),
+            )),
             "GetServerInformation" => inv.return_value(Some(
                 &("VibeShell", "Mosaic", env!("CARGO_PKG_VERSION"), "1.2").to_variant(),
             )),
@@ -513,6 +523,7 @@ impl Notifications {
                     sender: sender.to_owned(),
                     app: text(&app, 96),
                     icon: icon_name(&icon),
+                    image: pixels::texture(&hints),
                     summary: text(&summary, 200),
                     body: text(&body, 2048),
                     critical,
@@ -721,6 +732,9 @@ impl Notifications {
         if !entry.body.is_empty() {
             card.append(&label(&entry.body, 4));
         }
+        if let Some(texture) = &entry.image {
+            card.append(&image_preview(texture));
+        }
         for (action, name) in entry
             .actions
             .iter()
@@ -750,6 +764,14 @@ impl Notifications {
             }
         });
     }
+}
+
+fn image_preview(texture: &gdk::Texture) -> gtk::Picture {
+    let picture = gtk::Picture::for_paintable(texture);
+    picture.set_halign(gtk::Align::Start);
+    picture.set_can_shrink(false);
+    picture.set_alternative_text(Some("Изображение уведомления"));
+    picture
 }
 
 fn label(text: &str, lines: i32) -> gtk::Label {

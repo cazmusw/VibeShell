@@ -59,6 +59,17 @@ def dispatch():
         context.iteration(False)
 
 
+def image_hint(color, *, stride=72):
+    return GLib.Variant("(iiibiiay)", (24, 20, stride, False, 8, 3, bytes(color) * 480))
+
+
+def shows_color(args, env, geometry, color):
+    pixels = subprocess.check_output(
+        [args.grim, "-t", "ppm", "-g", geometry, "-"], env=env, timeout=5
+    ).split(b"\n", 3)[-1]
+    return sum(pixels[offset:offset + 3] == color for offset in range(0, len(pixels), 3)) >= 120
+
+
 class NotificationCheck:
     def __init__(self, address):
         self.existing = Client(address)
@@ -86,7 +97,7 @@ class NotificationCheck:
                 return None
 
         try:
-            assert set(wait(capabilities, seconds=4)) == {"body", "actions"}
+            assert set(wait(capabilities, seconds=4)) == {"body", "actions", "icon-static"}
         except TimeoutError as error:
             raise AssertionError("the shell did not export the notification service after name release") from error
         name, _, _, spec = sender.call("GetServerInformation")
@@ -121,7 +132,7 @@ class NotificationCheck:
                   "service_available_after_release": True, "sender_owned_replacement_and_close": True,
                   "expiration_and_client_close_signals": True, "unicast_signals": True,
                   "three_visible_banners": True, "queued_banner_promoted": True,
-                  "action_from_banner": True}
+                  "action_from_banner": True, "image_banner_and_replacement": True}
         Path(args.report).with_name("notifications.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result), flush=True)
 
@@ -185,3 +196,15 @@ def banner_check(args, env, children, wait, sender, observer, saw):
         pointer.stdin.write("quit\n")
         pointer.stdin.flush()
         assert pointer.wait(timeout=3) == 0
+
+    color = b"\xe7\x0f\x9b"
+    region = banner_region[1]
+    notification = sender.notify("Image", hints={"image-data": image_hint(color)})
+    wait(lambda: shows_color(args, env, region, color))
+    assert sender.notify(
+        "Malformed image", replaces=notification, hints={"image-data": image_hint(color, stride=2)}
+    ) == notification
+    wait(lambda: not shows_color(args, env, region, color))
+    assert capture(*banner_region) != baseline, "invalid image removed the notification"
+    sender.close(notification)
+    wait(lambda: capture(*banner_region) == baseline)

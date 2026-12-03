@@ -9,7 +9,7 @@ import tomllib
 
 from gi.repository import GLib
 
-from notifications_check import BUS, SERVICE, Client, dispatch
+from notifications_check import BUS, SERVICE, Client, dispatch, image_hint, shows_color
 
 
 def run(args, env, children, ctl, wait, config_file):
@@ -170,6 +170,15 @@ def run(args, env, children, ctl, wait, config_file):
         wait(lambda: capture(banners) != empty_banners)
         sender.close(normal)
         closed(normal, 3)
+
+        color = b"\xe7\x0f\x9b"
+        image = sender.notify("Saved image", hints={"image_data": image_hint(color)})
+        wait(lambda: shows_color(args, env, banners, color))
+        sender.close(image)
+        closed(image, 3)
+        open_history()
+        wait(lambda: shows_color(args, env, history, color))
+        close_history()
     finally:
         if pointer.poll() is None:
             pointer.stdin.write("quit\n")
@@ -180,6 +189,7 @@ def run(args, env, children, ctl, wait, config_file):
               "ordinary_banners_suppressed": True, "critical_banners_bypass_dnd": True,
               "suppressed_banners_never_replay": True, "history_replacement": True,
               "transient_excluded_from_history": True, "history_cleared": True,
-              "history_item_removed": True, "history_group_removed": True}
+              "history_item_removed": True, "history_group_removed": True,
+              "image_stays_in_history_after_banner_close": True}
     Path(args.report).with_name("notification-history.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)
