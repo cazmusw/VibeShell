@@ -96,6 +96,9 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         pointer_command(f"button {button} 1")
         pointer_command(f"button {button} 0")
 
+    def menu_item(index):
+        send(*(("-k", "Tab") * index), "-k", "Return")
+
     def create_folder(parent, name):
         # Navigation and the toolbar remain asynchronous even for local directories.
         time.sleep(.3)
@@ -303,7 +306,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(806, 264, 273, settle=.2)
     time.sleep(.3)
     preview("preview-files-context.png")
-    click(806, 285, settle=.2)
+    menu_item(0)
     create_folder(context_folder, "context-opened")
     send("-M", "alt", "-k", "Left", "-m", "alt")
     time.sleep(.4)
@@ -312,7 +315,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(570, 266, 273, settle=.2)
     time.sleep(.3)
     preview("preview-files-grid-context.png")
-    click(570, 506, settle=.2)
+    menu_item(6)
     wait(lambda: (active := active_window()) and active[:2] != main_window[:2])
     preview("preview-files-properties.png")
     send("-k", "Escape")
@@ -322,7 +325,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(806, 264, 273, settle=.2)
     time.sleep(.3)
     preview("preview-files-copy-path.png")
-    click(806, 391, settle=.2)
+    menu_item(3)
     control("l")
     control("v")
     send("-k", "Return")
@@ -367,7 +370,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     time.sleep(.3)
     control("1")
     time.sleep(.3)
-    click(420, 366)
+    click(420, 343)
     click(611, 188)
     open_folder(view_c)
     click(655, 188)
@@ -473,14 +476,14 @@ def run(args, env, root, children, logs, ctl, wait, windows):
 
     open_folder(source)
     click(420, 264)
-    modified_click("shift", 366)
+    modified_click("shift", 343)
     if args.grim:
         subprocess.run([args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-files-group.png"))],
                        env=env, check=True, timeout=5)
-    modified_click("ctrl", 315)
+    modified_click("ctrl", 305)
     click(420, 264, 273)
     time.sleep(.3)
-    click(420, 361, settle=.2)
+    menu_item(2)
     open_folder(copies)
     click(655, 188)
     wait(lambda: (copies / first).is_file() and (copies / last).is_file())
@@ -604,7 +607,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     open_folder(photos)
     click(806, 264, 273, settle=.2)
     time.sleep(.3)
-    click(806, 285, settle=.2)
+    menu_item(0)
     photo_window()
 
     if args.grim:
@@ -678,7 +681,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(806, 264, 273, settle=.2)
     time.sleep(.3)
     preview("preview-files-archive-actions.png")
-    click(806, 545, settle=.2)
+    menu_item(7)
     files_modal(main_window)
     send("-k", "Return")
     packed = zip_source / "message.txt.zip"
@@ -691,7 +694,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     time.sleep(.35)
     click(806, 264, 273, settle=.2)
     time.sleep(.3)
-    click(806, 285, settle=.2)
+    menu_item(0)
     files_modal(main_window)
     time.sleep(.35)
     files_modal(main_window)
@@ -699,7 +702,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
     click(806, 264, 273, settle=.2)
     time.sleep(.3)
-    click(806, 575, settle=.2)
+    menu_item(8)
     files_modal(main_window)
     time.sleep(.35)
     destination = home / "custom-unpack"
@@ -715,7 +718,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         open_folder(directory)
         click(806, 264, 273, settle=.2)
         time.sleep(.3)
-        click(806, 506, settle=.2)
+        menu_item(6)
         files_modal(main_window)
         time.sleep(.3)
 
@@ -997,6 +1000,21 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(690, 358, settle=.1)
     wait(terminal_log.is_file)
     assert terminal_log.read_text() == str(terminal_folder)
+
+    marker = home / f"search-marker-{root.name}.txt"
+    marker.touch()
+    control("f")
+    send(marker.name, "-k", "Return")
+    files_modal(main_window)
+    time.sleep(.5)
+    preview("preview-files-system-search.png")
+    click(520, 165, settle=.2)
+    wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
+    time.sleep(.3)
+    send("-k", "F2")
+    files_modal(main_window)
+    send("found-outside-folder", "-k", "Return")
+    wait((home / "found-outside-folder.txt").is_file)
     control("w")
     control("w")
     control("w")
@@ -1036,6 +1054,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
               "created_four_builtin_templates": True,
               "file_manager_show_items": True,
               "terminal_working_directory": True,
+              "system_search_reveals_result_from_a_different_folder": True,
               "template_cancel_conflict_and_unavailable": True,
               "rename_keeps_extension_and_file_shortcuts_work_after_sidebar_navigation": True,
               "context_refresh_reads_external_changes": True,

@@ -94,7 +94,6 @@ fn enumeration_keeps_native_filenames_and_includes_hidden_files() {
     assert!(files[1].is_hidden);
     assert_eq!(files[2].file.path(), Some(non_unicode));
     assert_eq!(files[2].size, Some(5));
-    assert_eq!(files[2].search_name, glib::casefold(&files[2].name));
     assert!(files[2].modified.is_some());
     assert!(files[2].icon.is_some());
 }

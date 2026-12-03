@@ -20,6 +20,8 @@ mod navigation;
 mod photos;
 #[path = "mosaic_files/properties.rs"]
 mod properties;
+#[path = "mosaic_files/system_search.rs"]
+mod system_search;
 #[path = "mosaic_files/tab.rs"]
 mod tab;
 #[path = "mosaic_files/templates.rs"]
@@ -42,6 +44,7 @@ use std::{
 use tab::{Clipboard, Command, Tab, icon_button, unparent_popup};
 
 const APPLICATION_ID: &str = "org.mosaic.Files";
+const PLACES_WIDTH: i32 = 216;
 
 fn main() -> glib::ExitCode {
     diagnostics::install_panic_hook("files");
@@ -167,8 +170,8 @@ impl Browser {
         let new_tab = icon_button("tab-new-symbolic", tr("Новая вкладка (Ctrl+T)"));
         new_tab.set_action_name(Some("win.new-tab"));
         header.pack_start(&new_tab);
-        header.pack_end(&language_button(&window));
         window.set_titlebar(Some(&header));
+        install_language_action(&window);
 
         let notebook = gtk::Notebook::builder()
             .show_border(false)
@@ -202,11 +205,11 @@ impl Browser {
             .orientation(gtk::Orientation::Horizontal)
             .start_child(&browser.places())
             .end_child(&browser.notebook)
-            .position(216)
+            .position(PLACES_WIDTH)
             .wide_handle(true)
             .resize_start_child(false)
             .shrink_start_child(false)
-            .shrink_end_child(false)
+            .shrink_end_child(true)
             .build();
         window.set_child(Some(&content));
 
@@ -790,14 +793,7 @@ fn language_preference() -> PathBuf {
     glib::user_config_dir().join("mosaic-files/language")
 }
 
-fn language_button(window: &gtk::ApplicationWindow) -> gtk::MenuButton {
-    let menu = gio::Menu::new();
-    for language in Language::ALL {
-        let item = gio::MenuItem::new(Some(language.name()), None);
-        item.set_action_and_target_value(Some("win.language"), Some(&language.code().to_variant()));
-        menu.append_item(&item);
-    }
-
+fn install_language_action(window: &gtk::ApplicationWindow) {
     let action = gio::SimpleAction::new_stateful(
         "language",
         Some(glib::VariantTy::STRING),
@@ -837,12 +833,24 @@ fn language_button(window: &gtk::ApplicationWindow) -> gtk::MenuButton {
         }
     });
     window.add_action(&action);
+}
 
+fn settings_button() -> gtk::MenuButton {
+    let languages = gio::Menu::new();
+    for language in Language::ALL {
+        let item = gio::MenuItem::new(Some(language.name()), None);
+        item.set_action_and_target_value(Some("win.language"), Some(&language.code().to_variant()));
+        languages.append_item(&item);
+    }
+    let menu = gio::Menu::new();
+    menu.append_submenu(Some(tr("Язык интерфейса")), &languages);
     let button = gtk::MenuButton::builder()
-        .label(tr("Язык"))
+        .icon_name("emblem-system-symbolic")
+        .direction(gtk::ArrowType::Up)
         .menu_model(&menu)
-        .tooltip_text(tr("Язык интерфейса"))
+        .tooltip_text(tr("Настройки проводника"))
         .build();
+    button.update_property(&[gtk::accessible::Property::Label(tr("Настройки проводника"))]);
     button.add_css_class("flat");
     button
 }

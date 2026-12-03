@@ -42,7 +42,7 @@
 }
 
 .files-context-menu .files-context-actions {
-    min-width: 236px;
+    min-width: 320px;
 }
 
 .files-context-menu .files-context-actions > button {
@@ -84,7 +84,7 @@
 
 .mosaic-files .files-list .files-name,
 .mosaic-files .files-list .files-detail {
-    min-height: 34px;
+    min-height: 22px;
 }
 
 .mosaic-files .files-list > header {
@@ -122,8 +122,13 @@
 }
 
 .mosaic-files .files-status {
-    padding: 7px 12px;
+    padding: 2px 12px;
     border-top: 1px solid alpha(currentColor, 0.12);
+}
+
+.mosaic-files .files-status menubutton > button {
+    min-height: 20px;
+    padding: 2px 6px;
 }
 
 .mosaic-files .files-admin-status {

@@ -5,7 +5,7 @@ use crate::filesystem::{
 use crate::locale::tr;
 use crate::navigation::{History, Navigation};
 use crate::transfer::{self, Batch, Kind, TransferError};
-use crate::{Browser, admin, archives, folder_sizes, photos, properties, templates};
+use crate::{Browser, admin, archives, folder_sizes, photos, properties, system_search, templates};
 use glib::translate::IntoGlib;
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use mosaic_shell_tools::trash::TrashState;
@@ -17,6 +17,9 @@ use std::{
 };
 
 type ItemContext = Rc<RefCell<Weak<Tab>>>;
+const MODIFIED_WIDTH: i32 = 155;
+const ATTRIBUTES_WIDTH: i32 = 140;
+const SIZE_WIDTH: i32 = 96;
 
 #[derive(Clone, Copy)]
 enum ItemAction {
@@ -195,7 +198,8 @@ impl Tab {
             .tooltip_text(tr("Показывать скрытые файлы (Ctrl+H)"))
             .build();
         let search = gtk::SearchEntry::builder()
-            .placeholder_text(tr("Поиск в этой папке"))
+            .placeholder_text(tr("Поиск по системе"))
+            .tooltip_text(tr("Введите имя файла или папки и нажмите Enter."))
             .hexpand(true)
             .build();
         actions.append(&create);
@@ -228,7 +232,24 @@ impl Tab {
         let filter = gtk::CustomFilter::new(|_| true);
         let filtered = gtk::FilterListModel::new(Some(rows.clone()), Some(filter.clone()));
         let item_context: ItemContext = Rc::default();
-        let (list, selection, size_sorter) = file_list(&filtered, &item_context);
+        let window_width = browser
+            .upgrade()
+            .and_then(|browser| browser.window.upgrade())
+            .map_or(1000, |window| {
+                if window.width() > 0 {
+                    window.width()
+                } else {
+                    window.default_width()
+                }
+            });
+        let name_width = (window_width
+            - crate::PLACES_WIDTH
+            - 3
+            - MODIFIED_WIDTH
+            - ATTRIBUTES_WIDTH
+            - SIZE_WIDTH)
+            .clamp(150, 390);
+        let (list, selection, size_sorter) = file_list(&filtered, &item_context, name_width);
         let grid = gtk::GridView::new(
             Some(selection.clone()),
             Some(file_factory(true, &item_context)),
@@ -242,16 +263,23 @@ impl Tab {
         empty.set_wrap(true);
         empty.set_justify(gtk::Justification::Center);
         let content = gtk::Stack::builder().vexpand(true).build();
-        content.add_named(&file_scroller(&list), Some("details"));
-        content.add_named(&file_scroller(&grid), Some("icons"));
+        content.add_named(
+            &file_scroller(&list, gtk::PolicyType::Automatic),
+            Some("details"),
+        );
+        content.add_named(&file_scroller(&grid, gtk::PolicyType::Never), Some("icons"));
         content.add_named(&empty, Some("empty"));
         page.append(&content);
 
         let status = gtk::Label::new(None);
-        status.add_css_class("files-status");
         status.set_xalign(0.0);
+        status.set_hexpand(true);
         status.set_ellipsize(pango::EllipsizeMode::End);
-        page.append(&status);
+        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        footer.add_css_class("files-status");
+        footer.append(&status);
+        footer.append(&crate::settings_button());
+        page.append(&footer);
         let tab = Rc::new(Self {
             page,
             title,
@@ -332,10 +360,31 @@ impl Tab {
             }
         });
         let tab = Rc::downgrade(self);
-        self.search.connect_search_changed(move |_| {
+        self.address.connect_edit_blank(move || {
             if let Some(tab) = tab.upgrade() {
-                tab.update_filter();
-                tab.schedule_folder_sizes();
+                tab.command(Command::Location);
+            }
+        });
+        let tab = Rc::downgrade(self);
+        self.search.connect_activate(move |search| {
+            let query = search.text();
+            let query = query.trim();
+            if !query.is_empty()
+                && let Some(tab) = tab.upgrade()
+                && !tab.mutating.get()
+                && let Some(parent) = tab.parent_window()
+            {
+                let reveal = Rc::downgrade(&tab);
+                system_search::show(&parent, query, tab.hidden.is_active(), move |path| {
+                    if let Some(tab) = reveal.upgrade()
+                        && let Some(directory) = path.parent()
+                    {
+                        tab.reveal(
+                            gio::File::for_path(directory),
+                            vec![gio::File::for_path(path)],
+                        );
+                    }
+                });
             }
         });
         self.search
@@ -652,28 +701,33 @@ impl Tab {
         popup.set_has_arrow(false);
         popup.set_autohide(true);
         popup.set_position(gtk::PositionType::Bottom);
-        popup.set_pointing_to(Some(&gdk::Rectangle::new(
-            point.x() as i32,
-            point.y() as i32,
-            1,
-            1,
-        )));
+        let mut y = point.y() as i32;
         if position.is_some() {
-            // Labwc can resize a popup to the usable output height. Keep the child
-            // shrinkable so GTK can display the menu and scroll to the remaining actions.
+            let window_height = self
+                .parent_window()
+                .map_or(self.page.height(), |window| window.height());
+            let usable_height = (window_height - 24).max(96);
             let scroll = gtk::ScrolledWindow::builder()
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .vscrollbar_policy(gtk::PolicyType::Automatic)
-                .max_content_height(315)
+                .max_content_height(usable_height)
                 .propagate_natural_height(true)
                 .propagate_natural_width(true)
                 .child(&menu)
                 .build();
             popup.set_child(Some(&scroll));
+            popup.set_parent(&self.page);
+            // Shift tall menus up before mapping so the bottom actions fit the window.
+            let natural = menu
+                .measure(gtk::Orientation::Vertical, -1)
+                .1
+                .min(usable_height);
+            y = y.min(self.page.height() - natural - 16);
         } else {
             popup.set_child(Some(&menu));
+            popup.set_parent(&self.page);
         }
-        popup.set_parent(&self.page);
+        popup.set_pointing_to(Some(&gdk::Rectangle::new(point.x() as i32, y, 1, 1)));
         let tab = Rc::downgrade(self);
         popup.connect_closed(move |popup| {
             if let Some(tab) = tab.upgrade() {
@@ -1052,10 +1106,8 @@ impl Tab {
                     if changed {
                         tab.sync_address();
                     }
-                    if (changed || !focus.is_empty()) && !tab.search.text().is_empty() {
+                    if changed || !focus.is_empty() {
                         tab.search.set_text("");
-                        // SearchEntry emits search-changed after a delay.
-                        tab.update_filter();
                     }
                     let rows: Vec<_> = entries.into_iter().map(glib::BoxedAnyObject::new).collect();
                     tab.rows.splice(0, tab.rows.n_items(), &rows);
@@ -1219,6 +1271,7 @@ impl Tab {
     pub(super) fn update_controls(&self) {
         let history = self.history.borrow();
         let can_navigate = !self.mutating.get();
+        self.search.set_sensitive(can_navigate);
         self.back
             .set_sensitive(can_navigate && history.destination(&Navigation::Back).is_some());
         self.forward
@@ -1257,14 +1310,13 @@ impl Tab {
     }
 
     fn update_filter(&self) {
-        let query = glib::casefold(self.search.text());
         let show_hidden = self.hidden.is_active();
         self.filter.set_filter_func(move |row| {
             let item = row
                 .downcast_ref::<glib::BoxedAnyObject>()
                 .expect("file list rows use BoxedAnyObject")
                 .borrow::<FileEntry>();
-            (show_hidden || !item.is_hidden) && item.search_name.contains(query.as_str())
+            show_hidden || !item.is_hidden
         });
         self.update_status();
     }
@@ -1284,8 +1336,6 @@ impl Tab {
                 tr("Чтение папки…")
             } else if !self.loaded.get() {
                 tr("Выберите место или укажите путь")
-            } else if !self.search.text().is_empty() {
-                tr("По этому запросу ничего не найдено")
             } else if self.rows.n_items() > 0 {
                 tr("В папке только скрытые файлы")
             } else {
@@ -1917,9 +1967,12 @@ pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     button
 }
 
-fn file_scroller(child: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+fn file_scroller(
+    child: &impl IsA<gtk::Widget>,
+    horizontal: gtk::PolicyType,
+) -> gtk::ScrolledWindow {
     gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
+        .hscrollbar_policy(horizontal)
         .vexpand(true)
         .child(child)
         .build()
@@ -2084,18 +2137,19 @@ fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalListItemFactory
 fn file_list(
     filtered: &gtk::FilterListModel,
     context: &ItemContext,
+    name_width: i32,
 ) -> (gtk::ColumnView, gtk::MultiSelection, gtk::CustomSorter) {
     let view = gtk::ColumnView::new(None::<gtk::SelectionModel>);
     view.add_css_class("files-list");
     view.set_show_column_separators(true);
     view.set_enable_rubberband(true);
     let name = gtk::ColumnViewColumn::new(Some(tr("Имя")), Some(file_factory(false, context)));
-    name.set_expand(true);
+    name.set_fixed_width(name_width);
     name.set_sorter(Some(&file_sorter(|a, b| a.name_key.cmp(&b.name_key))));
     name.set_resizable(true);
     view.append_column(&name);
 
-    let modified = details_column(tr("Изменён"), 155, context, |entry| {
+    let modified = details_column(tr("Изменён"), MODIFIED_WIDTH, context, |entry| {
         entry
             .modified
             .as_ref()
@@ -2104,7 +2158,7 @@ fn file_list(
     });
     modified.set_sorter(Some(&file_sorter(|a, b| a.modified.cmp(&b.modified))));
     view.append_column(&modified);
-    let attributes = details_column(tr("Атрибуты"), 140, context, |entry| {
+    let attributes = details_column(tr("Атрибуты"), ATTRIBUTES_WIDTH, context, |entry| {
         entry.mode.map_or_else(
             || "—".into(),
             |mode| filesystem::permission_label(mode).into(),
@@ -2218,7 +2272,7 @@ fn size_column(context: &ItemContext) -> gtk::ColumnViewColumn {
         });
     });
     let column = gtk::ColumnViewColumn::new(Some(tr("Размер")), Some(factory));
-    column.set_fixed_width(96);
+    column.set_fixed_width(SIZE_WIDTH);
     column.set_resizable(true);
     column
 }

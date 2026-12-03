@@ -51,7 +51,6 @@ impl FolderSize {
 pub struct FileEntry {
     pub file: gio::File,
     pub name: glib::GString,
-    pub search_name: String,
     pub name_key: glib::FilenameCollationKey,
     pub type_label: glib::GString,
     pub icon: Option<gio::Icon>,
@@ -83,7 +82,7 @@ pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, gli
             let name = info.display_name();
             let kind = info.file_type();
             let is_directory = kind == gio::FileType::Directory;
-            let search_name = glib::casefold(&name);
+            let folded_name = glib::casefold(&name);
             let type_label = if is_directory {
                 tr("Папка").into()
             } else {
@@ -98,8 +97,7 @@ pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, gli
                 (is_directory && !info.is_symlink() && file.is_native()).then(FolderSize::pending);
             FileEntry {
                 file,
-                name_key: glib::FilenameCollationKey::from(&search_name),
-                search_name: search_name.into(),
+                name_key: glib::FilenameCollationKey::from(&folded_name),
                 type_label,
                 name,
                 icon: info.icon(),

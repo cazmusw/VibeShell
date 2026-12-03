@@ -75,6 +75,27 @@ impl AddressBar {
         self.stack.set_visible_child_name("segments");
     }
 
+    pub fn connect_edit_blank(&self, edit: impl Fn() + 'static) {
+        let click = gtk::GestureClick::new();
+        click.set_button(gdk::BUTTON_PRIMARY);
+        click.connect_released(move |gesture, _, x, y| {
+            let Some(widget) = gesture.widget() else {
+                return;
+            };
+            if widget
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .is_some_and(|target| {
+                    target.is::<gtk::Button>()
+                        || target.ancestor(gtk::Button::static_type()).is_some()
+                })
+            {
+                return;
+            }
+            edit();
+        });
+        self.segments.add_controller(click);
+    }
+
     pub fn update(&self, file: &gio::File, navigate: impl Fn(&gio::File) + Clone + 'static) {
         while let Some(child) = self.segments.first_child() {
             self.segments.remove(&child);
