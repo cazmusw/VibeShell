@@ -27,6 +27,16 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     wait(lambda: desktop_id in tomllib.loads(ctl("config", "get").stdout)["pins"])
     ctl("unpin", desktop_id)
     files_env = dict(env, HOME=str(home))
+    terminal_log = root / "terminal-cwd"
+    commands = root / "commands"
+    commands.mkdir()
+    terminal = commands / "xdg-terminal-exec"
+    terminal.write_text(
+        f"#!{sys.executable}\nfrom pathlib import Path\n"
+        f"Path({str(terminal_log)!r}).write_text(str(Path.cwd()))\n"
+    )
+    terminal.chmod(0o755)
+    files_env["PATH"] = str(commands) + os.pathsep + files_env["PATH"]
     desktop_folder = home / "Desktop"
     desktop_folder.mkdir()
     template_dir = home / "Templates"
@@ -111,6 +121,16 @@ def run(args, env, root, children, logs, ctl, wait, windows):
                            env=env, check=True, timeout=5)
 
     main_window = wait(lambda: (active := active_window()) and active[2] == '"org.mosaic.Files"' and active)
+    from gi.repository import Gio, GLib
+
+    def show_items(*files):
+        Gio.bus_get_sync(Gio.BusType.SESSION).call_sync(
+            "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1", "ShowItems",
+            GLib.Variant("(ass)", ([file.as_uri() for file in files], "")),
+            None, Gio.DBusCallFlags.NONE, 3000, None,
+        )
+
     new_source, new_target, marquee_table, marquee_grid = (
         home / name for name in ("new-source", "new-target", "marquee-table", "marquee-grid")
     )
@@ -127,7 +147,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(684, 414, 273)
     time.sleep(.3)
     preview("preview-files-create-menu.png")
-    click(684, 436, settle=.2)
+    click(684, 225, settle=.2)
     name_new(new_source, "ready.txt")
     assert (new_source / "ready.txt").read_bytes() == b""
     # The newly created file should already be selected when Copy is clicked.
@@ -141,7 +161,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
 
     click(684, 414, 273)
     time.sleep(.3)
-    click(684, 466, settle=.2)
+    click(684, 256, settle=.2)
     name_new(new_source, "a-folder")
     assert (new_source / "a-folder").is_dir()
 
@@ -149,7 +169,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(684, 414, 273)
     time.sleep(.3)
     preview("preview-files-create-in-folder.png")
-    click(684, 436, settle=.2)
+    click(684, 225, settle=.2)
     name_new(new_source / "a-folder", "inside.txt")
     control("w")
     time.sleep(.3)
@@ -752,13 +772,13 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     from_template.mkdir()
     open_folder(from_template)
 
-    def choose_template():
-        click(684, 414, 273)
+    def choose_template(*keys, anchor_y=414):
+        click(684, anchor_y, 273)
         time.sleep(.3)
-        click(684, 436, settle=.2)
+        click(684, anchor_y - 189, settle=.2)
         files_modal(main_window)
         time.sleep(.35)
-        send("-M", "shift", "-k", "Tab", "-m", "shift", "-k", "space", "-k", "Down", "-k", "Return")
+        send("-M", "shift", "-k", "Tab", "-m", "shift", "-k", "space", *keys, "-k", "Return")
         send("-k", "Tab")
 
     def create_instance(name):
@@ -766,14 +786,14 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         send(name, "-s", "100", "-k", "Return")
         wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
 
-    choose_template()
+    choose_template("-k", "End")
     preview("preview-files-template.png")
     create_instance("copy.txt")
     instance = from_template / "copy.txt"
     wait(instance.is_file, seconds=4)
     assert instance.read_bytes() == template.read_bytes()
 
-    choose_template()
+    choose_template("-k", "End")
     send("-k", "Escape")
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
     assert list(from_template.iterdir()) == [instance]
@@ -781,18 +801,33 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     instance.write_bytes(b"Keep existing content")
     error_event = '\tfiles\tcreate_from_template_failed\t'
     error_count = ctl("logs").stdout.count(error_event)
-    choose_template()
+    choose_template("-k", "End")
     create_instance(instance.name)
     wait(lambda: ctl("logs").stdout.count(error_event) > error_count)
     assert instance.read_bytes() == b"Keep existing content"
 
     error_count = ctl("logs").stdout.count(error_event)
-    choose_template()
+    choose_template("-k", "End")
     template.unlink()
     create_instance("missing-template.txt")
     wait(lambda: ctl("logs").stdout.count(error_event) > error_count)
     assert list(from_template.iterdir()) == [instance]
     preview("preview-files-template-unavailable.png")
+
+    from_builtin = home / "from-builtin-template"
+    from_builtin.mkdir()
+    open_folder(from_builtin)
+    for index, extension in enumerate(("txt", "zip", "doc", "pptx"), start=1):
+        choose_template("-k", "Home", *(("-k", "Down") * index), anchor_y=520)
+        create_instance(f"blank.{extension}")
+        wait((from_builtin / f"blank.{extension}").is_file)
+    assert (from_builtin / "blank.txt").read_bytes() == b""
+    with zipfile.ZipFile(from_builtin / "blank.zip") as archive:
+        assert archive.namelist() == []
+    assert (from_builtin / "blank.doc").read_bytes().startswith(bytes.fromhex("d0cf11e0a1b11ae1"))
+    with zipfile.ZipFile(from_builtin / "blank.pptx") as archive:
+        assert "ppt/slides/slide1.xml" in archive.namelist()
+    control("w")
 
     size_fixture = home / "folder-count-fixture"
     measured = size_fixture / "counted"
@@ -835,7 +870,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(684, 414, 273)
     time.sleep(.3)
     preview("preview-files-refresh-context.png")
-    click(684, 537, settle=.2)
+    click(684, 327, settle=.2)
     time.sleep(.45)
     click(420, 264)
     send("-k", "F2")
@@ -916,6 +951,55 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     tab_action(544, 121)
     tab_action(414, 225)
     create_folder(tab_folders[1], "after-close-others")
+
+    reveal_dir = home / "Папка с пробелами"
+    reveal_dir.mkdir()
+    for number in range(60):
+        (reveal_dir / f"{number:02d}.txt").touch()
+    target = reveal_dir / "zz-target.txt"
+    target.touch()
+    show_items(target)
+    if args.grim:
+        def revealed_row_visible():
+            height = 308
+            strip = subprocess.check_output(
+                [args.grim, "-t", "ppm", "-g", f"710,252 1x{height}", "-"],
+                env=env, timeout=5,
+            )[-height * 3:]
+            return any((blue - red >= 20 and blue - green >= 10)
+                       or (red == green == blue and 130 <= red <= 220)
+                       for red, green, blue in zip(strip[::3], strip[1::3], strip[2::3]))
+
+        wait(revealed_row_visible, seconds=4)
+        time.sleep(.45)
+        assert revealed_row_visible(), "The file selection scrolled out of view"
+    preview("preview-files-revealed.png")
+    send("-k", "F2")
+    files_modal(main_window)
+    send("revealed", "-k", "Return")
+    wait((reveal_dir / "revealed.txt").is_file)
+
+    hidden = reveal_dir / ".hidden-item.txt"
+    hidden.touch()
+    show_items(hidden)
+    time.sleep(.45)
+    send("-k", "F2")
+    files_modal(main_window)
+    send("revealed-hidden", "-k", "Return")
+    wait((reveal_dir / "revealed-hidden.txt").is_file)
+
+    terminal_folder = reveal_dir / "Терминал"
+    terminal_folder.mkdir()
+    open_folder(terminal_folder)
+    click(684, 414, 273)
+    time.sleep(.3)
+    preview("preview-files-terminal-menu.png")
+    click(690, 358, settle=.1)
+    wait(terminal_log.is_file)
+    assert terminal_log.read_text() == str(terminal_folder)
+    control("w")
+    control("w")
+    control("w")
     tab_action(414, 193)
     assert app.wait(timeout=5) == 0
 
@@ -949,6 +1033,9 @@ def run(args, env, root, children, logs, ctl, wait, windows):
               "permissions_edited_from_properties": True,
               "permissions_nonowner_error": nonowner,
               "created_file_from_xdg_template": True,
+              "created_four_builtin_templates": True,
+              "file_manager_show_items": True,
+              "terminal_working_directory": True,
               "template_cancel_conflict_and_unavailable": True,
               "rename_keeps_extension_and_file_shortcuts_work_after_sidebar_navigation": True,
               "context_refresh_reads_external_changes": True,

@@ -8,6 +8,8 @@ mod archive_io;
 mod archives;
 #[path = "mosaic_files/bookmarks.rs"]
 mod bookmarks;
+#[path = "mosaic_files/file_manager_bus.rs"]
+mod file_manager_bus;
 #[path = "mosaic_files/filesystem.rs"]
 mod filesystem;
 #[path = "mosaic_files/folder_sizes.rs"]
@@ -49,7 +51,12 @@ fn main() -> glib::ExitCode {
         .application_id(APPLICATION_ID)
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.connect_startup(|app| {
+    let active: Rc<RefCell<Weak<Browser>>> = Rc::default();
+    let bus_active = active.clone();
+    app.connect_startup(move |app| {
+        if file_manager_bus::register(app, &bus_active).is_err() {
+            diagnostics::event("files", "file_manager_bus_failed", 1);
+        }
         if let Some(display) = gdk::Display::default() {
             if let Some(icons) = option_env!("MOSAIC_GTK_ICON_DIR") {
                 gtk::IconTheme::for_display(&display).add_search_path(icons);
@@ -82,7 +89,6 @@ fn main() -> glib::ExitCode {
             app.set_accels_for_action(&format!("win.{action}"), &[keys]);
         }
     });
-    let active: Rc<RefCell<Weak<Browser>>> = Rc::default();
     let current = active.clone();
     app.connect_activate(move |app| {
         let (browser, window) = browser_window(app, &current);

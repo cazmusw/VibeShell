@@ -50,6 +50,9 @@
           install -Dm644 assets/org.mosaic.Files.desktop $out/share/applications/org.mosaic.Files.desktop
           substituteInPlace $out/share/applications/org.mosaic.Files.desktop \
             --replace-fail 'Exec=mosaic-files' "Exec=$out/bin/mosaic-files"
+          install -Dm644 assets/org.freedesktop.FileManager1.service $out/share/dbus-1/services/org.freedesktop.FileManager1.service
+          substituteInPlace $out/share/dbus-1/services/org.freedesktop.FileManager1.service \
+            --replace-fail 'Exec=mosaic-files' "Exec=$out/bin/mosaic-files"
           install -Dm644 assets/org.mosaic.TaskManager.desktop $out/share/applications/org.mosaic.TaskManager.desktop
           substituteInPlace $out/share/applications/org.mosaic.TaskManager.desktop \
             --replace-fail 'Exec=mosaic-task-manager' "Exec=$out/bin/mosaic-task-manager"

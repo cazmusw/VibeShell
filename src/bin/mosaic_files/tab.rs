@@ -22,6 +22,7 @@ type ItemContext = Rc<RefCell<Weak<Tab>>>;
 enum ItemAction {
     Open,
     OpenTab,
+    Terminal,
     Pack,
     Unpack,
     OpenAsAdministrator,
@@ -37,6 +38,7 @@ impl ItemAction {
         matches!(
             self,
             Self::OpenTab
+                | Self::Terminal
                 | Self::OpenAsAdministrator
                 | Self::ToggleBookmark
                 | Self::Pack
@@ -48,6 +50,7 @@ impl ItemAction {
         match self {
             Self::Open => "document-open-symbolic",
             Self::OpenTab => "tab-new-symbolic",
+            Self::Terminal => "utilities-terminal-symbolic",
             Self::Pack => "package-x-generic-symbolic",
             Self::Unpack => "folder-download-symbolic",
             Self::OpenAsAdministrator => "changes-prevent-symbolic",
@@ -142,6 +145,8 @@ pub struct Tab {
     notice: gtk::Label,
     empty: gtk::Label,
     content: gtk::Stack,
+    list: gtk::ColumnView,
+    grid: gtk::GridView,
     view_mode: gtk::DropDown,
     rows: gio::ListStore,
     filtered: gtk::FilterListModel,
@@ -275,6 +280,8 @@ impl Tab {
             notice,
             empty,
             content,
+            list: list.clone(),
+            grid: grid.clone(),
             view_mode,
             rows,
             filtered,
@@ -506,6 +513,15 @@ impl Tab {
             ItemAction::Command(Command::Refresh),
             self.refresh.is_sensitive(),
         );
+        let terminal = (
+            "Открыть терминал в папке",
+            ItemAction::Terminal,
+            if position.is_some() {
+                local_folder.is_some()
+            } else {
+                self.loaded.get() && local_directory.is_some()
+            },
+        );
         let item_sections: &[&[(&str, ItemAction, bool)]] = &[
             &[(
                 if archive {
@@ -557,11 +573,14 @@ impl Tab {
                 ),
                 refresh,
             ],
-            &[(
-                "Открыть в новой вкладке",
-                ItemAction::OpenTab,
-                item.as_ref().is_some_and(|(_, directory)| *directory),
-            )],
+            &[
+                (
+                    "Открыть в новой вкладке",
+                    ItemAction::OpenTab,
+                    item.as_ref().is_some_and(|(_, directory)| *directory),
+                ),
+                terminal,
+            ],
         ];
         let background_sections: &[&[(&str, ItemAction, bool)]] = &[
             &create,
@@ -572,6 +591,7 @@ impl Tab {
                     local_directory.is_some() && self.loaded.get(),
                 ),
                 refresh,
+                terminal,
                 (
                     "Открыть эту папку с правами администратора…",
                     ItemAction::OpenAsAdministrator,
@@ -693,6 +713,24 @@ impl Tab {
                     && let Some(browser) = self.browser.upgrade()
                 {
                     browser.add_tab(self.directory()).open_directory(file);
+                }
+            }
+            ItemAction::Terminal => {
+                let directory = match position {
+                    Some(position) => self
+                        .entry_target(position)
+                        .filter(|(_, folder)| *folder)
+                        .and_then(|(file, _)| file.path()),
+                    None => self.directory().path(),
+                };
+                if let Some(directory) = directory
+                    && let Err(error) = open_terminal(&directory)
+                {
+                    self.file_error(
+                        "terminal_launch_failed",
+                        tr("Не удалось открыть терминал"),
+                        &error,
+                    );
                 }
             }
             ItemAction::Pack => {
@@ -864,7 +902,11 @@ impl Tab {
     }
 
     pub fn open_request(self: &Rc<Self>, file: gio::File) {
-        self.navigate_to(Navigation::Open(file.uri().into()), true, None);
+        self.navigate_to(Navigation::Open(file.uri().into()), true, Vec::new());
+    }
+
+    pub fn reveal(self: &Rc<Self>, directory: gio::File, files: Vec<gio::File>) {
+        self.navigate_to(Navigation::Open(directory.uri().into()), false, files);
     }
 
     fn open_file(self: &Rc<Self>, file: gio::File) {
@@ -960,14 +1002,14 @@ impl Tab {
     }
 
     fn navigate(self: &Rc<Self>, navigation: Navigation) {
-        self.navigate_to(navigation, false, None);
+        self.navigate_to(navigation, false, Vec::new());
     }
 
     fn navigate_to(
         self: &Rc<Self>,
         navigation: Navigation,
         allow_file: bool,
-        focus: Option<gio::File>,
+        focus: Vec<gio::File>,
     ) {
         if self.mutating.get() {
             return;
@@ -1009,19 +1051,19 @@ impl Tab {
                     tab.title.set_tooltip_text(Some(&file.parse_name()));
                     if changed {
                         tab.sync_address();
+                    }
+                    if (changed || !focus.is_empty()) && !tab.search.text().is_empty() {
                         tab.search.set_text("");
                         // SearchEntry emits search-changed after a delay.
                         tab.update_filter();
                     }
                     let rows: Vec<_> = entries.into_iter().map(glib::BoxedAnyObject::new).collect();
                     tab.rows.splice(0, tab.rows.n_items(), &rows);
-                    if let Some(focus) = focus {
-                        tab.select_created(&focus);
-                    }
+                    tab.select_and_reveal(&focus);
                 }
                 Err(error) if allow_file && error.matches(gio::IOErrorEnum::NotDirectory) => {
                     if let Some(parent) = file.parent() {
-                        tab.open_directory(parent);
+                        tab.reveal(parent, vec![file.clone()]);
                     }
                     tab.open_file(file);
                 }
@@ -1437,17 +1479,62 @@ impl Tab {
         self.page.root().and_downcast()
     }
 
-    fn select_created(&self, file: &gio::File) {
-        let position = (0..self.selection.n_items()).find(|&position| {
-            self.selection
-                .item(position)
-                .and_downcast::<glib::BoxedAnyObject>()
-                .is_some_and(|entry| entry.borrow::<FileEntry>().file.equal(file))
-        });
-        let Some(position) = position else {
+    fn select_and_reveal(self: &Rc<Self>, files: &[gio::File]) {
+        if files.is_empty() {
             return;
-        };
-        self.selection.select_item(position, true);
+        }
+        let targets: HashSet<_> = files.iter().map(gio::File::uri).collect();
+        if !self.hidden.is_active()
+            && (0..self.rows.n_items()).any(|position| {
+                self.rows
+                    .item(position)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|row| {
+                        let entry = row.borrow::<FileEntry>();
+                        entry.is_hidden && targets.contains(&entry.file.uri())
+                    })
+            })
+        {
+            self.hidden.set_active(true);
+        }
+        let mut positions = (0..self.selection.n_items()).filter(|&position| {
+            self.entry_target(position)
+                .is_some_and(|(file, _)| targets.contains(&file.uri()))
+        });
+        if let Some(first) = positions.next() {
+            self.selection.select_item(first, true);
+            for position in positions {
+                self.selection.select_item(position, false);
+            }
+            self.update_status();
+            if let Some((file, _)) = self.entry_target(first) {
+                let tab = Rc::downgrade(self);
+                // Let the view lay out its new model before moving its scroll anchor.
+                self.page.add_tick_callback(move |_, _| {
+                    let tab = tab.clone();
+                    let file = file.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(tab) = tab.upgrade()
+                            && !tab.loading()
+                            && tab.selection.is_selected(first)
+                            && tab
+                                .entry_target(first)
+                                .is_some_and(|(entry, _)| entry.equal(&file))
+                        {
+                            if tab.view_mode.selected() == 1 {
+                                tab.grid.grab_focus();
+                                tab.grid.scroll_to(first, gtk::ListScrollFlags::FOCUS, None);
+                            } else {
+                                tab.list.grab_focus();
+                                tab.list
+                                    .scroll_to(first, None, gtk::ListScrollFlags::FOCUS, None);
+                            }
+                        }
+                    });
+                    glib::ControlFlow::Break
+                });
+            }
+        }
     }
 
     fn prompt_name(self: &Rc<Self>, action: NamePrompt, directory: gio::File) {
@@ -1491,7 +1578,7 @@ impl Tab {
         let picker = if matches!(action, NamePrompt::Create(CreateKind::File))
             && directory.path().is_some()
         {
-            templates::Picker::add(&content, &entry)
+            Some(templates::Picker::add(&content, &entry))
         } else {
             None
         };
@@ -1688,7 +1775,7 @@ impl Tab {
             };
             tab.mutating.set(false);
             if changed && tab.directory().equal(&directory) && !tab.loading() {
-                tab.navigate_to(Navigation::Reload, false, created);
+                tab.navigate_to(Navigation::Reload, false, created.into_iter().collect());
             }
             if let Some(browser) = browser {
                 browser.refresh_folder_sizes();
@@ -1775,9 +1862,27 @@ enum NamePrompt {
 }
 
 enum Operation {
-    Create(glib::GString, CreateKind, Option<PathBuf>),
+    Create(glib::GString, CreateKind, Option<templates::Source>),
     Rename(gio::File, glib::GString),
     Trash(Vec<gio::File>),
+}
+
+fn open_terminal(directory: &Path) -> Result<(), glib::Error> {
+    let executable = [
+        "xdg-terminal-exec",
+        "alacritty",
+        "foot",
+        "kitty",
+        "konsole",
+        "xterm",
+    ]
+    .into_iter()
+    .find_map(glib::find_program_in_path)
+    .ok_or_else(|| glib::Error::new(gio::IOErrorEnum::NotFound, tr("Терминал не найден.")))?;
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
+    launcher.set_cwd(directory);
+    launcher.spawn(&[executable.as_os_str()])?;
+    Ok(())
 }
 
 fn rename_selection_end(name: &str, is_directory: bool) -> i32 {

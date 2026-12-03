@@ -34,6 +34,9 @@
 Открыть с правами администратора…	Open as administrator…
 Открыть в новой вкладке	Open in new tab
 Открыть эту папку с правами администратора…	Open this folder as administrator…
+Открыть терминал в папке	Open Terminal Here
+Не удалось открыть терминал	Could not open the terminal
+Терминал не найден.	No terminal was found.
 Не удалось изменить закрепления	Could not update pinned folders
 Административный доступ недоступен	Administrator access is unavailable
 Выберите локальный файл или папку.	Choose a local file or folder.

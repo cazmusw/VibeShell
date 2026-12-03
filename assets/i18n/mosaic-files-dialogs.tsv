@@ -3,6 +3,10 @@
 Редактировать путь (Ctrl+L)	Edit Path (Ctrl+L)
 Шаблон	Template
 Пустой файл	Empty File
+Текстовый файл	Text File
+Архив ZIP	ZIP Archive
+Документ Word	Word Document
+Презентация PowerPoint	PowerPoint Presentation
 Не удалось прочитать папку шаблонов.	Could not read the templates folder.
 Шаблоны доступны для локальных папок.	Templates are available for local folders.
 Ошибка при копировании шаблона.	Could not copy the template.
