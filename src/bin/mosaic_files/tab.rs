@@ -1717,26 +1717,10 @@ impl Tab {
             return;
         };
         let directory = self.directory();
-        let question = self.selected().map_or_else(
-            || {
-                format!(
-                    "{} ({})",
-                    tr("Переместить выделенные объекты в корзину?"),
-                    files.len()
-                )
-            },
-            |(_, name)| format!("{} «{name}»", tr("Переместить в корзину?")),
-        );
-        let confirmation = gtk::AlertDialog::builder()
-            .message(question)
-            .buttons([tr("Отмена"), tr("В корзину")])
-            .cancel_button(0)
-            .default_button(0)
-            .modal(true)
-            .build();
+        let name = self.selected().map(|(_, name)| name);
         let tab = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if confirmation.choose_future(Some(&parent)).await == Ok(1)
+            if mosaic_shell_tools::trash::confirm_move(&parent, name.as_deref(), files.len()).await
                 && let Some(tab) = tab.upgrade()
             {
                 tab.perform(directory, Operation::Trash(files));
@@ -1794,19 +1778,10 @@ impl Tab {
                 ),
                 Operation::Trash(files) => {
                     let total = files.len();
-                    let mut succeeded = 0;
-                    let mut first_error = None;
-                    for file in files {
-                        match file.trash_future(glib::Priority::DEFAULT).await {
-                            Ok(()) => succeeded += 1,
-                            Err(error) => {
-                                first_error.get_or_insert(error);
-                            }
-                        }
-                    }
+                    let (succeeded, result) = mosaic_shell_tools::trash::move_files(files).await;
                     trashed = Some((succeeded, total));
                     (
-                        first_error.map_or(Ok(()), Err),
+                        result,
                         "trash_failed",
                         tr("Не удалось переместить в корзину"),
                     )

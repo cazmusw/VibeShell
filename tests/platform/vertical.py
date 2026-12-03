@@ -50,6 +50,7 @@ p.add_argument('--dock-close',action='store_true')
 p.add_argument('--task-manager')
 p.add_argument('--dock-edges',action='store_true')
 p.add_argument('--drop-fixture')
+p.add_argument('--desktop-icons', action='store_true')
 p.add_argument('--gvfsd')
 p.add_argument('--gio')
 p.add_argument('--confirm-trash-delete',action='store_true')
@@ -63,6 +64,8 @@ if a.notification_history and not (a.pointer and a.grim):
     p.error('--notification-history requires --pointer and --grim')
 if a.session_actions and not (a.pointer and a.grim):
     p.error('--session-actions requires --pointer and --grim')
+if a.desktop_icons and not (a.pointer and a.grim and a.wtype):
+    p.error('--desktop-icons requires --pointer, --grim and --wtype')
 if not a.inside:
     with tempfile.TemporaryDirectory(prefix='mosaic-private-bus-') as bus_dir:
         config=Path(bus_dir)/'bus.conf'
@@ -151,6 +154,9 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             f'Exec="{sys.executable}" "{handler}" %u\nMimeType=x-scheme-handler/trash;\n')
         (root/'config/mimeapps.list').write_text(
             '[Default Applications]\nx-scheme-handler/trash=mosaic-trash-handler.desktop;\n')
+    if a.desktop_icons:
+        import desktop_icons_check
+        desktop_icons_check.prepare(root, env, apps)
     children=[];logs=[]
     def spawn(exe):
         log=(root/(Path(exe).name+str(len(children))+'.log')).open('w+')
@@ -200,6 +206,8 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             notifications = NotificationCheck(env['DBUS_SESSION_BUS_ADDRESS'])
         backend=spawn(a.services);ui=spawn(a.shell)
         wait(lambda:bus('org.mosaic.Shell1','/org/mosaic/Shell1','org.mosaic.Shell1','GetHealth').returncode==0)
+        if a.desktop_icons:
+            desktop_icons_check.run(a, root, env, children, ctl, wait, windows)
         if a.notifications:
             notifications.run(a, env, children, wait)
         if a.notification_history:

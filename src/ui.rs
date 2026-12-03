@@ -38,6 +38,7 @@ struct View {
     tray: Rc<crate::tray_ui::Tray>,
     notifications: Rc<crate::notifications::Notifications>,
     panels: RefCell<Vec<crate::panel::Panel>>,
+    desktop_icons: Option<crate::desktop_icons::DesktopIcons>,
     status_text: RefCell<String>,
     primary_dock: RefCell<Rc<DockView>>,
     extra_docks: RefCell<Vec<Rc<DockView>>>,
@@ -726,6 +727,9 @@ impl View {
             .filter_map(|n| model.item(n).and_downcast::<gdk::Monitor>())
             .filter(|m| m.is_valid())
             .collect();
+        if let Some(desktop) = &self.desktop_icons {
+            desktop.set_monitor(monitors.first());
+        }
         let removed = self
             .panels
             .borrow()
@@ -3475,6 +3479,7 @@ pub fn run(
         tray: crate::tray_ui::Tray::new(),
         notifications: crate::notifications::Notifications::start(app),
         panels: RefCell::new(Vec::new()),
+        desktop_icons: crate::desktop_icons::DesktopIcons::new(app),
         status_text: RefCell::new(error.unwrap_or("").into()),
         primary_dock: RefCell::new(DockView::new(app)),
         extra_docks: RefCell::new(Vec::new()),

@@ -11,6 +11,8 @@ pub mod brightness;
 #[cfg(feature = "desktop")]
 mod brightness_ui;
 pub mod desktop;
+#[cfg(feature = "desktop")]
+mod desktop_icons;
 pub mod diagnostics;
 #[cfg(feature = "desktop")]
 pub mod dock;

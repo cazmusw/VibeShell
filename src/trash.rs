@@ -25,6 +25,45 @@ impl TrashState {
     }
 }
 
+pub async fn confirm_move(
+    parent: &impl IsA<gtk::Window>,
+    name: Option<&str>,
+    count: usize,
+) -> bool {
+    use crate::files_locale::tr;
+    let question = match name {
+        Some(name) => format!("{} «{name}»", tr("Переместить в корзину?")),
+        None => format!(
+            "{} ({count})",
+            tr("Переместить выделенные объекты в корзину?")
+        ),
+    };
+    gtk::AlertDialog::builder()
+        .message(question)
+        .buttons([tr("Отмена"), tr("В корзину")])
+        .cancel_button(0)
+        .default_button(0)
+        .modal(true)
+        .build()
+        .choose_future(Some(parent))
+        .await
+        == Ok(1)
+}
+
+pub async fn move_files(files: Vec<gio::File>) -> (usize, Result<(), glib::Error>) {
+    let mut succeeded = 0;
+    let mut first_error = None;
+    for file in files {
+        match file.trash_future(glib::Priority::DEFAULT).await {
+            Ok(()) => succeeded += 1,
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    (succeeded, first_error.map_or(Ok(()), Err))
+}
+
 async fn entries(root: &gio::File) -> Result<gio::FileEnumerator, glib::Error> {
     root.enumerate_children_future(
         "standard::name",
