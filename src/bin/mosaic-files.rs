@@ -196,6 +196,7 @@ impl Browser {
             }),
             confirming_trash: Cell::new(false),
         });
+        browser.clipboard.watch(window.clipboard());
         let content = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
             .start_child(&browser.places())

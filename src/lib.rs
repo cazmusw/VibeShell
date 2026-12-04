@@ -23,6 +23,10 @@ pub mod doctor;
 #[cfg(feature = "desktop")]
 pub mod file_actions;
 #[cfg(feature = "desktop")]
+pub mod file_clipboard;
+#[cfg(feature = "desktop")]
+pub mod file_drag;
+#[cfg(feature = "desktop")]
 pub mod file_properties;
 #[cfg(feature = "desktop")]
 pub mod file_templates;

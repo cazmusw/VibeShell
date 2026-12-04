@@ -105,3 +105,5 @@
 Буфер обмена не ответил	The clipboard did not respond
 В буфере обмена нет файлов	The clipboard contains no files
 Для вставки нужны локальные файлы	Only local files can be pasted
+Не удалось обновить буфер обмена	Could not update the clipboard
+Не удалось скопировать объекты	Could not copy items

@@ -2,14 +2,16 @@ use super::{DesktopEntries, file_for_info, open, selected_positions, show_error}
 use crate::{
     diagnostics,
     file_actions::{CreateKind, create_entry, open_terminal, rename_selection_end, valid_name},
-    file_properties, file_templates,
-    file_transfer::{Kind, transfer},
+    file_clipboard, file_drag, file_properties, file_templates,
+    file_transfer::{Batch, Kind, transfer},
     files_locale::tr,
     trash,
 };
 use gtk::{gdk, gio, glib, graphene, prelude::*};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
+    path::PathBuf,
     rc::Rc,
 };
 
@@ -81,7 +83,21 @@ impl DesktopMenu {
         });
     }
 
+    pub(super) fn bind_drop(self: &Rc<Self>, body: &gtk::Overlay) {
+        let menu = Rc::downgrade(self);
+        file_drag::target(
+            body,
+            true,
+            move || {
+                let menu = menu.upgrade()?;
+                (!menu.busy.get()).then(|| (menu.clone(), menu.entries.directory.clone()))
+            },
+            |(menu, directory), sources| menu.receive_drop(directory, sources),
+        );
+    }
+
     pub(super) fn bind_item(self: &Rc<Self>, row: &gtk::Box, item: &gtk::ListItem) {
+        let item_for_drag = item.downgrade();
         let click = gtk::GestureClick::new();
         click.set_button(gdk::BUTTON_SECONDARY);
         let menu = Rc::downgrade(self);
@@ -109,6 +125,40 @@ impl DesktopMenu {
             }
         });
         row.add_controller(click);
+        let menu = Rc::downgrade(self);
+        let source = item_for_drag.clone();
+        file_drag::source(row, move || {
+            let (Some(menu), Some(item)) = (menu.upgrade(), source.upgrade()) else {
+                return Vec::new();
+            };
+            if menu.busy.get() {
+                return Vec::new();
+            }
+            if menu.entries.selection.is_selected(item.position()) {
+                menu.selected().map(|target| target.file).collect()
+            } else {
+                item.item()
+                    .and_downcast::<gio::FileInfo>()
+                    .and_then(|info| file_for_info(&info))
+                    .into_iter()
+                    .collect()
+            }
+        });
+        let menu = Rc::downgrade(self);
+        file_drag::target(
+            row,
+            false,
+            move || {
+                let menu = menu.upgrade()?;
+                let item = item_for_drag.upgrade()?;
+                let target = item
+                    .item()
+                    .and_downcast::<gio::FileInfo>()
+                    .and_then(Target::from_info)?;
+                (target.directory && !menu.busy.get()).then_some((menu, target.file))
+            },
+            |(menu, directory), sources| menu.receive_drop(directory, sources),
+        );
     }
 
     fn show(self: &Rc<Self>, point: graphene::Point, target: Option<Target>) {
@@ -190,13 +240,11 @@ impl DesktopMenu {
                 body.clipboard()
                     .bind_property("formats", &button, "sensitive")
                     .transform_to(|_, formats: gdk::ContentFormats| {
-                        Some(
-                            formats.contains_type(gdk::FileList::static_type())
-                                || formats.contain_mime_type("text/uri-list"),
-                        )
+                        Some(file_clipboard::available(&formats))
                     })
                     .sync_create()
                     .build();
+                button.set_sensitive(file_clipboard::has_files(&body.clipboard()));
             }
             let menu = Rc::downgrade(self);
             let action = Rc::new(action);
@@ -281,6 +329,14 @@ impl DesktopMenu {
                 });
             }
         }
+    }
+
+    pub(super) fn popup_open(&self) -> bool {
+        self.popup.borrow().is_some()
+    }
+
+    pub(super) fn select_all(&self) {
+        self.entries.selection.select_all();
     }
 
     pub(super) fn clear_selection(&self) {
@@ -471,6 +527,59 @@ impl DesktopMenu {
         dialog.present();
     }
 
+    fn receive_drop(self: &Rc<Self>, directory: gio::File, sources: Vec<PathBuf>) -> bool {
+        let Some(window) = self.window.upgrade() else {
+            return false;
+        };
+        if self.busy.replace(true) {
+            return false;
+        }
+        let menu = self.clone();
+        glib::spawn_future_local(async move {
+            let batch = Batch {
+                sources,
+                kind: Kind::Copy,
+            };
+            let desktop = directory.equal(&menu.entries.directory);
+            let result = apply_batch(batch, &directory, desktop, None).await;
+            menu.entries.schedule();
+            menu.busy.set(false);
+            if let Err(error) = result {
+                diagnostics::event("shell", "desktop_drop_failed", 1);
+                show_error(&window, "Не удалось скопировать объекты", &error);
+            }
+        });
+        true
+    }
+
+    pub(super) fn clip(&self, kind: Kind) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let sources = self
+            .selected()
+            .map(|target| target.file.path())
+            .collect::<Option<Vec<_>>>();
+        if let Some(sources) = sources.filter(|sources| !sources.is_empty())
+            && let Err(error) =
+                file_clipboard::write(&window.clipboard(), Some(&Batch { sources, kind }))
+        {
+            show_error(
+                &window,
+                "Не удалось скопировать файлы в системный буфер",
+                &error,
+            );
+        }
+    }
+
+    pub(super) fn paste_selection(self: &Rc<Self>) {
+        if let Some(window) = self.window.upgrade()
+            && file_clipboard::has_files(&window.clipboard())
+        {
+            self.paste(&window);
+        }
+    }
+
     fn paste(self: &Rc<Self>, window: &gtk::ApplicationWindow) {
         if self.busy.replace(true) {
             return;
@@ -480,16 +589,13 @@ impl DesktopMenu {
         let clipboard = window.clipboard();
         let popup = self.popup.borrow().clone();
         glib::spawn_future_local(async move {
-            let sources = futures_lite::future::or(read_clipboard(&clipboard), async {
-                glib::timeout_future(std::time::Duration::from_secs(5)).await;
-                Err(error(tr("Буфер обмена не ответил")))
-            })
-            .await;
+            let offer = file_clipboard::Offer::watch(&clipboard, Some(window.upcast_ref()));
+            let batch = file_clipboard::read(&clipboard).await;
             if let Some(popup) = popup {
                 popup.popdown();
             }
-            let result = match sources {
-                Ok(sources) => copy_to_desktop(sources, &menu.entries.directory).await,
+            let result = match batch {
+                Ok(batch) => apply_batch(batch, &menu.entries.directory, true, Some(&offer)).await,
                 Err(error) => Err(error),
             };
             menu.entries.watch();
@@ -552,80 +658,44 @@ async fn ensure_directory(directory: &gio::File) -> Result<std::path::PathBuf, g
     Ok(path)
 }
 
-async fn read_clipboard(
-    clipboard: &gdk::Clipboard,
-) -> Result<Vec<std::path::PathBuf>, glib::Error> {
-    const LIMIT: usize = 1024 * 1024;
-    let (stream, _) = clipboard
-        .read_future(&["text/uri-list"], glib::Priority::DEFAULT)
-        .await?;
-    let mut buffer = Vec::new();
-    loop {
-        let bytes = stream
-            .read_bytes_future(16384, glib::Priority::DEFAULT)
-            .await?;
-        if bytes.is_empty() {
-            break;
-        }
-        if buffer.len() + bytes.len() > LIMIT || bytes.contains(&0) {
-            return Err(error(tr("Некорректный список файлов в буфере обмена")));
-        }
-        buffer.extend_from_slice(&bytes);
-    }
-    let text = std::str::from_utf8(&buffer)
-        .map_err(|_| error(tr("Некорректный список файлов в буфере обмена")))?;
-    let sources = local_clipboard_paths(text)?;
-    if sources.is_empty() {
-        return Err(error(tr("В буфере обмена нет файлов")));
-    }
-    Ok(sources)
-}
-
-fn local_clipboard_paths(text: &str) -> Result<Vec<std::path::PathBuf>, glib::Error> {
-    glib::Uri::list_extract_uris(text)
-        .iter()
-        .map(|uri| {
-            let (path, host) = glib::filename_from_uri(uri)?;
-            if host.is_some_and(|host| !host.is_empty() && !host.eq_ignore_ascii_case("localhost"))
-            {
-                return Err(error(tr("Для вставки нужны локальные файлы")));
-            }
-            Ok(path)
-        })
-        .collect()
-}
-
-#[cfg(test)]
-#[test]
-fn clipboard_file_uris_keep_local_paths_and_reject_remote_hosts() {
-    use std::path::PathBuf;
-    assert_eq!(
-        local_clipboard_paths(
-            "# copied files\r\nfile:///tmp/one%20file\r\nfile://localhost/tmp/two\r\n"
-        )
-        .unwrap(),
-        [PathBuf::from("/tmp/one file"), PathBuf::from("/tmp/two")]
-    );
-    assert!(local_clipboard_paths("file://remote.invalid/tmp/one\r\n").is_err());
-    assert!(local_clipboard_paths("https://example.invalid/one\r\n").is_err());
-}
-
-async fn copy_to_desktop(
-    sources: Vec<std::path::PathBuf>,
+async fn apply_batch(
+    batch: Batch,
     directory: &gio::File,
+    create_root: bool,
+    offer: Option<&file_clipboard::Offer>,
 ) -> Result<(), glib::Error> {
-    let destination = ensure_directory(directory).await?;
-    gio::spawn_blocking(move || {
+    let destination = if create_root {
+        ensure_directory(directory).await?
+    } else {
+        directory
+            .path()
+            .ok_or_else(|| error(tr("Нужен файл или папка")))?
+    };
+    let sources = batch.sources.clone();
+    let kind = batch.kind;
+    let (completed, result) = gio::spawn_blocking(move || {
+        let mut completed = HashSet::new();
         let mut first_error = None;
         for source in sources {
-            if let Err(failure) = transfer(&source, &destination, Kind::Copy, false) {
-                first_error.get_or_insert(failure);
+            match transfer(&source, &destination, kind, false) {
+                Ok(_) => {
+                    completed.insert(source);
+                }
+                Err(failure) => {
+                    first_error.get_or_insert(failure);
+                }
             }
         }
-        first_error.map_or(Ok(()), |failure| Err(error(&failure.to_string())))
+        (completed, first_error)
     })
     .await
-    .map_err(|_| error(tr("Не удалось вставить объекты")))?
+    .map_err(|_| error(tr("Не удалось вставить объекты")))?;
+    if let Some(offer) = offer
+        && offer.finish(batch, &completed).is_err()
+    {
+        diagnostics::event("shell", "desktop_clipboard_update_failed", 1);
+    }
+    result.map_or(Ok(()), |failure| Err(error(&failure.to_string())))
 }
 
 fn error(message: &str) -> glib::Error {

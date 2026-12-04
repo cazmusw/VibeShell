@@ -10,6 +10,7 @@ use mosaic_shell_tools::file_actions::{
     CreateKind, create_entry, open_terminal, rename_selection_end, valid_name,
 };
 use mosaic_shell_tools::trash::TrashState;
+use mosaic_shell_tools::{file_clipboard, file_drag};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -83,12 +84,22 @@ impl ItemAction {
 
 #[derive(Default)]
 pub struct Clipboard {
-    entry: RefCell<Option<Batch>>,
+    watch: RefCell<Option<(gdk::Clipboard, glib::SignalHandlerId)>>,
     busy: Cell<bool>,
     tabs: RefCell<Vec<Weak<Tab>>>,
 }
 
 impl Clipboard {
+    pub fn watch(self: &Rc<Self>, clipboard: gdk::Clipboard) {
+        let weak = Rc::downgrade(self);
+        let handler = clipboard.connect_changed(move |_| {
+            if let Some(clipboard) = weak.upgrade() {
+                clipboard.sync();
+            }
+        });
+        self.watch.replace(Some((clipboard, handler)));
+    }
+
     fn tabs(&self) -> Vec<Rc<Tab>> {
         let mut tabs = self.tabs.borrow_mut();
         tabs.retain(|tab| tab.strong_count() > 0);
@@ -98,6 +109,14 @@ impl Clipboard {
     fn sync(&self) {
         for tab in self.tabs() {
             tab.update_controls();
+        }
+    }
+}
+
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        if let Some((clipboard, handler)) = self.watch.get_mut().take() {
+            clipboard.disconnect(handler);
         }
     }
 }
@@ -329,6 +348,29 @@ impl Tab {
     }
 
     fn connect(self: &Rc<Self>, list: &gtk::ColumnView, grid: &gtk::GridView) {
+        let tab = Rc::downgrade(self);
+        file_drag::target(
+            &self.content,
+            true,
+            move || {
+                let tab = tab.upgrade()?;
+                let directory = tab.directory().path()?;
+                (tab.create.is_sensitive() && !tab.clipboard.busy.get()).then_some((tab, directory))
+            },
+            |(tab, directory), sources| {
+                if tab.directory().path().as_ref() != Some(&directory)
+                    || tab.clipboard.busy.get()
+                    || !tab.create.is_sensitive()
+                {
+                    return false;
+                }
+                tab.transfer_batch(Some(Batch {
+                    sources,
+                    kind: Kind::Copy,
+                }));
+                true
+            },
+        );
         for (button, command) in [
             (&self.back, Command::Back),
             (&self.forward, Command::Forward),
@@ -1248,21 +1290,15 @@ impl Tab {
                     .map(gio::File::path)
                     .collect::<Option<Vec<_>>>()
                     && !sources.is_empty()
+                    && let Err(error) = file_clipboard::write(
+                        &self.page.clipboard(),
+                        Some(&Batch { sources, kind }),
+                    )
                 {
-                    *self.clipboard.entry.borrow_mut() = Some(Batch { sources, kind });
-                    self.clipboard.sync();
-                    if kind == Kind::Copy
-                        && let Err(error) =
-                            self.page.clipboard().set_content(Some(&file_offer(&files)))
-                    {
-                        self.show_error(
-                            tr("Не удалось скопировать файлы в системный буфер"),
-                            &error,
-                        );
-                    }
+                    self.show_error(tr("Не удалось скопировать файлы в системный буфер"), &error);
                 }
             }
-            Command::Paste if self.paste.is_sensitive() => self.paste_selection(),
+            Command::Paste if self.paste.is_sensitive() => self.transfer_batch(None),
             Command::Details => self.view_mode.set_selected(0),
             Command::Icons => self.view_mode.set_selected(1),
             _ => {}
@@ -1307,7 +1343,7 @@ impl Tab {
         self.copy.set_sensitive(local_selection);
         self.cut.set_sensitive(local_selection);
         self.paste
-            .set_sensitive(clipboard_ready && self.clipboard.entry.borrow().is_some());
+            .set_sensitive(clipboard_ready && file_clipboard::has_files(&self.page.clipboard()));
     }
 
     fn update_filter(&self) {
@@ -1382,13 +1418,12 @@ impl Tab {
         self.show_error(message, error);
     }
 
-    fn paste_selection(self: &Rc<Self>) {
-        let (Some(batch), Some(directory)) = (
-            self.clipboard.entry.borrow().clone(),
-            self.directory().path(),
-        ) else {
+    fn transfer_batch(self: &Rc<Self>, dropped: Option<Batch>) {
+        let Some(directory) = self.directory().path() else {
             return;
         };
+        let system_clipboard = self.page.clipboard();
+        let parent = self.parent_window();
         if self.clipboard.busy.replace(true) {
             return;
         }
@@ -1405,6 +1440,23 @@ impl Tab {
             .map(|app| app.hold());
         glib::spawn_future_local(async move {
             let _hold = hold;
+            let offer = dropped
+                .is_none()
+                .then(|| file_clipboard::Offer::watch(&system_clipboard, parent.as_ref()));
+            let incoming = match dropped {
+                Some(batch) => Ok(batch),
+                None => file_clipboard::read(&system_clipboard).await,
+            };
+            let batch = match incoming {
+                Ok(batch) => batch,
+                Err(error) => {
+                    finish_paste(&clipboard, &tab);
+                    if let Some(tab) = tab.upgrade() {
+                        tab.file_error("paste_failed", tr("Не удалось вставить объекты"), &error);
+                    }
+                    return;
+                }
+            };
             let total = batch.sources.len();
             let kind = batch.kind;
             let mut completed = HashSet::new();
@@ -1434,7 +1486,16 @@ impl Tab {
             }
             let affected: HashSet<_> = completed.iter().filter_map(|path| path.parent()).collect();
             let inserted = completed.len();
-            *clipboard.entry.borrow_mut() = batch.after_paste(&completed);
+            if let Some(offer) = offer
+                && let Err(error) = offer.finish(batch, &completed)
+                && let Some(tab) = tab.upgrade()
+            {
+                tab.file_error(
+                    "clipboard_update_failed",
+                    tr("Не удалось обновить буфер обмена"),
+                    &error,
+                );
+            }
             finish_paste(&clipboard, &tab);
             if inserted > 0 {
                 let browser = browser.upgrade();
@@ -1922,71 +1983,29 @@ pub(crate) fn unparent_popup(popup: &gtk::Popover) {
     });
 }
 
-fn file_offer(files: &[gio::File]) -> gdk::ContentProvider {
-    gdk::ContentProvider::for_value(&gdk::FileList::from_array(files).to_value())
-}
-
 fn connect_item_actions(
     item: &gtk::ListItem,
     widget: &impl IsA<gtk::Widget>,
     context: &ItemContext,
 ) {
-    // A row drag must claim the motion before the view's rubber band does.
-    let gesture = gtk::GestureDrag::new();
-    let started = Rc::new(Cell::new(false));
-    let reset = started.clone();
-    gesture.connect_drag_begin(move |_, _, _| reset.set(false));
     let drag_item = item.downgrade();
     let drag_context = context.clone();
-    gesture.connect_drag_update(move |gesture, dx, dy| {
-        let (Some(tab), Some(item), Some(widget), Some(device)) = (
-            drag_context.borrow().upgrade(),
-            drag_item.upgrade(),
-            gesture.widget(),
-            gesture.device(),
-        ) else {
-            return;
+    file_drag::source(widget, move || {
+        let (Some(tab), Some(item)) = (drag_context.borrow().upgrade(), drag_item.upgrade()) else {
+            return Vec::new();
         };
-        if started.get()
-            || !widget.drag_check_threshold(0, 0, dx.round() as i32, dy.round() as i32)
-            || tab.loading()
-            || tab.mutating.get()
-        {
-            return;
+        if tab.loading() || tab.mutating.get() {
+            return Vec::new();
         }
         let position = item.position();
-        let files = if tab.selection.is_selected(position) {
+        if tab.selection.is_selected(position) {
             tab.selected_files()
         } else {
-            let Some((file, _)) = tab.entry_target(position) else {
-                return;
-            };
-            vec![file]
-        };
-        if files.is_empty() || files.iter().any(|file| file.path().is_none()) {
-            return;
-        }
-        let Some(surface) = widget.native().and_then(|native| native.surface()) else {
-            return;
-        };
-        if let Some(drag) = gdk::Drag::begin(
-            &surface,
-            &device,
-            &file_offer(&files),
-            gdk::DragAction::COPY,
-            dx,
-            dy,
-        ) {
-            started.set(true);
-            gesture.set_state(gtk::EventSequenceState::Claimed);
-            let icon = gtk::Image::from_icon_name("text-x-generic-symbolic");
-            icon.set_pixel_size(32);
-            gtk::DragIcon::for_drag(&drag).set_child(Some(&icon));
-            drag.connect_cancel(|drag, _| drag.drop_done(false));
-            drag.connect_dnd_finished(|drag| drag.drop_done(true));
+            tab.entry_target(position)
+                .map(|(file, _)| vec![file])
+                .unwrap_or_default()
         }
     });
-    widget.add_controller(gesture);
 
     let actions = gio::SimpleActionGroup::new();
     let activate =

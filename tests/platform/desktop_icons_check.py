@@ -255,3 +255,87 @@ def run(args, root, env, children, ctl, wait, windows):
     type_keys('-k', 'Tab', '-k', 'Return')
     wait(lambda: not via_menu.exists())
     assert (files / via_menu.name).is_file()
+
+    first = desktop / 'A selected.txt'
+    second = desktop / 'B selected.txt'
+    first.write_text('First selected file\n')
+    second.write_text('Second selected file\n')
+    wait(lambda: image() != empty and image(120) != folder_before)
+    send(f'move 275 {panel_height + 108}')
+    send('button 272 1')
+    send(f'move 230 {panel_height + 90}')
+    send(f'move 25 {panel_height + 19}')
+    time.sleep(.15)
+    (Path(args.report).parent / 'desktop-marquee-active.png').write_bytes(capture('10,35 350x140'))
+    send('button 272 0')
+    type_keys('-M', 'ctrl', '-k', 'c', '-m', 'ctrl')
+    offer = subprocess.run(
+        [paste, '--type', 'text/uri-list'], env=env, capture_output=True, timeout=5, check=False)
+    assert set(offer.stdout.decode().strip().splitlines()) == {first.as_uri(), second.as_uri()}, (offer.stdout, offer.stderr)
+
+    # Cut from the desktop to Files, then back while Files still owns the clipboard.
+    transfer_folder = root / 'transfer-destination'
+    transfer_folder.mkdir()
+    type_keys('-M', 'ctrl', '-k', 'x', '-m', 'ctrl')
+
+    def check_cut(expected):
+        value = subprocess.run(
+            [paste, '--type', 'x-special/gnome-copied-files'], env=env,
+            capture_output=True, timeout=5, check=False)
+        lines = value.stdout.decode().strip().splitlines()
+        return lines[:1] == ['cut'] and set(lines[1:]) == {path.as_uri() for path in expected}
+
+    wait(lambda: check_cut([first, second]))
+    app = subprocess.Popen(
+        [str(Path(args.shell).resolve().with_name('mosaic-files')), str(transfer_folder)], env=env)
+    children.append(app)
+    target_window = wait(lambda: next(
+        (window for window in windows() if window[2] == '"org.mosaic.Files"' and window[3] == 'true'), None))
+    type_keys('-M', 'ctrl', '-k', 'v', '-m', 'ctrl')
+    moved = [transfer_folder / path.name for path in (first, second)]
+    wait(lambda: all(path.is_file() for path in moved) and not first.exists() and not second.exists())
+    # Files refreshes the destination after its transfer worker completes.
+    type_keys('-s', '200', '-M', 'ctrl', '-k', 'a', '-k', 'x', '-m', 'ctrl')
+    wait(lambda: check_cut(moved))
+    ctl('window', 'minimize', *target_window[:2])
+    wait(lambda: any(window[:2] == target_window[:2] and window[4] == 'true' for window in windows()))
+    click(380, 185)
+    type_keys('-M', 'ctrl', '-k', 'v', '-m', 'ctrl')
+    wait(lambda: first.is_file() and second.is_file() and not any(path.exists() for path in moved))
+    assert {first.read_text(), second.read_text()} == {'First selected file\n', 'Second selected file\n'}
+
+    def drag_through(*points):
+        x, y = points[0]
+        send(f'move {x} {y}')
+        send('button 272 1')
+        time.sleep(.10)
+        for x, y in points[1:]:
+            send(f'move {x} {y}')
+            time.sleep(.09)
+        send('button 272 0')
+
+    wait(lambda: image() != empty)
+    ctl('window', 'activate', *target_window[:2])
+    wait(lambda: any(window[:2] == target_window[:2] and window[3] == 'true' for window in windows()))
+    drag_through((60, panel_height + 40), (108, panel_height + 45), (355, 282), (470, 370))
+    wait(moved[0].is_file)
+    assert moved[0].read_bytes() == first.read_bytes()
+    first.unlink()
+    time.sleep(.35)
+    drag_through((420, 265), (348, 266), (126, 276), (55, 294))
+    wait(first.is_file)
+    assert first.read_bytes() == moved[0].read_bytes()
+    ctl('window', 'close', *target_window[:2])
+
+    wait(lambda: not any(window[:2] == target_window[:2] for window in windows()))
+    wait(lambda: capture(center) == center_empty)
+    destination_before = image(224)
+    desktop_folder = desktop / 'Z Drop here'
+    desktop_folder.mkdir()
+    wait(lambda: image(224) != destination_before)
+    click(380, 185)
+    drag_through((60, panel_height + 40), (105, panel_height + 47),
+                 (185, panel_height + 46), (265, panel_height + 42))
+    dropped = desktop_folder / first.name
+    wait(dropped.is_file)
+    assert dropped.read_bytes() == first.read_bytes()

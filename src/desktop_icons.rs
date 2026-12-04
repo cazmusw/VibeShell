@@ -1,3 +1,4 @@
+mod marquee;
 mod menu;
 
 use crate::{diagnostics, files_locale::tr};
@@ -52,7 +53,9 @@ impl DesktopIcons {
         canvas.set_draw_func(|_, _, _, _| {});
         body.set_child(Some(&canvas));
         let menu = menu::DesktopMenu::new(&window, &body, &entries);
-        let grid = gtk::GridView::new(Some(selection.clone()), Some(icon_factory(&menu)));
+        let marquee = marquee::Marquee::new();
+        let grid = gtk::GridView::new(Some(selection.clone()), Some(icon_factory(&menu, &marquee)));
+        grid.set_enable_rubberband(true);
         grid.set_max_columns(COLUMNS);
         grid.set_min_columns(COLUMNS);
         grid.set_direction(gtk::TextDirection::Ltr);
@@ -67,6 +70,7 @@ impl DesktopIcons {
             .build();
         scroller.set_direction(gtk::TextDirection::Ltr);
         body.add_overlay(&scroller);
+        marquee.bind(&body, &canvas, &scroller, &selection);
         window.set_child(Some(&body));
 
         let geometry = Rc::new(Cell::new(None));
@@ -119,7 +123,8 @@ impl DesktopIcons {
             }
         });
         menu.bind_background(&body);
-        bind_delete(&grid, &menu);
+        menu.bind_drop(&body);
+        bind_keys(&window, &menu);
         Some(Self { window })
     }
 
@@ -310,9 +315,13 @@ fn resize_grid(
     scroller.queue_draw();
 }
 
-fn icon_factory(menu: &Rc<menu::DesktopMenu>) -> gtk::SignalListItemFactory {
+fn icon_factory(
+    menu: &Rc<menu::DesktopMenu>,
+    marquee: &Rc<marquee::Marquee>,
+) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
     let menu = menu.clone();
+    let marquee = marquee.clone();
     factory.connect_setup(move |_, object| {
         let item = object.downcast_ref::<gtk::ListItem>().expect("list item");
         let tile = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -332,6 +341,7 @@ fn icon_factory(menu: &Rc<menu::DesktopMenu>) -> gtk::SignalListItemFactory {
         row.append(&tile);
         menu.bind_item(&row, item);
         item.set_child(Some(&row));
+        marquee.track(item);
     });
     factory.connect_bind(|_, object| {
         let item = object.downcast_ref::<gtk::ListItem>().expect("list item");
@@ -399,28 +409,40 @@ fn open(window: &gtk::ApplicationWindow, file: gio::File, directory: bool) {
     });
 }
 
-fn bind_delete(grid: &gtk::GridView, menu: &Rc<menu::DesktopMenu>) {
+fn bind_keys(window: &gtk::ApplicationWindow, menu: &Rc<menu::DesktopMenu>) {
+    use crate::file_transfer::Kind;
     let keyboard = gtk::EventControllerKey::new();
     keyboard.set_propagation_phase(gtk::PropagationPhase::Capture);
     let menu = menu.clone();
     keyboard.connect_key_pressed(move |_, key, _, modifiers| {
-        if modifiers.intersects(
-            gdk::ModifierType::SHIFT_MASK
-                | gdk::ModifierType::CONTROL_MASK
-                | gdk::ModifierType::ALT_MASK
-                | gdk::ModifierType::SUPER_MASK,
-        ) {
+        if menu.popup_open()
+            || modifiers.intersects(
+                gdk::ModifierType::SHIFT_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SUPER_MASK,
+            )
+        {
             return glib::Propagation::Proceed;
         }
-        match key {
-            gdk::Key::Escape => menu.clear_selection(),
-            gdk::Key::Delete => menu.trash_selection(),
-            gdk::Key::F2 => menu.rename_selection(),
-            _ => return glib::Propagation::Proceed,
+        if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
+            match key.to_lower() {
+                gdk::Key::a => menu.select_all(),
+                gdk::Key::c => menu.clip(Kind::Copy),
+                gdk::Key::x => menu.clip(Kind::Move),
+                gdk::Key::v => menu.paste_selection(),
+                _ => return glib::Propagation::Proceed,
+            }
+        } else {
+            match key {
+                gdk::Key::Escape => menu.clear_selection(),
+                gdk::Key::Delete => menu.trash_selection(),
+                gdk::Key::F2 => menu.rename_selection(),
+                _ => return glib::Propagation::Proceed,
+            }
         }
         glib::Propagation::Stop
     });
-    grid.add_controller(keyboard);
+    window.add_controller(keyboard);
 }
 
 fn show_error(window: &gtk::ApplicationWindow, message: &str, error: &glib::Error) {
