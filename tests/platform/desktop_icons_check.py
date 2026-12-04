@@ -1,18 +1,31 @@
 """Exercise the desktop grid on a private XDG desktop and Wayland seat."""
 from pathlib import Path
+import os
 import select
 import subprocess
 import sys
 import time
 import tomllib
+import zipfile
 
 
 def prepare(root, env, apps):
     home = root / 'desktop-home'
     home.mkdir()
-    (home / 'Workspace').mkdir()
     env['HOME'] = str(home)
-    (root / 'config/user-dirs.dirs').write_text('XDG_DESKTOP_DIR="$HOME/Workspace"\n')
+    templates = home / 'Templates'
+    templates.mkdir()
+    (templates / 'Fixture.txt').write_bytes(b'User template\n')
+    (root / 'config/user-dirs.dirs').write_text(
+        'XDG_DESKTOP_DIR="$HOME/Workspace"\nXDG_TEMPLATES_DIR="$HOME/Templates"\n')
+    commands = root / 'commands'
+    commands.mkdir()
+    terminal = commands / 'xdg-terminal-exec'
+    terminal.write_text(
+        f'#!{sys.executable}\nfrom pathlib import Path\n'
+        f'Path({str(root / "terminal-directory")!r}).write_text(str(Path.cwd()))\n')
+    terminal.chmod(0o700)
+    env['PATH'] = str(commands) + os.pathsep + env['PATH']
     handler = root / 'desktop-open.py'
     handler.write_text(
         'from pathlib import Path\nimport sys\n'
@@ -42,10 +55,10 @@ def run(args, root, env, children, ctl, wait, windows):
         assert select.select([pointer.stdout], [], [], 3)[0]
         assert pointer.stdout.readline().strip() == 'ok'
 
-    def click(x, y):
+    def click(x, y, button=272):
         send(f'move {x} {y}')
-        send('button 272 1')
-        send('button 272 0')
+        send(f'button {button} 1')
+        send(f'button {button} 0')
 
     def type_keys(*keys):
         subprocess.run([args.wtype, "-s", "100", *keys], env=env, check=True, timeout=5)
@@ -73,12 +86,103 @@ def run(args, root, env, children, ctl, wait, windows):
     empty = image()
     center_empty = capture(center)
     (Path(args.report).parent / 'desktop-empty.png').write_bytes(empty)
+    def menu_at(x, y, tabs):
+        region = f'{max(0, x - 115)},{y + 60} 335x115'
+        before = capture(region)
+        click(x, y, 273)
+        wait(lambda: capture(region) != before)
+        type_keys(*(('-k', 'Tab') * tabs), '-k', 'Return')
+
+    # The desktop accepts background actions even before its directory exists.
+    menu_at(350, 200, 0)
+    wait(lambda: capture(center) != center_empty)
+    type_keys('Created from desktop', '-k', 'Return')
+    created = desktop / 'Created from desktop'
+    wait(created.is_dir)
+    wait(lambda: capture(center) == center_empty)
+    created.rmdir()
+    wait(lambda: image() == empty)
+
+    def choose_template(*keys):
+        menu_at(350, 200, 1)
+        wait(lambda: capture(center) != center_empty)
+        type_keys('-k', 'Tab', '-k', 'space', *keys, '-k', 'Return')
+        type_keys('-M', 'shift', '-k', 'Tab', '-m', 'shift', '-k', 'Return')
+        wait(lambda: capture(center) == center_empty)
+
+    choose_template('-k', 'End')
+    user_file = desktop / 'Fixture.txt'
+    wait(user_file.is_file)
+    assert user_file.read_bytes() == b'User template\n'
+    user_file.unlink()
+    wait(lambda: image() == empty)
+
+    choose_template('-k', 'Home', '-k', 'Down', '-k', 'Down')
+    archive = desktop / 'Архив ZIP.zip'
+    wait(archive.is_file)
+    assert zipfile.is_zipfile(archive)
+    archive.unlink()
+    wait(lambda: image() == empty)
+
+    menu_at(350, 200, 1)
+    wait(lambda: capture(center) != center_empty)
+    type_keys('Empty.txt', '-k', 'Return')
+    blank = desktop / 'Empty.txt'
+    wait(blank.is_file)
+    wait(lambda: capture(center) == center_empty)
+    wait(lambda: image() != empty)
+    menu_at(60, panel_height + 40, 1)
+    wait(lambda: capture(center) != center_empty)
+    type_keys('Renamed', '-k', 'Return')
+    renamed = desktop / 'Renamed.txt'
+    wait(renamed.is_file)
+    wait(lambda: capture(center) == center_empty)
+    assert not blank.exists()
+    click(60, panel_height + 40)
+    type_keys('-k', 'F2')
+    wait(lambda: capture(center) != center_empty)
+    type_keys('-k', 'Escape')
+    wait(lambda: capture(center) == center_empty)
+    assert renamed.is_file()
+
+    menu_at(60, panel_height + 40, 2)
+    wait(lambda: capture(center) != center_empty)
+    type_keys('-k', 'Escape')
+    wait(lambda: capture(center) == center_empty)
+    renamed.unlink()
+    wait(lambda: image() == empty)
+
+    menu_at(350, 200, 3)
+    terminal = root / 'terminal-directory'
+    wait(lambda: terminal.is_file() and terminal.read_text() == str(desktop))
+
+    if args.wl_copy:
+        source = root / 'For paste.txt'
+        source.write_text('Paste from another application\n')
+        owner = subprocess.Popen(
+            [args.wl_copy, '--foreground', '--type', 'text/uri-list'],
+            env=env, stdin=subprocess.PIPE)
+        children.append(owner)
+        owner.stdin.write((source.as_uri() + '\r\n').encode())
+        owner.stdin.close()
+        paste = str(Path(args.wl_copy).with_name('wl-paste'))
+        wait(lambda: b'text/uri-list' in subprocess.run(
+            [paste, '--list-types'], env=env, capture_output=True, timeout=5,
+            check=False).stdout.splitlines())
+        menu_at(350, 200, 2)
+        pasted = desktop / source.name
+        wait(pasted.is_file)
+        assert pasted.read_bytes() == source.read_bytes()
+        owner.terminate()
+        owner.wait(timeout=5)
+        pasted.unlink()
+        wait(lambda: image() == empty)
+
     note = desktop / 'A note.txt'
     note.write_text('Desktop file fixture\n')
     wait(lambda: image() != empty)
     (Path(args.report).parent / 'desktop-populated.png').write_bytes(image())
-    click(60, panel_height + 40)
-    click(60, panel_height + 40)
+    menu_at(60, panel_height + 40, 0)
     send('move 320 180')
     opened = root / 'desktop-opened'
     wait(lambda: opened.is_file() and opened.read_text() == str(note))
@@ -138,3 +242,12 @@ def run(args, root, env, children, ctl, wait, windows):
     wait(lambda: image() != empty)
     external.unlink()
     wait(lambda: image() == empty)
+
+    via_menu = desktop / 'E remove via menu.txt'
+    via_menu.touch()
+    wait(lambda: image() != empty)
+    menu_at(60, panel_height + 40, 3)
+    wait(lambda: capture(center) != center_empty)
+    type_keys('-k', 'Tab', '-k', 'Return')
+    wait(lambda: not via_menu.exists())
+    assert (files / via_menu.name).is_file()

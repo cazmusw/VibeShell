@@ -176,48 +176,6 @@ pub fn resolve_location(text: &str, directory: &gio::File) -> gio::File {
     }
 }
 
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\0'])
-}
-
-#[derive(Clone, Copy)]
-pub enum CreateKind {
-    File,
-    Folder,
-}
-
-pub fn named_child(directory: &gio::File, name: &str) -> Result<gio::File, glib::Error> {
-    if !valid_name(name) {
-        return Err(glib::Error::new(
-            gio::IOErrorEnum::InvalidFilename,
-            tr("Некорректное имя"),
-        ));
-    }
-    directory.child_for_display_name(name)
-}
-
-pub async fn create_entry(
-    directory: &gio::File,
-    name: &str,
-    kind: CreateKind,
-) -> Result<gio::File, glib::Error> {
-    let target = named_child(directory, name)?;
-    match kind {
-        CreateKind::File => {
-            let stream = target
-                .create_future(gio::FileCreateFlags::NONE, glib::Priority::DEFAULT)
-                .await?;
-            stream.close_future(glib::Priority::DEFAULT).await?;
-        }
-        CreateKind::Folder => {
-            target
-                .make_directory_future(glib::Priority::DEFAULT)
-                .await?
-        }
-    }
-    Ok(target)
-}
-
 #[cfg(test)]
 mod tests {
     use super::permission_label;

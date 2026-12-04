@@ -421,7 +421,7 @@
           --services ${tools}/bin/mosaic-services --ctl ${tools}/bin/shellctl \
           --probe ${layerProbe}/bin/layer-smoke --pointer ${pointerFixture}/bin/mosaic-pointer-fixture \
           --wtype ${pkgs.wtype}/bin/wtype --grim ${pkgs.grim}/bin/grim \
-          --desktop-icons --report $out/vertical.json
+          --desktop-icons --wl-copy ${pkgs.wl-clipboard}/bin/wl-copy --report $out/vertical.json
       '';
       homeConfig = home-manager.lib.homeManagerConfiguration {
         inherit pkgs;

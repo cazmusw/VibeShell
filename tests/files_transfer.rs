@@ -1,15 +1,11 @@
 #![cfg(feature = "desktop")]
 
-#[path = "../src/bin/mosaic_files/transfer.rs"]
-mod transfer;
-
-use mosaic_shell_tools::files_locale as locale;
+use mosaic_shell_tools::file_transfer::{Batch, Kind, TransferError, transfer};
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::PathBuf,
 };
-use transfer::{Batch, Kind, TransferError, transfer};
 
 #[test]
 fn partially_completed_cut_keeps_only_items_that_have_not_moved() {

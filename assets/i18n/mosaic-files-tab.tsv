@@ -99,3 +99,9 @@
 Переместить выделенные объекты в корзину?	Move selected items to Trash?
 Переместить в корзину?	Move to Trash?
 можно вставить под новым именем.	can be pasted with a new name.
+Не удалось вставить объекты	Could not paste items
+Не удалось открыть объект	Could not open item
+Некорректный список файлов в буфере обмена	Invalid clipboard file list
+Буфер обмена не ответил	The clipboard did not respond
+В буфере обмена нет файлов	The clipboard contains no files
+Для вставки нужны локальные файлы	Only local files can be pasted

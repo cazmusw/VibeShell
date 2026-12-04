@@ -1,4 +1,4 @@
-use crate::locale::tr;
+use crate::files_locale::tr;
 use gtk::{gio, glib, prelude::*};
 use std::{
     collections::HashSet,

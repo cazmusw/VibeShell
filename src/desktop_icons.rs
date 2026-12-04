@@ -1,7 +1,14 @@
-use crate::{diagnostics, trash};
-use gtk::{cairo, gdk, gio, glib, prelude::*};
+mod menu;
+
+use crate::{diagnostics, files_locale::tr};
+use gtk::{gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
-use std::{cell::Cell, collections::HashSet, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    rc::Rc,
+    time::Duration,
+};
 
 const INSET: i32 = 12;
 const CELL_WIDTH: i32 = 104;
@@ -10,8 +17,6 @@ const COLUMNS: u32 = 3;
 
 pub(crate) struct DesktopIcons {
     window: gtk::ApplicationWindow,
-    selection: gtk::MultiSelection,
-    _monitor: Option<gio::FileMonitor>,
 }
 
 impl DesktopIcons {
@@ -39,9 +44,15 @@ impl DesktopIcons {
         window.add_css_class("mosaic-desktop");
 
         let entries = DesktopEntries::new(directory);
-        let monitor = entries.watch();
+        entries.watch();
         let selection = entries.selection.clone();
-        let grid = gtk::GridView::new(Some(selection.clone()), Some(icon_factory()));
+        let body = gtk::Overlay::new();
+        // Keep a transparent buffer mapped even when the directory has no icons.
+        let canvas = gtk::DrawingArea::new();
+        canvas.set_draw_func(|_, _, _, _| {});
+        body.set_child(Some(&canvas));
+        let menu = menu::DesktopMenu::new(&window, &body, &entries);
+        let grid = gtk::GridView::new(Some(selection.clone()), Some(icon_factory(&menu)));
         grid.set_max_columns(COLUMNS);
         grid.set_min_columns(COLUMNS);
         grid.set_direction(gtk::TextDirection::Ltr);
@@ -54,14 +65,10 @@ impl DesktopIcons {
             .margin_top(INSET)
             .child(&grid)
             .build();
-        // The input region uses physical coordinates measured from the left.
         scroller.set_direction(gtk::TextDirection::Ltr);
-        let body = gtk::Overlay::new();
-        body.set_child(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
         body.add_overlay(&scroller);
         window.set_child(Some(&body));
 
-        // Leave the wallpaper and the compositor's root menu reachable outside the grid.
         let geometry = Rc::new(Cell::new(None));
         window.connect_realize({
             let geometry = geometry.clone();
@@ -94,9 +101,6 @@ impl DesktopIcons {
                 let Some(window) = window.upgrade() else {
                     return;
                 };
-                let visible = model.n_items() > 0
-                    && window.monitor().is_some_and(|monitor| monitor.is_valid());
-                window.set_visible(visible);
                 if let (Some(surface), Some(scroller)) = (window.surface(), scroller.upgrade()) {
                     resize_grid(&surface, &scroller, model.n_items(), &geometry);
                 }
@@ -114,16 +118,13 @@ impl DesktopIcons {
                 }
             }
         });
-        bind_delete(&grid, &window, &selection);
-        Some(Self {
-            window,
-            selection,
-            _monitor: monitor,
-        })
+        menu.bind_background(&body);
+        bind_delete(&grid, &menu);
+        Some(Self { window })
     }
 
     pub(crate) fn set_monitor(&self, monitor: Option<&gdk::Monitor>) {
-        let visible = monitor.is_some() && self.selection.n_items() > 0;
+        let visible = monitor.is_some();
         if !visible {
             self.window.set_visible(false);
         }
@@ -143,6 +144,8 @@ struct DesktopEntries {
     scheduled: Cell<bool>,
     loading: Cell<bool>,
     changed_while_loading: Cell<bool>,
+    monitor: RefCell<Option<gio::FileMonitor>>,
+    refresh_generation: Cell<u64>,
 }
 
 impl DesktopEntries {
@@ -155,25 +158,28 @@ impl DesktopEntries {
             scheduled: Cell::new(false),
             loading: Cell::new(false),
             changed_while_loading: Cell::new(false),
+            monitor: RefCell::new(None),
+            refresh_generation: Cell::new(0),
         })
     }
 
-    fn watch(self: &Rc<Self>) -> Option<gio::FileMonitor> {
+    fn watch(self: &Rc<Self>) {
         let monitor = self
             .directory
             .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE);
-        self.schedule();
         match monitor {
             Ok(monitor) => {
-                let entries = self.clone();
-                monitor.connect_changed(move |_, _, _, _| entries.schedule());
-                Some(monitor)
+                let entries = Rc::downgrade(self);
+                monitor.connect_changed(move |_, _, _, _| {
+                    if let Some(entries) = entries.upgrade() {
+                        entries.schedule();
+                    }
+                });
+                self.monitor.replace(Some(monitor));
             }
-            Err(_) => {
-                diagnostics::event("shell", "desktop_monitor_failed", 1);
-                None
-            }
+            Err(_) => diagnostics::event("shell", "desktop_monitor_failed", 1),
         }
+        self.schedule();
     }
 
     fn schedule(self: &Rc<Self>) {
@@ -185,21 +191,31 @@ impl DesktopEntries {
                 entries.scheduled.set(false);
                 entries.loading.set(true);
                 glib::spawn_future_local(async move {
-                    match entries.read().await {
-                        Ok(files) => entries.replace(&files),
-                        Err(error) => {
-                            if !error.matches(gio::IOErrorEnum::NotFound) {
-                                diagnostics::event("shell", "desktop_list_failed", 1);
-                            }
-                            entries.replace(&[]);
-                        }
-                    }
+                    entries.reload().await;
                     entries.loading.set(false);
                     if entries.changed_while_loading.replace(false) {
                         entries.schedule();
                     }
                 });
             });
+        }
+    }
+
+    async fn reload(&self) {
+        let generation = self.refresh_generation.get().wrapping_add(1);
+        self.refresh_generation.set(generation);
+        let result = self.read().await;
+        if self.refresh_generation.get() != generation {
+            return;
+        }
+        match result {
+            Ok(files) => self.replace(&files),
+            Err(error) => {
+                if !error.matches(gio::IOErrorEnum::NotFound) {
+                    diagnostics::event("shell", "desktop_list_failed", 1);
+                }
+                self.replace(&[]);
+            }
         }
     }
 
@@ -289,42 +305,20 @@ fn resize_grid(
     let preferred_height = i64::from(rows) * i64::from(CELL_HEIGHT);
     let height = preferred_height.min(i64::from((surface.height() - 2 * INSET).max(0))) as i32;
     let width = CELL_WIDTH * COLUMNS as i32;
-    let region = cairo::Region::create();
-    if height > 0 {
-        let full_rows = (rows - 1).min((height / CELL_HEIGHT) as u32);
-        if full_rows > 0 {
-            let rect =
-                cairo::RectangleInt::new(INSET, INSET, width, full_rows as i32 * CELL_HEIGHT);
-            let _ = region.union_rectangle(&rect);
-        }
-        let visible_height = height - full_rows as i32 * CELL_HEIGHT;
-        if visible_height > 0 {
-            let columns = if preferred_height > i64::from(height) {
-                COLUMNS
-            } else {
-                (entries - full_rows * COLUMNS).min(COLUMNS)
-            };
-            let last_row = cairo::RectangleInt::new(
-                INSET,
-                INSET + full_rows as i32 * CELL_HEIGHT,
-                (columns as i32 * CELL_WIDTH).min((surface.width() - INSET).max(0)),
-                visible_height,
-            );
-            let _ = region.union_rectangle(&last_row);
-        }
-    }
+    scroller.set_visible(height > 0);
     scroller.set_size_request(width, height);
-    surface.set_input_region(Some(&region));
     scroller.queue_draw();
 }
 
-fn icon_factory() -> gtk::SignalListItemFactory {
+fn icon_factory(menu: &Rc<menu::DesktopMenu>) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(|_, object| {
+    let menu = menu.clone();
+    factory.connect_setup(move |_, object| {
         let item = object.downcast_ref::<gtk::ListItem>().expect("list item");
         let tile = gtk::Box::new(gtk::Orientation::Vertical, 4);
         tile.add_css_class("desktop-tile");
         tile.set_valign(gtk::Align::Center);
+        tile.set_vexpand(true);
         let image = gtk::Image::builder().pixel_size(40).build();
         let label = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -333,14 +327,21 @@ fn icon_factory() -> gtk::SignalListItemFactory {
             .build();
         tile.append(&image);
         tile.append(&label);
-        item.set_child(Some(&tile));
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        row.set_valign(gtk::Align::Fill);
+        row.append(&tile);
+        menu.bind_item(&row, item);
+        item.set_child(Some(&row));
     });
     factory.connect_bind(|_, object| {
         let item = object.downcast_ref::<gtk::ListItem>().expect("list item");
         let Some(info) = item.item().and_downcast::<gio::FileInfo>() else {
             return;
         };
-        let tile = item.child().expect("tile");
+        let tile = item
+            .child()
+            .and_then(|row| row.first_child())
+            .expect("tile");
         let image = tile
             .first_child()
             .and_downcast::<gtk::Image>()
@@ -398,16 +399,10 @@ fn open(window: &gtk::ApplicationWindow, file: gio::File, directory: bool) {
     });
 }
 
-fn bind_delete(
-    grid: &gtk::GridView,
-    window: &gtk::ApplicationWindow,
-    selection: &gtk::MultiSelection,
-) {
+fn bind_delete(grid: &gtk::GridView, menu: &Rc<menu::DesktopMenu>) {
     let keyboard = gtk::EventControllerKey::new();
     keyboard.set_propagation_phase(gtk::PropagationPhase::Capture);
-    let window = window.downgrade();
-    let selection = selection.clone();
-    let busy = Rc::new(Cell::new(false));
+    let menu = menu.clone();
     keyboard.connect_key_pressed(move |_, key, _, modifiers| {
         if modifiers.intersects(
             gdk::ModifierType::SHIFT_MASK
@@ -417,42 +412,12 @@ fn bind_delete(
         ) {
             return glib::Propagation::Proceed;
         }
-        if key == gdk::Key::Escape {
-            selection.unselect_all();
-            return glib::Propagation::Stop;
+        match key {
+            gdk::Key::Escape => menu.clear_selection(),
+            gdk::Key::Delete => menu.trash_selection(),
+            gdk::Key::F2 => menu.rename_selection(),
+            _ => return glib::Propagation::Proceed,
         }
-        if key != gdk::Key::Delete {
-            return glib::Propagation::Proceed;
-        }
-        let Some(window) = window.upgrade() else {
-            return glib::Propagation::Stop;
-        };
-        let selected = selection.selection();
-        let mut files = Vec::new();
-        let mut name = None;
-        for position in selected_positions(&selected) {
-            if let Some(info) = selection.item(position).and_downcast::<gio::FileInfo>()
-                && let Some(file) = file_for_info(&info)
-            {
-                name = Some(info.display_name());
-                files.push(file);
-            }
-        }
-        if files.is_empty() || busy.replace(true) {
-            return glib::Propagation::Stop;
-        }
-        let busy = busy.clone();
-        let name = name.filter(|_| files.len() == 1);
-        glib::spawn_future_local(async move {
-            if trash::confirm_move(&window, name.as_deref(), files.len()).await {
-                let (_, result) = trash::move_files(files).await;
-                if let Err(error) = result {
-                    diagnostics::event("shell", "desktop_trash_failed", 1);
-                    show_error(&window, "Не удалось переместить в корзину", &error);
-                }
-            }
-            busy.set(false);
-        });
         glib::Propagation::Stop
     });
     grid.add_controller(keyboard);
@@ -460,7 +425,7 @@ fn bind_delete(
 
 fn show_error(window: &gtk::ApplicationWindow, message: &str, error: &glib::Error) {
     gtk::AlertDialog::builder()
-        .message(message)
+        .message(tr(message))
         .detail(error.message())
         .modal(true)
         .build()

@@ -21,6 +21,14 @@ pub mod dock_model;
 pub mod dock_preview;
 pub mod doctor;
 #[cfg(feature = "desktop")]
+pub mod file_actions;
+#[cfg(feature = "desktop")]
+pub mod file_properties;
+#[cfg(feature = "desktop")]
+pub mod file_templates;
+#[cfg(feature = "desktop")]
+pub mod file_transfer;
+#[cfg(feature = "desktop")]
 pub mod files_locale;
 #[cfg(feature = "desktop")]
 pub mod ipc;

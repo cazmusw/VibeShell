@@ -1,13 +1,14 @@
 use crate::address::AddressBar;
-use crate::filesystem::{
-    self, CreateKind, FileEntry, display_location, resolve_location, valid_name,
-};
+use crate::filesystem::{self, FileEntry, display_location, resolve_location};
 use crate::locale::tr;
 use crate::navigation::{History, Navigation};
 use crate::transfer::{self, Batch, Kind, TransferError};
 use crate::{Browser, admin, archives, folder_sizes, photos, properties, system_search, templates};
 use glib::translate::IntoGlib;
 use gtk::{gdk, gio, glib, pango, prelude::*};
+use mosaic_shell_tools::file_actions::{
+    CreateKind, create_entry, open_terminal, rename_selection_end, valid_name,
+};
 use mosaic_shell_tools::trash::TrashState;
 use std::{
     cell::{Cell, RefCell},
@@ -1750,7 +1751,7 @@ impl Tab {
                     let from_template = template.is_some();
                     let result = match template {
                         Some(path) => templates::create(&directory, &name, path).await,
-                        None => filesystem::create_entry(&directory, &name, kind).await,
+                        None => create_entry(&directory, &name, kind).await,
                     }
                     .map(|file| created = Some(file));
                     match kind {
@@ -1890,47 +1891,6 @@ enum Operation {
     Create(glib::GString, CreateKind, Option<templates::Source>),
     Rename(gio::File, glib::GString),
     Trash(Vec<gio::File>),
-}
-
-fn open_terminal(directory: &Path) -> Result<(), glib::Error> {
-    let executable = [
-        "xdg-terminal-exec",
-        "alacritty",
-        "foot",
-        "kitty",
-        "konsole",
-        "xterm",
-    ]
-    .into_iter()
-    .find_map(glib::find_program_in_path)
-    .ok_or_else(|| glib::Error::new(gio::IOErrorEnum::NotFound, tr("Терминал не найден.")))?;
-    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
-    launcher.set_cwd(directory);
-    launcher.spawn(&[executable.as_os_str()])?;
-    Ok(())
-}
-
-fn rename_selection_end(name: &str, is_directory: bool) -> i32 {
-    let path = Path::new(name);
-    if !is_directory
-        && path
-            .extension()
-            .is_some_and(|extension| !extension.is_empty())
-        && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
-    {
-        stem.chars().count() as i32
-    } else {
-        -1
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn rename_selection_uses_character_offsets_and_leaves_the_last_extension() {
-    assert_eq!(rename_selection_end("отчёт.tar.gz", false), 9);
-    assert_eq!(rename_selection_end(".gitignore", false), -1);
-    assert_eq!(rename_selection_end("folder.with.dot", true), -1);
-    assert_eq!(rename_selection_end("trailing.", false), -1);
 }
 
 pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {

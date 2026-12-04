@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{self, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{LazyLock, OnceLock},
 };
 
@@ -75,6 +75,10 @@ impl Language {
         };
         translations.get(source).map_or(source, String::as_str)
     }
+}
+
+pub fn preference_path() -> PathBuf {
+    gtk::glib::user_config_dir().join("mosaic-files/language")
 }
 
 pub fn initialize(path: &Path) {

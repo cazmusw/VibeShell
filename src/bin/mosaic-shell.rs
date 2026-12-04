@@ -16,6 +16,8 @@ fn main() -> glib::ExitCode {
         eprintln!("Mosaic could not set up GTK settings: {error}");
         return glib::ExitCode::FAILURE;
     }
+    let locale = mosaic_shell_tools::files_locale::preference_path();
+    mosaic_shell_tools::files_locale::initialize(&locale);
     diagnostics::install_panic_hook("shell");
     diagnostics::event("shell", "start", 0);
     // GTK may consume WAYLAND_SOCKET when connecting through an inherited fd.

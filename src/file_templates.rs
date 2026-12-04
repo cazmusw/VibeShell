@@ -1,4 +1,4 @@
-use crate::locale::tr;
+use crate::files_locale::tr;
 use gtk::{gio, glib, prelude::*};
 use rustix::fs::{Mode, OFlags, open};
 use std::{
@@ -41,12 +41,12 @@ const BUILTINS: [Builtin; 4] = [
     Builtin {
         label: "Документ Word",
         extension: "doc",
-        bytes: include_bytes!("../../../assets/templates/blank.doc"),
+        bytes: include_bytes!("../assets/templates/blank.doc"),
     },
     Builtin {
         label: "Презентация PowerPoint",
         extension: "pptx",
-        bytes: include_bytes!("../../../assets/templates/blank.pptx"),
+        bytes: include_bytes!("../assets/templates/blank.pptx"),
     },
 ];
 
@@ -155,7 +155,7 @@ pub async fn create(
     name: &str,
     source: Source,
 ) -> Result<gio::File, glib::Error> {
-    let target = crate::filesystem::named_child(directory, name)?;
+    let target = crate::file_actions::named_child(directory, name)?;
     let path = target.path().ok_or_else(|| {
         glib::Error::new(
             gio::IOErrorEnum::NotSupported,

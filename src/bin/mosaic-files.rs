@@ -18,27 +18,22 @@ mod folder_sizes;
 mod navigation;
 #[path = "mosaic_files/photos.rs"]
 mod photos;
-#[path = "mosaic_files/properties.rs"]
-mod properties;
 #[path = "mosaic_files/system_search.rs"]
 mod system_search;
 #[path = "mosaic_files/tab.rs"]
 mod tab;
-#[path = "mosaic_files/templates.rs"]
-mod templates;
-#[path = "mosaic_files/transfer.rs"]
-mod transfer;
 
 use bookmarks::Bookmarks;
 use gtk::{gdk, gio, glib, graphene, prelude::*};
 use locale::{Language, tr};
 use mosaic_shell_tools::{
-    diagnostics, files_locale as locale,
+    diagnostics, file_properties as properties, file_templates as templates,
+    file_transfer as transfer, files_locale as locale,
     trash::{self, Trash, TrashState},
 };
 use std::{
     cell::{Cell, RefCell},
-    path::{Path, PathBuf},
+    path::Path,
     rc::{Rc, Weak},
 };
 use tab::{Clipboard, Command, Tab, icon_button, unparent_popup};
@@ -48,7 +43,7 @@ const PLACES_WIDTH: i32 = 216;
 
 fn main() -> glib::ExitCode {
     diagnostics::install_panic_hook("files");
-    locale::initialize(&language_preference());
+    locale::initialize(&locale::preference_path());
     diagnostics::event("files", "start", 0);
     let app = gtk::Application::builder()
         .application_id(APPLICATION_ID)
@@ -789,10 +784,6 @@ fn home() -> gio::File {
     gio::File::for_path(glib::home_dir())
 }
 
-fn language_preference() -> PathBuf {
-    glib::user_config_dir().join("mosaic-files/language")
-}
-
 fn install_language_action(window: &gtk::ApplicationWindow) {
     let action = gio::SimpleAction::new_stateful(
         "language",
@@ -814,7 +805,7 @@ fn install_language_action(window: &gtk::ApplicationWindow) {
             return;
         };
         let dialog = gtk::AlertDialog::builder().buttons([tr("ОК")]).modal(true);
-        match language.save(&language_preference()) {
+        match language.save(&locale::preference_path()) {
             Ok(()) => {
                 action.set_state(value);
                 if language != locale::current() {

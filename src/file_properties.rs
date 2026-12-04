@@ -1,6 +1,6 @@
-use crate::locale::tr;
+use crate::diagnostics;
+use crate::files_locale::tr;
 use gtk::{gdk, gio, glib, pango, prelude::*};
-use mosaic_shell_tools::diagnostics;
 use rustix::{
     fd::{AsRawFd, OwnedFd},
     fs::{AtFlags, CWD, FileType, Mode, OFlags, chmodat, fstat, open, statat},
