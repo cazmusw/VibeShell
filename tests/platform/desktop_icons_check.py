@@ -156,27 +156,26 @@ def run(args, root, env, children, ctl, wait, windows):
     terminal = root / 'terminal-directory'
     wait(lambda: terminal.is_file() and terminal.read_text() == str(desktop))
 
-    if args.wl_copy:
-        source = root / 'For paste.txt'
-        source.write_text('Paste from another application\n')
-        owner = subprocess.Popen(
-            [args.wl_copy, '--foreground', '--type', 'text/uri-list'],
-            env=env, stdin=subprocess.PIPE)
-        children.append(owner)
-        owner.stdin.write((source.as_uri() + '\r\n').encode())
-        owner.stdin.close()
-        paste = str(Path(args.wl_copy).with_name('wl-paste'))
-        wait(lambda: b'text/uri-list' in subprocess.run(
-            [paste, '--list-types'], env=env, capture_output=True, timeout=5,
-            check=False).stdout.splitlines())
-        menu_at(350, 200, 2)
-        pasted = desktop / source.name
-        wait(pasted.is_file)
-        assert pasted.read_bytes() == source.read_bytes()
-        owner.terminate()
-        owner.wait(timeout=5)
-        pasted.unlink()
-        wait(lambda: image() == empty)
+    source = root / 'For paste.txt'
+    source.write_text('Paste from another application\n')
+    owner = subprocess.Popen(
+        [args.wl_copy, '--foreground', '--type', 'text/uri-list'],
+        env=env, stdin=subprocess.PIPE)
+    children.append(owner)
+    owner.stdin.write((source.as_uri() + '\r\n').encode())
+    owner.stdin.close()
+    paste = str(Path(args.wl_copy).with_name('wl-paste'))
+    wait(lambda: b'text/uri-list' in subprocess.run(
+        [paste, '--list-types'], env=env, capture_output=True, timeout=5,
+        check=False).stdout.splitlines())
+    menu_at(350, 200, 2)
+    pasted = desktop / source.name
+    wait(pasted.is_file)
+    assert pasted.read_bytes() == source.read_bytes()
+    owner.terminate()
+    owner.wait(timeout=5)
+    pasted.unlink()
+    wait(lambda: image() == empty)
 
     note = desktop / 'A note.txt'
     note.write_text('Desktop file fixture\n')
@@ -198,9 +197,14 @@ def run(args, root, env, children, ctl, wait, windows):
     files_window = wait(lambda: next(
         (window for window in windows() if window[2] == '"org.mosaic.Files"'), None))
     wait(lambda: any(window[:2] == files_window[:2] and window[3] == 'true' for window in windows()))
-    click(420, 265)
-    click(420, 265)
-    wait(lambda: opened.read_text() == str(marker))
+    def copied_location():
+        type_keys('-M', 'ctrl', '-k', 'l', '-m', 'ctrl', '-s', '120',
+                  '-M', 'ctrl', '-k', 'a', '-k', 'c', '-m', 'ctrl')
+        result = subprocess.run(
+            [paste, '--no-newline'], env=env, capture_output=True, timeout=5, check=False)
+        return result.stdout == os.fsencode(folder)
+
+    wait(copied_location)
     ctl('window', 'close', *files_window[:2])
     wait(lambda: not any(window[2] == '"org.mosaic.Files"' for window in windows()))
     wait(lambda: capture(center) == center_empty)

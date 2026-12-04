@@ -65,8 +65,8 @@ if a.notification_history and not (a.pointer and a.grim):
     p.error('--notification-history requires --pointer and --grim')
 if a.session_actions and not (a.pointer and a.grim):
     p.error('--session-actions requires --pointer and --grim')
-if a.desktop_icons and not (a.pointer and a.grim and a.wtype):
-    p.error('--desktop-icons requires --pointer, --grim and --wtype')
+if a.desktop_icons and not (a.pointer and a.grim and a.wtype and a.wl_copy):
+    p.error('--desktop-icons requires --pointer, --grim, --wtype and --wl-copy')
 if not a.inside:
     with tempfile.TemporaryDirectory(prefix='mosaic-private-bus-') as bus_dir:
         config=Path(bus_dir)/'bus.conf'
