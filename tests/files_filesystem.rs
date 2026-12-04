@@ -3,12 +3,12 @@
 #[path = "../src/bin/mosaic_files/filesystem.rs"]
 mod filesystem;
 
-use filesystem::{
-    CreateKind, create_entry, display_location, location_components, read_directory,
-    resolve_location, valid_name,
-};
+use filesystem::{display_location, location_components, read_directory, resolve_location};
 use gtk::{gio, glib, prelude::*};
-use mosaic_shell_tools::files_locale as locale;
+use mosaic_shell_tools::{
+    file_actions::{CreateKind, create_entry, valid_name},
+    files_locale as locale,
+};
 use std::{
     ffi::OsStr,
     fs,
