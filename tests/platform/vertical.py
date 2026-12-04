@@ -132,6 +132,11 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
     config=root/'config/mosaic-shell';config.mkdir(parents=True)
     config_file=config/'config.toml';config_file.write_text('schema_version=1\nrevision=0\npins=[]\n')
     env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),WAYLAND_DISPLAY='wayland-0',WLR_BACKENDS='headless',WLR_HEADLESS_OUTPUTS='2' if a.monitors else '1',WLR_RENDERER='pixman',GDK_BACKEND='wayland',GSK_RENDERER='cairo',GTK_A11Y='none',GSETTINGS_BACKEND='memory',GTK_USE_PORTAL='0',XDG_CONFIG_HOME=str(root/'config'),XDG_CACHE_HOME=str(root/'cache'),XDG_DATA_HOME=str(root/'share'),XDG_DATA_DIRS=str(root/'empty'))
+    # Desktop drop targets can write to XDG Desktop even in checks that only
+    # exercise another application. Always give the test session its own home.
+    home = root / 'home'
+    home.mkdir()
+    env['HOME'] = str(home)
     env.pop('WAYLAND_SOCKET',None)
     env['XDG_STATE_HOME'] = str(root/'state')
     if a.files:
@@ -145,8 +150,6 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         brightness_check.prepare(env, root)
     if os.environ.get('MOSAIC_WAYLAND_TRACE'):env['WAYLAND_DEBUG']='client'
     if a.gvfsd:
-        home=root/'home';home.mkdir()
-        env['HOME']=str(home)
         uri_marker=root/'trash-opened'
         handler=root/'trash-handler.py'
         handler.write_text(f'from pathlib import Path\nimport sys\nPath({str(uri_marker)!r}).write_text(sys.argv[1])\n')

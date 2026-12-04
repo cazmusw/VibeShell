@@ -238,7 +238,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     expect_transfer("drag", [uris[1]], 2)
 
     activate(main_window)
-    drag([(446, 282), (491, 292), (810, 355), (1204, 391), (1230, 404)])
+    # Use the panel as the cancellation target. The wallpaper now accepts files.
+    drag([(446, 282), (491, 292), (810, 355), (1204, 391), (1230, 12)])
     pointer_command("button 272 0")
     time.sleep(.25)
     assert len(received.read_text().splitlines()) == 3
