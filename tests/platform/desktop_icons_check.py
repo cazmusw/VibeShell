@@ -180,6 +180,18 @@ def run(args, root, env, children, ctl, wait, windows):
     note = desktop / 'A note.txt'
     note.write_text('Desktop file fixture\n')
     wait(lambda: image() != empty)
+    # Filename glyphs must be painted below the bottom of the file icon.
+    def filename_pixels():
+        ppm = subprocess.check_output(
+            [args.grim, '-t', 'ppm', '-s', '1', '-g',
+             f'18,{panel_height + 84} 90x38', '-'], env=env, timeout=5)
+        pixels = ppm.split(b'\n', 3)[-1]
+        stride = 90 * 3
+        return sum(
+            any(min(pixels[i:i+3]) >= 160 for i in range(y, y + stride, 3))
+            for y in range(0, len(pixels), stride))
+
+    wait(lambda: filename_pixels() >= 7)
     (Path(args.report).parent / 'desktop-populated.png').write_bytes(image())
     menu_at(60, panel_height + 40, 0)
     send('move 320 180')
@@ -261,7 +273,7 @@ def run(args, root, env, children, ctl, wait, windows):
     first.write_text('First selected file\n')
     second.write_text('Second selected file\n')
     wait(lambda: image() != empty and image(120) != folder_before)
-    send(f'move 275 {panel_height + 108}')
+    send(f'move 275 {panel_height + 145}')
     send('button 272 1')
     send(f'move 230 {panel_height + 90}')
     send(f'move 25 {panel_height + 19}')

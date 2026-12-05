@@ -13,7 +13,6 @@ use std::{
 
 const INSET: i32 = 12;
 const CELL_WIDTH: i32 = 104;
-const CELL_HEIGHT: i32 = 82;
 const COLUMNS: u32 = 3;
 
 pub(crate) struct DesktopIcons {
@@ -62,6 +61,7 @@ impl DesktopIcons {
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
+            .propagate_natural_height(true)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .margin_start(INSET)
@@ -306,12 +306,11 @@ fn resize_grid(
     if geometry.replace(next) == next {
         return;
     }
-    let rows = entries.div_ceil(COLUMNS);
-    let preferred_height = i64::from(rows) * i64::from(CELL_HEIGHT);
-    let height = preferred_height.min(i64::from((surface.height() - 2 * INSET).max(0))) as i32;
-    let width = CELL_WIDTH * COLUMNS as i32;
-    scroller.set_visible(height > 0);
-    scroller.set_size_request(width, height);
+    let available_height = (surface.height() - 2 * INSET).max(0);
+    // Let GTK account for the complete row, including theme padding and text.
+    scroller.set_max_content_height(available_height);
+    scroller.set_size_request(CELL_WIDTH * COLUMNS as i32, -1);
+    scroller.set_visible(entries > 0 && available_height > 0);
     scroller.queue_draw();
 }
 
@@ -331,7 +330,7 @@ fn icon_factory(
         let image = gtk::Image::builder().pixel_size(40).build();
         let label = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
-            .max_width_chars(12)
+            .max_width_chars(20)
             .single_line_mode(true)
             .build();
         tile.append(&image);
