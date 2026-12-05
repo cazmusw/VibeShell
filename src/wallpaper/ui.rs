@@ -383,6 +383,19 @@ impl Wallpapers {
         source.append(&choose);
         source.append(&clear);
         root.append(&source);
+        let engine = super::engine_ui::button(&monitor, &status, {
+            let source_file = source_file.clone();
+            let selected = selected.clone();
+            let status = status.clone();
+            move |project| {
+                selected.set_text(&project.title);
+                source_file.replace(Some(project.video));
+                status.set_text("");
+            }
+        });
+        engine.set_halign(gtk::Align::Start);
+        root.append(&engine);
+
         root.append(&selected);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.append(&apply);
@@ -438,49 +451,31 @@ impl Wallpapers {
             let monitor = monitor.clone();
             let status = status.clone();
             move |button| {
-                if gio::SettingsSchemaSource::default()
-                    .and_then(|source| source.lookup("org.gtk.gtk4.Settings.FileChooser", true))
-                    .is_none()
-                {
-                    status.set_text("Для выбора файла нужны схемы настроек GTK 4.");
-                    return;
-                }
-                let filter = gtk::FileFilter::new();
-                filter.set_name(Some("Изображения и видео"));
-                for extension in [
-                    "jpg", "jpeg", "png", "apng", "webp", "mp4", "m4v", "mov", "mkv", "webm",
-                ] {
-                    filter.add_suffix(extension);
-                }
-                let filters = gio::ListStore::new::<gtk::FileFilter>();
-                filters.append(&filter);
-                let dialog = gtk::FileDialog::builder()
-                    .title("Выберите обои")
-                    .filters(&filters)
-                    .default_filter(&filter)
-                    .modal(true)
-                    .build();
-                let parent = button.root().and_downcast::<gtk::Window>();
-                if let Some(parent) = &parent {
-                    parent.set_visible(false);
-                }
                 let source_file = source_file.clone();
                 let selected = selected.clone();
-                let index = monitor.selected();
                 let monitor = monitor.clone();
+                let status = status.clone();
+                let index = monitor.selected();
+                let anchor = button.clone().upcast();
                 glib::spawn_future_local(async move {
-                    let result = dialog.open_future(None::<&gtk::Window>).await;
-                    if let Some(parent) = parent
-                        && monitor.root().is_some()
+                    match pick_file(
+                        anchor,
+                        "Выберите обои",
+                        "Изображения и видео",
+                        &[
+                            "jpg", "jpeg", "png", "apng", "webp", "mp4", "m4v", "mov", "mkv",
+                            "webm",
+                        ],
+                    )
+                    .await
                     {
-                        parent.set_visible(true);
-                    }
-                    if let Ok(file) = result
-                        && let Some(path) = file.path()
-                        && monitor.selected() == index
-                    {
-                        show_source(&selected, Some(&path));
-                        source_file.replace(Some(path));
+                        Ok(Some(path)) if monitor.selected() == index => {
+                            show_source(&selected, Some(&path));
+                            source_file.replace(Some(path));
+                            status.set_text("");
+                        }
+                        Err(error) => status.set_text(&error),
+                        _ => {}
                     }
                 });
             }
@@ -568,6 +563,59 @@ impl Wallpapers {
             });
         }
         root
+    }
+}
+
+pub(super) async fn pick_file(
+    anchor: gtk::Widget,
+    title: &str,
+    filter_name: &str,
+    extensions: &[&str],
+) -> Result<Option<PathBuf>, String> {
+    if gio::SettingsSchemaSource::default()
+        .and_then(|source| source.lookup("org.gtk.gtk4.Settings.FileChooser", true))
+        .is_none()
+    {
+        return Err("Для выбора файла нужны схемы настроек GTK 4.".into());
+    }
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some(filter_name));
+    for extension in extensions {
+        filter.add_suffix(extension);
+    }
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    let dialog = gtk::FileDialog::builder()
+        .title(title)
+        .filters(&filters)
+        .default_filter(&filter)
+        .modal(true)
+        .build();
+    let parent = anchor
+        .root()
+        .and_downcast::<gtk::Window>()
+        .filter(|window| window.is_visible());
+    if let Some(parent) = &parent {
+        parent.set_visible(false);
+    }
+    let result = dialog.open_future(None::<&gtk::Window>).await;
+    if let Some(parent) = parent
+        && anchor.root().is_some()
+    {
+        parent.set_visible(true);
+    }
+    match result {
+        Ok(file) => file
+            .path()
+            .map(Some)
+            .ok_or_else(|| "Выберите локальный файл.".into()),
+        Err(error)
+            if error.matches(gtk::DialogError::Dismissed)
+                || error.matches(gtk::DialogError::Cancelled) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error.to_string()),
     }
 }
 

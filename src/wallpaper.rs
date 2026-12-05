@@ -200,5 +200,7 @@ fn frame(pixels: image::RgbaImage, milliseconds: u32) -> Frame {
     }
 }
 
+pub mod engine;
+mod engine_ui;
 pub(crate) mod ui;
 mod video;
