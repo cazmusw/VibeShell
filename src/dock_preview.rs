@@ -21,10 +21,17 @@ pub fn unique_identifier<'a>(
 
 #[cfg(feature = "desktop")]
 pub(crate) fn capture(identifier: &str) -> Option<Vec<u8>> {
+    capture_source("-T", identifier)
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn capture_source(option: &str, identifier: &str) -> Option<Vec<u8>> {
     use std::{process::Command, time::Duration};
 
     let mut command = Command::new(option_env!("MOSAIC_GRIM").unwrap_or("grim"));
-    command.args(["-t", "png", "-l", "1", "-s", "0.25", "-T", identifier, "-"]);
+    command.args([
+        "-t", "png", "-l", "1", "-s", "0.25", option, identifier, "-",
+    ]);
     crate::process::capture_bytes(&mut command, Duration::from_millis(900), 2 * 1024 * 1024).ok()
 }
 

@@ -32,6 +32,7 @@ struct Entry {
 struct Output {
     global: u32,
     name: String,
+    mode: Option<(i32, i32)>,
     proxy: wl_output::WlOutput,
 }
 struct State {
@@ -153,6 +154,8 @@ impl Tracker {
                     || tracker.dispatch().is_err()
                 {
                     tracker.state.entries.clear();
+                    tracker.state.outputs.clear();
+                    tracker.state.preview.windows.clear();
                     tracker.state.publish(false);
                     return glib::ControlFlow::Break;
                 }
@@ -172,6 +175,22 @@ impl Tracker {
     }
     pub(crate) fn preview_available(&self) -> bool {
         self.state.preview.available()
+    }
+
+    pub(crate) fn share_outputs(&self) -> impl Iterator<Item = (&str, Option<(i32, i32)>)> {
+        self.state.outputs.values().filter_map(|output| {
+            (!output.name.is_empty()).then_some((output.name.as_str(), output.mode))
+        })
+    }
+
+    pub(crate) fn share_windows(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.state.preview.windows.values().filter_map(|window| {
+            (self.preview_available() && window.ready && !window.identifier.is_empty()).then_some((
+                window.identifier.as_str(),
+                window.title.as_str(),
+                window.app_id.as_str(),
+            ))
+        })
     }
     pub(crate) fn force_close_available(&self) -> bool {
         self.state.force_control.is_some()
@@ -276,6 +295,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                         Output {
                             global: name,
                             name: String::new(),
+                            mode: None,
                             proxy: output,
                         },
                     );
@@ -346,6 +366,18 @@ impl Dispatch<wl_output::WlOutput, ()> for State {
                     o.name = name.chars().take(256).collect();
                 }
                 state.publish(true);
+            }
+            wl_output::Event::Mode {
+                flags,
+                width,
+                height,
+                ..
+            } => {
+                if matches!(flags, wayland_client::WEnum::Value(mode) if mode.contains(wl_output::Mode::Current))
+                    && let Some(output) = state.outputs.get_mut(&output.id().protocol_id())
+                {
+                    output.mode = Some((width, height));
+                }
             }
             wl_output::Event::Done => state.publish(true),
             _ => {}

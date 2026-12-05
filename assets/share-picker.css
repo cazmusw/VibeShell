@@ -1,0 +1,38 @@
+window.share-picker {
+    background: #171d29;
+    color: #eef3fb;
+    border: 1px solid #536e92;
+    border-radius: 14px;
+}
+.share-heading { font-size: 20px; font-weight: 700; }
+.share-muted { color: #b0bed0; }
+.share-picker stackswitcher button { padding: 6px 12px; }
+.share-picker stackswitcher button:checked {
+    background: #365b86;
+    color: #fff;
+}
+.share-picker button.suggested-action:not(:disabled) {
+    background: #7fa8f5;
+    color: #141d2e;
+}
+.share-picker flowboxchild.share-card {
+    border: 1px solid #3b4b60;
+    border-radius: 10px;
+    background: #202a3a;
+    padding: 4px;
+}
+.share-picker flowboxchild.share-card:hover {
+    background: #2b3b50;
+}
+.share-picker flowboxchild.share-card:selected {
+    background: #2b4263;
+    border-color: #9ac5ff;
+    color: #fff;
+}
+.share-picker flowboxchild:not(:selected) .share-check { opacity: 0; }
+.share-preview {
+    background: #101723;
+    color: #a4b7cf;
+    border-radius: 6px;
+}
+.share-title { font-weight: 700; }

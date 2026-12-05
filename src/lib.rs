@@ -53,6 +53,9 @@ pub mod process;
 #[cfg(feature = "desktop")]
 mod session_actions;
 pub mod settings;
+#[cfg(feature = "desktop")]
+pub mod share_picker;
+pub mod share_sources;
 pub mod temperatures;
 #[cfg(feature = "desktop")]
 pub mod toplevel;
