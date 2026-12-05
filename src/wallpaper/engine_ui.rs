@@ -5,6 +5,8 @@ use super::{
 use gtk::{gio, glib, prelude::*};
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
+const WORKSHOP_URL: &str = "https://steamcommunity.com/app/431960/workshop/";
+
 pub(super) fn button(
     monitor: &gtk::DropDown,
     status: &gtk::Label,
@@ -15,11 +17,20 @@ pub(super) fn button(
         .label("Из Wallpaper Engine")
         .build();
     let popup = gtk::Popover::new();
+    popup.add_css_class("mosaic-popup");
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    content.set_width_request(320);
     content.set_margin_top(8);
     content.set_margin_bottom(8);
     content.set_margin_start(10);
     content.set_margin_end(10);
+
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let workshop = gtk::Button::with_label("Открыть Steam Workshop");
+    let refresh = gtk::Button::with_label("Обновить список");
+    toolbar.append(&workshop);
+    toolbar.append(&refresh);
+    content.append(&toolbar);
 
     let manual = gtk::Button::with_label("Открыть project.json…");
     manual.set_halign(gtk::Align::Start);
@@ -41,15 +52,14 @@ pub(super) fn button(
     popup.set_child(Some(&content));
     menu.set_popover(Some(&popup));
 
-    let pending = Rc::new(Cell::new(false));
-    menu.connect_active_notify({
-        let pending = pending.clone();
+    let refresh_projects = Rc::new({
+        let pending = Rc::new(Cell::new(false));
         let popup = popup.downgrade();
         let rows = rows.downgrade();
         let notice = notice.downgrade();
         let selected = selected.clone();
-        move |menu| {
-            if !menu.is_active() || pending.replace(true) {
+        move || {
+            if pending.replace(true) {
                 return;
             }
             let (Some(rows), Some(notice)) = (rows.upgrade(), notice.upgrade()) else {
@@ -102,9 +112,38 @@ pub(super) fn button(
                         }
                     }
                     Ok(_) => notice.set_text(
-                        "Видеопроекты Steam не найдены. Можно открыть project.json вручную.",
+                        "Видеопроекты не найдены. После загрузки в Steam обновите список.",
                     ),
                     Err(_) => notice.set_text("Не удалось прочитать локальные библиотеки Steam."),
+                }
+            });
+        }
+    });
+    menu.connect_active_notify({
+        let refresh_projects = refresh_projects.clone();
+        move |menu| {
+            if menu.is_active() {
+                refresh_projects();
+            }
+        }
+    });
+    refresh.connect_clicked(move |_| refresh_projects());
+    workshop.connect_clicked({
+        let popup = popup.downgrade();
+        let status = status.downgrade();
+        move |button| {
+            let context = button.display().app_launch_context();
+            if let Some(popup) = popup.upgrade() {
+                popup.popdown();
+            }
+            let status = status.clone();
+            glib::spawn_future_local(async move {
+                if gio::AppInfo::launch_default_for_uri_future(WORKSHOP_URL, Some(&context))
+                    .await
+                    .is_err()
+                    && let Some(status) = status.upgrade()
+                {
+                    status.set_text("Не удалось открыть Steam Workshop в браузере.");
                 }
             });
         }

@@ -65,3 +65,20 @@ fn rejects_projects_that_reference_video_outside_their_directory() {
     project(&root, "Outside link", "video", "link.mp4");
     assert!(load_project(&root.join("project.json")).is_err());
 }
+
+#[test]
+fn finds_videos_in_wallpaper_engine_workshop_backups_after_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    let steamapps = dir.path().join("steamapps");
+    let backup = steamapps.join("common/wallpaper_engine/projects/backup/1234");
+    fs::create_dir_all(&steamapps).unwrap();
+    assert!(discover(std::slice::from_ref(&steamapps)).is_empty());
+
+    project(&backup, "Offline video", "video", "clip.mp4");
+    let video = backup.join("clip.mp4");
+    fs::write(&video, b"fixture").unwrap();
+
+    let projects = discover(&[steamapps]);
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].video, video);
+}

@@ -159,6 +159,7 @@ pub fn discover(steamapps: &[PathBuf]) -> Vec<Project> {
         for root in [
             "workshop/content/431960",
             "common/wallpaper_engine/projects/myprojects",
+            "common/wallpaper_engine/projects/backup",
         ] {
             let Ok(entries) = fs::read_dir(library.join(root)) else {
                 continue;
