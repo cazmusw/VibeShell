@@ -69,7 +69,7 @@ pub(super) fn button(
             while let Some(row) = rows.first_child() {
                 rows.remove(&row);
             }
-            notice.set_text("Поиск локальных видеопроектов…");
+            notice.set_text("Поиск локальных проектов…");
             notice.set_visible(true);
             let rows = rows.downgrade();
             let notice = notice.downgrade();
@@ -87,32 +87,35 @@ pub(super) fn button(
                         notice.set_visible(false);
                         for project in projects {
                             let row = gtk::Button::new();
-                            let title = gtk::Label::new(Some(&project.title));
-                            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                            title.set_xalign(0.);
-                            title.set_max_width_chars(40);
-                            row.set_child(Some(&title));
-                            row.set_tooltip_text(Some(&project.video.to_string_lossy()));
+                            let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                            let title = gtk::Label::builder()
+                                .label(&project.title)
+                                .ellipsize(gtk::pango::EllipsizeMode::End)
+                                .xalign(0.)
+                                .hexpand(true)
+                                .max_width_chars(32)
+                                .build();
+                            let kind = gtk::Label::new(Some(project.kind.label()));
+                            kind.add_css_class("dim-label");
+                            content.append(&title);
+                            content.append(&kind);
+                            row.set_child(Some(&content));
+                            row.set_tooltip_text(Some(&project.source.to_string_lossy()));
                             row.connect_clicked({
                                 let popup = popup.clone();
                                 let selected = selected.clone();
-                                let title = project.title;
-                                let video = project.video;
                                 move |_| {
                                     if let Some(popup) = popup.upgrade() {
                                         popup.popdown();
                                     }
-                                    selected(Project {
-                                        title: title.clone(),
-                                        video: video.clone(),
-                                    });
+                                    selected(project.clone());
                                 }
                             });
                             rows.append(&row);
                         }
                     }
                     Ok(_) => notice.set_text(
-                        "Видеопроекты не найдены. После загрузки в Steam обновите список.",
+                        "Видео и поддерживаемые эскизы не найдены. После загрузки в Steam обновите список.",
                     ),
                     Err(_) => notice.set_text("Не удалось прочитать локальные библиотеки Steam."),
                 }

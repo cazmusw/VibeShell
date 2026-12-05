@@ -388,8 +388,8 @@ impl Wallpapers {
             let selected = selected.clone();
             let status = status.clone();
             move |project| {
-                selected.set_text(&project.title);
-                source_file.replace(Some(project.video));
+                selected.set_text(&format!("{} · {}", project.title, project.kind.label()));
+                source_file.replace(Some(project.source));
                 status.set_text("");
             }
         });

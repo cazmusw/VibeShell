@@ -1,6 +1,6 @@
 #![cfg(feature = "desktop")]
 
-use mosaic_shell_tools::wallpaper::engine::{discover, load_project};
+use mosaic_shell_tools::wallpaper::engine::{ProjectKind, discover, load_project};
 use std::{fs, os::unix::fs::symlink, path::Path};
 
 fn project(root: &Path, title: &str, kind: &str, file: &str) {
@@ -43,7 +43,8 @@ fn finds_video_projects_in_primary_and_secondary_steam_libraries() {
             .collect::<Vec<_>>(),
         ["Alien Sky", "Waterfront"]
     );
-    assert_eq!(found[0].video, workshop.join("Media/nights.webm"));
+    assert_eq!(found[0].source, workshop.join("Media/nights.webm"));
+    assert_eq!(found[0].kind, ProjectKind::Video);
 }
 
 #[test]
@@ -80,5 +81,46 @@ fn finds_videos_in_wallpaper_engine_workshop_backups_after_refresh() {
 
     let projects = discover(&[steamapps]);
     assert_eq!(projects.len(), 1);
-    assert_eq!(projects[0].video, video);
+    assert_eq!(projects[0].source, video);
+}
+
+#[test]
+fn imports_only_local_preview_images_from_scenes_and_web_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let steamapps = dir.path().join("steamapps");
+    let workshop = steamapps.join("workshop/content/431960");
+    let outside = dir.path().join("outside.png");
+    fs::write(&outside, b"fixture").unwrap();
+    for (id, kind, preview) in [
+        ("scene", "scene", r"art\cover.jpg"),
+        ("web", "web", "cover.webp"),
+        ("app", "application", "cover.webp"),
+        ("external", "scene", "escape.png"),
+        ("traversal", "web", "../../../../outside.png"),
+        ("missing", "web", "missing.png"),
+    ] {
+        let project = workshop.join(id);
+        fs::create_dir_all(project.join("art")).unwrap();
+        fs::write(project.join("art/cover.jpg"), b"fixture").unwrap();
+        fs::write(project.join("cover.webp"), b"fixture").unwrap();
+        symlink(&outside, project.join("escape.png")).unwrap();
+        fs::write(
+            project.join("project.json"),
+            serde_json::json!({"title":id,"type":kind,"file":"not-used.html","preview":preview})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let projects = discover(&[steamapps]);
+    assert_eq!(
+        projects
+            .iter()
+            .map(|project| project.title.as_str())
+            .collect::<Vec<_>>(),
+        ["scene", "web"]
+    );
+    let scene = load_project(&workshop.join("scene/project.json")).unwrap();
+    assert_eq!(scene.kind, ProjectKind::ScenePreview);
+    assert_eq!(scene.source, workshop.join("scene/art/cover.jpg"));
+    assert_eq!(projects[1].kind, ProjectKind::WebPreview);
 }

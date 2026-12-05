@@ -14,10 +14,28 @@ const MAX_LIBRARIES: usize = 32;
 const MAX_PROJECTS: usize = 400;
 const MAX_ENTRIES: usize = 2048;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
     pub title: String,
-    pub video: PathBuf,
+    pub source: PathBuf,
+    pub kind: ProjectKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectKind {
+    Video,
+    ScenePreview,
+    WebPreview,
+}
+
+impl ProjectKind {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Video => "Видео",
+            Self::ScenePreview => "Эскиз сцены",
+            Self::WebPreview => "Эскиз веб-проекта",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -27,7 +45,8 @@ struct Manifest {
     kind: Option<String>,
     #[serde(rename = "fileType")]
     legacy_kind: Option<String>,
-    file: String,
+    file: Option<String>,
+    preview: Option<String>,
 }
 
 pub fn load_project(manifest: &Path) -> io::Result<Project> {
@@ -37,34 +56,24 @@ pub fn load_project(manifest: &Path) -> io::Result<Project> {
     let json = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
     let parsed: Manifest = serde_json::from_slice(json)
         .map_err(|_| io::Error::other("Некорректный файл project.json"))?;
-    if !parsed
-        .kind
-        .as_ref()
-        .or(parsed.legacy_kind.as_ref())
-        .is_some_and(|kind| kind.eq_ignore_ascii_case("video"))
-    {
-        return Err(io::Error::other(
-            "Поддерживаются видеопроекты Wallpaper Engine",
-        ));
-    }
-
-    let portable = parsed.file.replace('\\', "/");
-    let relative = Path::new(&portable);
-    if portable.contains(':')
-        || !is_video(relative)
-        || relative
-            .components()
-            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
-    {
-        return Err(invalid_path());
-    }
-    let video = directory
-        .join(relative)
-        .canonicalize()
-        .map_err(|_| io::Error::other("Видеофайл из проекта не найден"))?;
-    if !video.starts_with(directory) || !video.is_file() || !is_video(&video) {
-        return Err(invalid_path());
-    }
+    let kind = match parsed.kind.or(parsed.legacy_kind).as_deref() {
+        Some(kind) if kind.eq_ignore_ascii_case("video") => ProjectKind::Video,
+        Some(kind) if kind.eq_ignore_ascii_case("scene") => ProjectKind::ScenePreview,
+        Some(kind) if kind.eq_ignore_ascii_case("web") => ProjectKind::WebPreview,
+        _ => {
+            return Err(io::Error::other(
+                "Поддерживаются видео и эскизы сцен и веб-проектов",
+            ));
+        }
+    };
+    let source = if kind == ProjectKind::Video {
+        resolve_source(directory, parsed.file.as_deref(), is_video).map_err(|_| {
+            io::Error::other("В проекте нет доступного видео поддерживаемого формата")
+        })?
+    } else {
+        resolve_source(directory, parsed.preview.as_deref(), is_preview)
+            .map_err(|_| io::Error::other("В проекте нет доступного эскиза PNG, JPEG или WebP"))?
+    };
     let title: String = parsed
         .title
         .as_deref()
@@ -75,7 +84,7 @@ pub fn load_project(manifest: &Path) -> io::Result<Project> {
         .collect();
     let title = title.trim();
     let title = if title.is_empty() {
-        video
+        source
             .file_stem()
             .unwrap_or_default()
             .to_string_lossy()
@@ -86,11 +95,48 @@ pub fn load_project(manifest: &Path) -> io::Result<Project> {
     } else {
         title.to_owned()
     };
-    Ok(Project { title, video })
+    Ok(Project {
+        title,
+        source,
+        kind,
+    })
+}
+
+fn resolve_source(
+    directory: &Path,
+    filename: Option<&str>,
+    supported: impl Fn(&Path) -> bool,
+) -> io::Result<PathBuf> {
+    let portable = filename.ok_or_else(invalid_path)?.replace('\\', "/");
+    let relative = Path::new(&portable);
+    if portable.contains(':')
+        || !supported(relative)
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
+    {
+        return Err(invalid_path());
+    }
+    let source = directory.join(relative).canonicalize()?;
+    if !source.starts_with(directory) || !source.is_file() || !supported(&source) {
+        return Err(invalid_path());
+    }
+    Ok(source)
+}
+
+fn is_preview(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "apng" | "webp"
+            )
+        })
 }
 
 fn invalid_path() -> io::Error {
-    io::Error::other("Укажите проект с поддерживаемым видео внутри его папки")
+    io::Error::other("Файл обоев должен находиться внутри папки проекта")
 }
 
 fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
@@ -148,7 +194,7 @@ pub fn discover(steamapps: &[PathBuf]) -> Vec<Project> {
     }
 
     let mut visited = HashSet::new();
-    let mut videos = HashSet::new();
+    let mut sources = HashSet::new();
     let mut projects = Vec::new();
     for library in libraries
         .into_iter()
@@ -169,7 +215,7 @@ pub fn discover(steamapps: &[PathBuf]) -> Vec<Project> {
                 if entry.file_type().is_ok_and(|kind| kind.is_dir())
                     && manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
                     && let Ok(project) = load_project(&manifest)
-                    && videos.insert(project.video.clone())
+                    && sources.insert(project.source.clone())
                 {
                     projects.push(project);
                     if projects.len() == MAX_PROJECTS {
@@ -183,7 +229,7 @@ pub fn discover(steamapps: &[PathBuf]) -> Vec<Project> {
 }
 
 fn sorted(mut projects: Vec<Project>) -> Vec<Project> {
-    projects.sort_by_cached_key(|project| (project.title.to_lowercase(), project.video.clone()));
+    projects.sort_by_cached_key(|project| (project.title.to_lowercase(), project.source.clone()));
     projects
 }
 
