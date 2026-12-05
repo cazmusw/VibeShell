@@ -184,7 +184,7 @@ def run(args, root, env, children, ctl, wait, windows):
     def filename_pixels():
         ppm = subprocess.check_output(
             [args.grim, '-t', 'ppm', '-s', '1', '-g',
-             f'18,{panel_height + 84} 90x38', '-'], env=env, timeout=5)
+             f'18,{panel_height + 74} 90x18', '-'], env=env, timeout=5)
         pixels = ppm.split(b'\n', 3)[-1]
         stride = 90 * 3
         return sum(
@@ -346,11 +346,18 @@ def run(args, root, env, children, ctl, wait, windows):
     desktop_folder.mkdir()
     wait(lambda: image(224) != destination_before)
     click(380, 185)
+    folder_at_rest = image(224)
     drag_through((60, panel_height + 40), (105, panel_height + 47),
                  (185, panel_height + 46), (265, panel_height + 42))
     dropped = desktop_folder / first.name
     wait(dropped.is_file)
-    assert dropped.read_bytes() == first.read_bytes()
+    wait(lambda: not first.exists())
+    assert dropped.read_text() == 'First selected file\n'
+    send('move 380 185')
+    wait(lambda: image(224) == folder_at_rest)
+    first.write_bytes(dropped.read_bytes())
+    wait(lambda: image() != empty)
+    first_icon = capture(f'43,{panel_height + 28} 40x40')
 
     empty_slot = f'434,{panel_height + 204} 86x75'
     blank = capture(empty_slot)
@@ -367,6 +374,18 @@ def run(args, root, env, children, ctl, wait, windows):
             first.as_uri()) == {'column': 4, 'row': 2}
 
     wait(saved)
+
+    # The sparse area belongs to the desktop background even inside the grid.
+    # Selection paint and hover must never change a different tile's geometry.
+    click(469, panel_height + 232)
+    send('move 380 185')
+    selected_icon = capture(empty_slot)
+    assert image(224) == folder_at_rest
+    click(165, panel_height + 225)
+    send('move 380 185')
+    wait(lambda: capture(empty_slot) != selected_icon)
+    assert capture(f'459,{panel_height + 212} 40x40') == first_icon
+    assert image(224) == folder_at_rest
 
     group_slot = f'542,{panel_height + 297} 190x76'
     group_blank = capture(group_slot)

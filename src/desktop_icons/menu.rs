@@ -96,7 +96,7 @@ impl DesktopMenu {
         );
     }
 
-    pub(super) fn bind_item(self: &Rc<Self>, row: &gtk::Box, item: &gtk::ListItem) {
+    pub(super) fn bind_item(self: &Rc<Self>, row: &gtk::Overlay, item: &gtk::ListItem) {
         let item_for_drag = item.downgrade();
         let click = gtk::GestureClick::new();
         click.set_button(gdk::BUTTON_SECONDARY);
@@ -562,19 +562,33 @@ impl DesktopMenu {
         if self.busy.replace(true) {
             return false;
         }
+        let desktop = directory.equal(&self.entries.directory);
+        let move_into_folder = !desktop
+            && self.entries.directory.path().is_some_and(|path| {
+                sources
+                    .iter()
+                    .all(|source| source.parent() == Some(path.as_path()))
+            });
+        let kind = if move_into_folder {
+            self.entries.remember_positions();
+            Kind::Move
+        } else {
+            Kind::Copy
+        };
         let menu = self.clone();
         glib::spawn_future_local(async move {
-            let batch = Batch {
-                sources,
-                kind: Kind::Copy,
-            };
-            let desktop = directory.equal(&menu.entries.directory);
+            let batch = Batch { sources, kind };
             let result = apply_batch(batch, &directory, desktop, None).await;
             menu.entries.schedule();
             menu.busy.set(false);
             if let Err(error) = result {
                 diagnostics::event("shell", "desktop_drop_failed", 1);
-                show_error(&window, "Не удалось скопировать объекты", &error);
+                let message = if kind == Kind::Move {
+                    "Не удалось переместить объекты"
+                } else {
+                    "Не удалось скопировать объекты"
+                };
+                show_error(&window, message, &error);
             }
         });
         true

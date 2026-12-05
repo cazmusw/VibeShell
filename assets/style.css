@@ -159,11 +159,13 @@ window.mosaic-desktop { background: transparent; }
   border-radius: 8px;
   background: transparent;
 }
-.mosaic-desktop gridview > child:hover .desktop-tile {
+.mosaic-desktop .desktop-tile {
   border-radius: 8px;
+}
+.mosaic-desktop gridview > child:hover .desktop-tile {
   background: rgba(31, 53, 78, .68);
 }
-.mosaic-desktop gridview > child:selected { background: rgba(29, 83, 142, .88); }
+.mosaic-desktop gridview > child:selected .desktop-tile { background: rgba(29, 83, 142, .88); }
 .mosaic-desktop .desktop-tile label { text-shadow: 1px 1px 3px #000, 0 0 4px #000; }
 .desktop-context > contents { padding: 4px; }
 .desktop-context button { min-height: 28px; padding: 2px 9px; }

@@ -151,14 +151,18 @@ impl Layout {
             return false;
         };
         for (&key, &cell) in projected {
-            if grid.contains(cell) {
-                self.cells.entry(key.to_owned()).or_insert(cell);
-            }
+            self.remember(key, cell, grid);
         }
         for (key, cell) in updates {
             self.cells.insert(key.to_owned(), cell);
         }
         true
+    }
+
+    pub(crate) fn remember(&mut self, key: &str, cell: Cell, grid: Grid) {
+        if grid.contains(cell) {
+            self.cells.entry(key.to_owned()).or_insert(cell);
+        }
     }
 
     pub fn rename(&mut self, old: &str, new: &str) -> bool {

@@ -24,7 +24,6 @@ impl Marquee {
     pub(super) fn bind(
         self: &Rc<Self>,
         body: &gtk::Overlay,
-        canvas: &gtk::DrawingArea,
         scroller: &gtk::ScrolledWindow,
         selection: &gtk::MultiSelection,
     ) {
@@ -49,17 +48,44 @@ impl Marquee {
         });
         let gesture = gtk::GestureDrag::new();
         gesture.set_button(gdk::BUTTON_PRIMARY);
+        gesture.set_propagation_phase(gtk::PropagationPhase::Capture);
         let baseline = Rc::new(RefCell::new(None));
         let snapshot = baseline.clone();
         let model = selection.clone();
-        gesture.connect_drag_begin(move |gesture, _, _| {
+        let marquee = self.clone();
+        let overlay = body.downgrade();
+        let viewport = scroller.downgrade();
+        gesture.connect_drag_begin(move |gesture, x, y| {
+            snapshot.replace(None);
+            let (Some(overlay), Some(viewport)) = (overlay.upgrade(), viewport.upgrade()) else {
+                return;
+            };
+            // Let the view handle an actual icon, and let the scrollbar
+            // receive its own click. The remaining area is the background.
+            let point = graphene::Point::new(x as f32, y as f32);
+            let mut picked = overlay.pick(x, y, gtk::PickFlags::DEFAULT);
+            let mut scrollbar = false;
+            while let Some(widget) = picked {
+                scrollbar |= widget.is::<gtk::Scrollbar>();
+                picked = widget.parent();
+            }
+            if scrollbar
+                || marquee
+                    .visible_cells(&overlay, &viewport)
+                    .any(|(_, rect)| rect.contains_point(&point))
+            {
+                gesture.set_state(gtk::EventSequenceState::Denied);
+                return;
+            }
             snapshot.replace(Some((model.selection(), gesture.current_event_state())));
+            gesture.set_state(gtk::EventSequenceState::Claimed);
         });
         let marquee = self.clone();
         let overlay = body.downgrade();
         let viewport = scroller.downgrade();
         let drawing = shade.downgrade();
         let model = selection.clone();
+        let snapshot = baseline.clone();
         gesture.connect_drag_update(move |gesture, dx, dy| {
             let (Some((x, y)), Some(overlay), Some(viewport), Some(drawing)) = (
                 gesture.start_point(),
@@ -69,7 +95,7 @@ impl Marquee {
             ) else {
                 return;
             };
-            let snapshot = baseline.borrow();
+            let snapshot = snapshot.borrow();
             let Some((previous, modifiers)) = snapshot.as_ref() else {
                 return;
             };
@@ -80,29 +106,15 @@ impl Marquee {
             {
                 return;
             }
-            gesture.set_state(gtk::EventSequenceState::Claimed);
             let rect = rectangle(x, y, dx, dy);
             marquee.bounds.set(Some(rect));
             drawing.set_visible(true);
             drawing.queue_draw();
 
             let selected = gtk::Bitset::new_empty();
-            if let Some(viewport) = viewport.compute_bounds(&overlay) {
-                for item in marquee
-                    .items
-                    .borrow()
-                    .iter()
-                    .filter_map(glib::WeakRef::upgrade)
-                {
-                    if let Some(row) = item.child()
-                        && item.is_selectable()
-                        && row.is_mapped()
-                        && let Some(bounds) = row.compute_bounds(&overlay)
-                        && let Some(visible) = bounds.intersection(&viewport)
-                        && visible.intersection(&rect).is_some()
-                    {
-                        selected.add(item.position());
-                    }
+            for (position, cell) in marquee.visible_cells(&overlay, &viewport) {
+                if cell.intersection(&rect).is_some() {
+                    selected.add(position);
                 }
             }
             if modifiers.contains(gdk::ModifierType::CONTROL_MASK) {
@@ -115,11 +127,14 @@ impl Marquee {
         let marquee = self.clone();
         let drawing = shade.downgrade();
         let model = selection.clone();
-        gesture.connect_drag_end(move |gesture, _, _| {
+        let snapshot = baseline.clone();
+        gesture.connect_drag_end(move |_, _, _| {
+            let previous = snapshot.take();
             if marquee.bounds.take().is_none()
-                && !gesture
-                    .current_event_state()
-                    .intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)
+                && previous.is_some_and(|(_, modifiers)| {
+                    !modifiers
+                        .intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)
+                })
             {
                 model.unselect_all();
             }
@@ -130,12 +145,32 @@ impl Marquee {
         let marquee = self.clone();
         let drawing = shade.downgrade();
         gesture.connect_cancel(move |_, _| {
+            baseline.replace(None);
             marquee.bounds.set(None);
             if let Some(drawing) = drawing.upgrade() {
                 drawing.set_visible(false);
             }
         });
-        canvas.add_controller(gesture);
+        body.add_controller(gesture);
+    }
+
+    fn visible_cells(
+        &self,
+        overlay: &gtk::Overlay,
+        scroller: &gtk::ScrolledWindow,
+    ) -> impl Iterator<Item = (u32, graphene::Rect)> {
+        let viewport = scroller.compute_bounds(overlay);
+        self.items
+            .borrow()
+            .iter()
+            .filter_map(glib::WeakRef::upgrade)
+            .filter_map(|item| {
+                let row = item.child().filter(|row| row.is_mapped())?;
+                let bounds = row.compute_bounds(overlay)?.intersection(&viewport?)?;
+                item.is_selectable().then_some((item.position(), bounds))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
     }
 }
 

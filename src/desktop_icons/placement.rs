@@ -100,22 +100,34 @@ impl DesktopEntries {
         body.add_controller(target);
     }
 
-    fn relocate(&self, to: LayoutCell, grid: Grid) -> bool {
-        let active = self.drag.borrow();
-        let Some(active) = active.as_ref() else {
-            return false;
-        };
-        let current: Vec<_> = self
-            .files
+    pub(super) fn remember_positions(self: &Rc<Self>) {
+        let grid = self.grid.get();
+        let mut layout = self.layout.borrow_mut();
+        for (key, cell) in self.current_cells(grid) {
+            layout.remember(&key, cell, grid);
+        }
+        drop(layout);
+        self.save_layout();
+    }
+
+    fn current_cells(&self, grid: Grid) -> impl Iterator<Item = (glib::GString, LayoutCell)> + '_ {
+        self.files
             .iter::<gio::FileInfo>()
             .enumerate()
-            .filter_map(|(index, item)| {
+            .filter_map(move |(index, item)| {
                 Some((
                     file_for_info(&item.ok()?)?.uri(),
                     LayoutCell::from_index(index as u32, grid.columns),
                 ))
             })
-            .collect();
+    }
+
+    fn relocate(&self, to: LayoutCell, grid: Grid) -> bool {
+        let active = self.drag.borrow();
+        let Some(active) = active.as_ref() else {
+            return false;
+        };
+        let current: Vec<_> = self.current_cells(grid).collect();
         let projected = current
             .iter()
             .map(|(key, cell)| (key.as_str(), *cell))

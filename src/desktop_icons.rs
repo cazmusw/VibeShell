@@ -61,13 +61,12 @@ impl DesktopIcons {
         let menu = menu::DesktopMenu::new(&window, &body, &entries);
         let marquee = marquee::Marquee::new();
         let grid = gtk::GridView::new(Some(selection.clone()), Some(icon_factory(&menu, &marquee)));
-        grid.set_enable_rubberband(true);
+        grid.set_enable_rubberband(false);
         grid.set_min_columns(1);
         grid.set_direction(gtk::TextDirection::Ltr);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .propagate_natural_height(true)
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .margin_start(INSET)
@@ -76,7 +75,7 @@ impl DesktopIcons {
             .build();
         scroller.set_direction(gtk::TextDirection::Ltr);
         body.add_overlay(&scroller);
-        marquee.bind(&body, &canvas, &scroller, &selection);
+        marquee.bind(&body, &scroller, &selection);
         window.set_child(Some(&body));
 
         let geometry = Rc::new(Cell::new(None));
@@ -385,8 +384,7 @@ fn resize_grid(
     let width = (surface.width() - 2 * INSET).max(0);
     let height = (surface.height() - 2 * INSET).max(0);
     let grid = Grid::new((width / CELL_WIDTH) as u32, (height / CELL_HEIGHT) as u32);
-    scroller.set_max_content_height(height);
-    scroller.set_size_request(CELL_WIDTH * grid.columns as i32, -1);
+    scroller.set_size_request(CELL_WIDTH * grid.columns as i32, height);
     if entries.grid.replace(grid) != grid {
         view.set_min_columns(1);
         view.set_max_columns(grid.columns);
@@ -407,7 +405,6 @@ fn icon_factory(
         let tile = gtk::Box::new(gtk::Orientation::Vertical, 4);
         tile.add_css_class("desktop-tile");
         tile.set_valign(gtk::Align::Center);
-        tile.set_vexpand(true);
         let image = gtk::Image::builder().pixel_size(40).build();
         let label = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -416,10 +413,12 @@ fn icon_factory(
             .build();
         tile.append(&image);
         tile.append(&label);
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        row.set_valign(gtk::Align::Fill);
+        // Overlay children do not participate in measurement. Icon and label
+        // sizes can change without altering the grid's cell geometry.
+        let row = gtk::Overlay::new();
         row.set_size_request(CELL_WIDTH, CELL_HEIGHT);
-        row.append(&tile);
+        row.set_overflow(gtk::Overflow::Hidden);
+        row.add_overlay(&tile);
         menu.bind_item(&row, item);
         item.set_child(Some(&row));
         marquee.track(item);
