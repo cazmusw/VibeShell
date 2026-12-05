@@ -424,6 +424,17 @@
           --wtype ${pkgs.wtype}/bin/wtype --grim ${pkgs.grim}/bin/grim \
           --desktop-icons --wl-copy ${pkgs.wl-clipboard}/bin/wl-copy --report $out/vertical.json
       '';
+      wallpaperCheck = pkgs.runCommand "mosaic-wallpaper" {
+        nativeBuildInputs = [ pkgs.python3 pkgs.dbus pkgs.systemd ];
+        FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
+      } ''
+        mkdir -p $out
+        python3 ${src}/tests/platform/vertical.py \
+          --labwc ${headlessLabwc}/bin/labwc --shell ${tools}/bin/mosaic-shell \
+          --services ${tools}/bin/mosaic-services --ctl ${tools}/bin/shellctl \
+          --probe ${layerProbe}/bin/layer-smoke --grim ${pkgs.grim}/bin/grim \
+          --swaybg ${pkgs.swaybg}/bin/swaybg --wallpaper --report $out/vertical.json
+      '';
       homeConfig = home-manager.lib.homeManagerConfiguration {
         inherit pkgs;
         modules = [ self.homeManagerModules.default {
@@ -437,6 +448,7 @@
     in {
       packages.${system} = { default = tools; shellctl = tools; layer-smoke = layerProbe; labwc-headless = headlessLabwc; labwc-force-headless = forceHeadlessLabwc; };
       checks.${system} = { inherit tools; layer-build = layerProbe; scales = scaleCheck; vertical = verticalCheck; monitors = monitorCheck; dock-cards = cardsCheck; dock-close = dockCloseCheck; dock-edges = edgeCheck; desktop-drop = dropCheck; desktop-icons = desktopIconsCheck; dock-trash = trashCheck; panel-calendar = calendarCheck; control-center = controlCenterCheck; notifications = notificationsCheck; notification-history = notificationHistoryCheck; session-actions = sessionActionsCheck; audio = audioCheck; wifi = wifiCheck; bluetooth = bluetoothCheck; brightness = brightnessCheck; power = powerCheck; temperatures = temperaturesCheck; alt-tab = altTabCheck; files = filesCheck; panel-overflow = overflowCheck; tray-registry = trayRegistry; home-manager = homeConfig.activationPackage; }
+        // { wallpaper = wallpaperCheck; }
         // lib.mapAttrs' (scale: check: lib.nameValuePair "dock-${scale}" check) dockChecks
         // lib.mapAttrs' (mode: check: lib.nameValuePair "tray-${mode}" check) trayChecks
         // lib.mapAttrs' (scale: check: lib.nameValuePair "menu-${scale}" check) menuChecks;

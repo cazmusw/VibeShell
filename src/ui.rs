@@ -39,6 +39,7 @@ struct View {
     notifications: Rc<crate::notifications::Notifications>,
     panels: RefCell<Vec<crate::panel::Panel>>,
     desktop_icons: Option<crate::desktop_icons::DesktopIcons>,
+    wallpapers: Rc<crate::wallpaper::ui::Wallpapers>,
     status_text: RefCell<String>,
     primary_dock: RefCell<Rc<DockView>>,
     extra_docks: RefCell<Vec<Rc<DockView>>>,
@@ -727,6 +728,7 @@ impl View {
             .filter_map(|n| model.item(n).and_downcast::<gdk::Monitor>())
             .filter(|m| m.is_valid())
             .collect();
+        self.wallpapers.sync(&monitors);
         if let Some(desktop) = &self.desktop_icons {
             desktop.set_monitor(monitors.first());
         }
@@ -2123,6 +2125,10 @@ impl View {
                 only,
             )
         };
+        self.wallpapers.set_visibility(
+            self.settings.borrow().general.reduced_motion,
+            shell_surfaces_hidden,
+        );
         for dock in self.docks() {
             self.redraw_dock(&dock, &windows);
             let monitor = dock.monitor.borrow().clone();
@@ -3181,6 +3187,7 @@ impl View {
             Some(PreferencesSection::Appearance.name()),
             "Оформление",
         );
+        pages.add_titled(&self.wallpapers.page(&monitor), Some("wallpapers"), "Обои");
 
         let controls = gtk::Box::new(gtk::Orientation::Vertical, 14);
         controls.set_sensitive(!managed);
@@ -3480,6 +3487,7 @@ pub fn run(
         notifications: crate::notifications::Notifications::start(app),
         panels: RefCell::new(Vec::new()),
         desktop_icons: crate::desktop_icons::DesktopIcons::new(app),
+        wallpapers: crate::wallpaper::ui::Wallpapers::new(app),
         status_text: RefCell::new(error.unwrap_or("").into()),
         primary_dock: RefCell::new(DockView::new(app)),
         extra_docks: RefCell::new(Vec::new()),

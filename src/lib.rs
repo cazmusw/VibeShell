@@ -63,6 +63,8 @@ pub mod temperatures;
 pub mod toplevel;
 #[cfg(feature = "desktop")]
 pub mod ui;
+#[cfg(feature = "desktop")]
+pub mod wallpaper;
 pub mod wayland;
 #[cfg(feature = "desktop")]
 pub mod zoom_icon;

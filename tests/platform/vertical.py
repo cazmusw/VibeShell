@@ -51,6 +51,7 @@ p.add_argument('--task-manager')
 p.add_argument('--dock-edges',action='store_true')
 p.add_argument('--drop-fixture')
 p.add_argument('--desktop-icons', action='store_true')
+p.add_argument('--wallpaper', action='store_true')
 p.add_argument('--wl-copy')
 p.add_argument('--gvfsd')
 p.add_argument('--gio')
@@ -67,6 +68,8 @@ if a.session_actions and not (a.pointer and a.grim):
     p.error('--session-actions requires --pointer and --grim')
 if a.desktop_icons and not (a.pointer and a.grim and a.wtype and a.wl_copy):
     p.error('--desktop-icons requires --pointer, --grim, --wtype and --wl-copy')
+if a.wallpaper and not a.grim:
+    p.error('--wallpaper requires --grim')
 if not a.inside:
     with tempfile.TemporaryDirectory(prefix='mosaic-private-bus-') as bus_dir:
         config=Path(bus_dir)/'bus.conf'
@@ -131,7 +134,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         launcher.write_text(f'[Desktop Entry]\nType=Application\nName=Drop test editor\nExec="{sys.executable}" "{canary}"\n')
     config=root/'config/mosaic-shell';config.mkdir(parents=True)
     config_file=config/'config.toml';config_file.write_text('schema_version=1\nrevision=0\npins=[]\n')
-    env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),WAYLAND_DISPLAY='wayland-0',WLR_BACKENDS='headless',WLR_HEADLESS_OUTPUTS='2' if a.monitors else '1',WLR_RENDERER='pixman',GDK_BACKEND='wayland',GSK_RENDERER='cairo',GTK_A11Y='none',GSETTINGS_BACKEND='memory',GTK_USE_PORTAL='0',XDG_CONFIG_HOME=str(root/'config'),XDG_CACHE_HOME=str(root/'cache'),XDG_DATA_HOME=str(root/'share'),XDG_DATA_DIRS=str(root/'empty'))
+    env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),WAYLAND_DISPLAY='wayland-0',WLR_BACKENDS='headless',WLR_HEADLESS_OUTPUTS='2' if (a.monitors or a.wallpaper) else '1',WLR_RENDERER='pixman',GDK_BACKEND='wayland',GSK_RENDERER='cairo',GTK_A11Y='none',GSETTINGS_BACKEND='memory',GTK_USE_PORTAL='0',XDG_CONFIG_HOME=str(root/'config'),XDG_CACHE_HOME=str(root/'cache'),XDG_DATA_HOME=str(root/'share'),XDG_DATA_DIRS=str(root/'empty'))
     # Desktop drop targets can write to XDG Desktop even in checks that only
     # exercise another application. Always give the test session its own home.
     home = root / 'home'
@@ -208,11 +211,20 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         if a.notifications:
             from notifications_check import NotificationCheck
             notifications = NotificationCheck(env['DBUS_SESSION_BUS_ADDRESS'])
+        if a.wallpaper:
+            import wallpaper_check
+            wallpaper_check.prepare(root)
+            if a.swaybg:
+                background = subprocess.Popen([a.swaybg, '-c', '#1e1e2e'], env=env)
+                children.append(background)
+                wait(lambda: wallpaper_check.pixel(a, env, 'HEADLESS-1') == (30, 30, 46))
         backend=spawn(a.services);ui=spawn(a.shell)
         wait(lambda:bus('org.mosaic.Shell1','/org/mosaic/Shell1','org.mosaic.Shell1','GetHealth').returncode==0)
         check_restored_layout = None
         if a.desktop_icons:
             check_restored_layout = desktop_icons_check.run(a, root, env, children, ctl, wait, windows)
+        if a.wallpaper:
+            wallpaper_check.run(a, env, ctl, wait)
         if a.notifications:
             notifications.run(a, env, children, wait)
         if a.notification_history:
@@ -323,7 +335,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         if a.cards and a.grim:
             from cards import check_indicators
             check_indicators(a,env,ctl,wait,windows)
-        if a.swaybg:
+        if a.swaybg and not a.wallpaper:
             from dock_behavior import check_transparency
             check_transparency(a,env,ctl,wait)
         if a.dock_behavior and a.grim and a.scale in (1, 1.5):
@@ -393,6 +405,8 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             if Path(log.name).name.startswith(('mosaic-shell','mosaic-services')):
                 assert not any(marker in text for marker in ['Gtk-WARNING','Gtk-CRITICAL','GLib-CRITICAL','panicked at']),text[-6000:]
         result={'passed':True,'real_gio_launch':True,'minimize_activate_confirmed':True,'closed_and_old_epoch_rejected':True,'pins_persisted':True,'ui_restart_backend_survived':True,'duplicate_ui_rejected':True,'isolated_bus_and_compositor':True,'manual_runner_cleanup':bool(a.session)}
+        if a.wallpaper:
+            result['per_monitor_wallpaper_and_reduced_motion'] = True
         if check_restored_layout is not None:
             result['desktop_icon_layout_restored'] = True
         Path(a.report).write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result),flush=True)
