@@ -1,19 +1,26 @@
 mod marquee;
 mod menu;
+mod placement;
 
-use crate::{diagnostics, files_locale::tr};
+use crate::{
+    desktop_layout::{Grid, Layout},
+    diagnostics,
+    files_locale::tr,
+};
 use gtk::{gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+use placement::IconDrag;
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
+    path::PathBuf,
     rc::Rc,
     time::Duration,
 };
 
 const INSET: i32 = 12;
 const CELL_WIDTH: i32 = 104;
-const COLUMNS: u32 = 3;
+const CELL_HEIGHT: i32 = 92;
 
 pub(crate) struct DesktopIcons {
     window: gtk::ApplicationWindow,
@@ -55,8 +62,7 @@ impl DesktopIcons {
         let marquee = marquee::Marquee::new();
         let grid = gtk::GridView::new(Some(selection.clone()), Some(icon_factory(&menu, &marquee)));
         grid.set_enable_rubberband(true);
-        grid.set_max_columns(COLUMNS);
-        grid.set_min_columns(COLUMNS);
+        grid.set_min_columns(1);
         grid.set_direction(gtk::TextDirection::Ltr);
         let scroller = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -76,37 +82,36 @@ impl DesktopIcons {
         let geometry = Rc::new(Cell::new(None));
         window.connect_realize({
             let geometry = geometry.clone();
-            let selection = selection.clone();
+            let entries = entries.clone();
+            let grid = grid.downgrade();
             let scroller = scroller.downgrade();
             move |window| {
                 let Some(surface) = window.surface() else {
                     return;
                 };
                 geometry.set(None);
-                if let Some(scroller) = scroller.upgrade() {
-                    resize_grid(&surface, &scroller, selection.n_items(), &geometry);
+                if let (Some(grid), Some(scroller)) = (grid.upgrade(), scroller.upgrade()) {
+                    resize_grid(&surface, &grid, &scroller, &entries, &geometry);
                 }
                 let geometry = geometry.clone();
-                let selection = selection.downgrade();
+                let entries = Rc::downgrade(&entries);
+                let grid = grid.clone();
                 let scroller = scroller.clone();
                 surface.connect_layout(move |surface, _, _| {
-                    if let (Some(selection), Some(scroller)) =
-                        (selection.upgrade(), scroller.upgrade())
+                    if let (Some(grid), Some(scroller), Some(entries)) =
+                        (grid.upgrade(), scroller.upgrade(), entries.upgrade())
                     {
-                        resize_grid(surface, &scroller, selection.n_items(), &geometry);
+                        resize_grid(surface, &grid, &scroller, &entries, &geometry);
                     }
                 });
             }
         });
+        scroller.set_visible(selection.n_items() > 0);
         selection.connect_items_changed({
-            let window = window.downgrade();
             let scroller = scroller.downgrade();
             move |model, _, _, _| {
-                let Some(window) = window.upgrade() else {
-                    return;
-                };
-                if let (Some(surface), Some(scroller)) = (window.surface(), scroller.upgrade()) {
-                    resize_grid(&surface, &scroller, model.n_items(), &geometry);
+                if let Some(scroller) = scroller.upgrade() {
+                    scroller.set_visible(model.n_items() > 0);
                 }
             }
         });
@@ -124,6 +129,7 @@ impl DesktopIcons {
         });
         menu.bind_background(&body);
         menu.bind_drop(&body);
+        entries.bind_rearrange(&body, &scroller);
         bind_keys(&window, &menu);
         Some(Self { window })
     }
@@ -145,6 +151,13 @@ impl DesktopIcons {
 struct DesktopEntries {
     directory: gio::File,
     files: gio::ListStore,
+    listed: RefCell<Vec<gio::FileInfo>>,
+    layout: RefCell<Layout>,
+    grid: Cell<Grid>,
+    layout_path: PathBuf,
+    saving: Cell<bool>,
+    save_pending: Cell<bool>,
+    drag: RefCell<Option<IconDrag>>,
     selection: gtk::MultiSelection,
     scheduled: Cell<bool>,
     loading: Cell<bool>,
@@ -156,10 +169,24 @@ struct DesktopEntries {
 impl DesktopEntries {
     fn new(directory: gio::File) -> Rc<Self> {
         let files = gio::ListStore::new::<gio::FileInfo>();
+        let layout_path = diagnostics::Journal::local()
+            .map(|state| state.directory().join("desktop-layout.toml"))
+            .unwrap_or_else(|| glib::home_dir().join(".local/state/mosaic/desktop-layout.toml"));
+        let layout = Layout::load(&layout_path).unwrap_or_else(|_| {
+            diagnostics::event("shell", "desktop_layout_load_failed", 1);
+            Layout::default()
+        });
         Rc::new(Self {
             directory,
             selection: gtk::MultiSelection::new(Some(files.clone())),
             files,
+            listed: RefCell::new(Vec::new()),
+            layout: RefCell::new(layout),
+            grid: Cell::new(Grid::new(1, 1)),
+            layout_path,
+            saving: Cell::new(false),
+            save_pending: Cell::new(false),
+            drag: RefCell::new(None),
             scheduled: Cell::new(false),
             loading: Cell::new(false),
             changed_while_loading: Cell::new(false),
@@ -175,8 +202,17 @@ impl DesktopEntries {
         match monitor {
             Ok(monitor) => {
                 let entries = Rc::downgrade(self);
-                monitor.connect_changed(move |_, _, _, _| {
+                monitor.connect_changed(move |_, file, other, event| {
                     if let Some(entries) = entries.upgrade() {
+                        if event == gio::FileMonitorEvent::Renamed
+                            && let Some(other) = other
+                            && entries
+                                .layout
+                                .borrow_mut()
+                                .rename(&file.uri(), &other.uri())
+                        {
+                            entries.save_layout();
+                        }
                         entries.schedule();
                     }
                 });
@@ -214,12 +250,12 @@ impl DesktopEntries {
             return;
         }
         match result {
-            Ok(files) => self.replace(&files),
+            Ok(files) => self.replace(files),
             Err(error) => {
                 if !error.matches(gio::IOErrorEnum::NotFound) {
                     diagnostics::event("shell", "desktop_list_failed", 1);
                 }
-                self.replace(&[]);
+                self.replace(Vec::new());
             }
         }
     }
@@ -253,40 +289,79 @@ impl DesktopEntries {
         Ok(files)
     }
 
-    fn replace(&self, files: &[gio::FileInfo]) {
+    fn replace(&self, files: Vec<gio::FileInfo>) {
+        let old_files = self.listed.borrow();
+        let same = old_files.len() == files.len()
+            && old_files.iter().zip(&files).all(|(old, new)| {
+                old.name() == new.name()
+                    && old.display_name() == new.display_name()
+                    && old.file_type() == new.file_type()
+                    && match (old.icon(), new.icon()) {
+                        (None, None) => true,
+                        (Some(a), Some(b)) => a.equal(Some(&b)),
+                        _ => false,
+                    }
+            });
+        drop(old_files);
+        if !same {
+            self.listed.replace(files);
+            self.arrange();
+        }
+    }
+
+    fn arrange(&self) {
+        let listed = self.listed.borrow();
+        let files: Vec<_> = listed
+            .iter()
+            .filter_map(|info| Some((file_for_info(info)?.uri(), info)))
+            .collect();
+        let keys: Vec<_> = files.iter().map(|(key, _)| key.as_str()).collect();
+        let grid = self.grid.get();
+        let projected = self.layout.borrow().project(&keys, grid);
+        let length = projected
+            .values()
+            .map(|cell| cell.index(grid.columns) + 1)
+            .max()
+            .unwrap_or(0);
+        let mut slots = vec![None; length as usize];
+        for (key, info) in &files {
+            slots[projected[key.as_str()].index(grid.columns) as usize] = Some((*info).clone());
+        }
+
         let count = self.files.n_items();
-        if count as usize == files.len()
+        if count as usize == slots.len()
             && self
                 .files
                 .iter::<gio::FileInfo>()
-                .zip(files)
+                .zip(&slots)
                 .all(|(old, new)| {
-                    old.is_ok_and(|old| {
-                        old.name() == new.name()
-                            && old.display_name() == new.display_name()
-                            && old.file_type() == new.file_type()
-                            && match (old.icon(), new.icon()) {
-                                (None, None) => true,
-                                (Some(a), Some(b)) => a.equal(Some(&b)),
-                                _ => false,
-                            }
+                    old.is_ok_and(|old| match new {
+                        Some(info) => old == *info,
+                        None => file_for_info(&old).is_none(),
                     })
                 })
         {
             return;
         }
-
         let selection = self.selection.selection();
         let selected: HashSet<_> = selected_positions(&selection)
             .filter_map(|position| self.files.item(position).and_downcast::<gio::FileInfo>())
-            .map(|info| info.name())
+            .filter_map(|info| Some(file_for_info(&info)?.uri()))
             .collect();
-        self.files.splice(0, count, files);
-        for (index, info) in files.iter().enumerate() {
-            if selected.contains(&info.name()) {
-                self.selection.select_item(index as u32, false);
+        // GTK identifies list items by object identity, including empty cells.
+        let slots: Vec<_> = slots
+            .into_iter()
+            .map(|slot| slot.unwrap_or_else(gio::FileInfo::new))
+            .collect();
+        self.files.splice(0, count, &slots);
+        let selected_slots = gtk::Bitset::new_empty();
+        for key in selected {
+            if let Some(cell) = projected.get(key.as_str()) {
+                selected_slots.add(cell.index(grid.columns));
             }
         }
+        self.selection
+            .set_selection(&selected_slots, &gtk::Bitset::new_range(0, length));
     }
 }
 
@@ -298,20 +373,26 @@ fn selected_positions(selection: &gtk::Bitset) -> impl Iterator<Item = u32> {
 
 fn resize_grid(
     surface: &gdk::Surface,
+    view: &gtk::GridView,
     scroller: &gtk::ScrolledWindow,
-    entries: u32,
-    geometry: &Cell<Option<(i32, i32, u32)>>,
+    entries: &DesktopEntries,
+    geometry: &Cell<Option<(i32, i32)>>,
 ) {
-    let next = Some((surface.width(), surface.height(), entries));
-    if geometry.replace(next) == next {
+    let size = (surface.width(), surface.height());
+    if geometry.replace(Some(size)) == Some(size) {
         return;
     }
-    let available_height = (surface.height() - 2 * INSET).max(0);
-    // Let GTK account for the complete row, including theme padding and text.
-    scroller.set_max_content_height(available_height);
-    scroller.set_size_request(CELL_WIDTH * COLUMNS as i32, -1);
-    scroller.set_visible(entries > 0 && available_height > 0);
-    scroller.queue_draw();
+    let width = (surface.width() - 2 * INSET).max(0);
+    let height = (surface.height() - 2 * INSET).max(0);
+    let grid = Grid::new((width / CELL_WIDTH) as u32, (height / CELL_HEIGHT) as u32);
+    scroller.set_max_content_height(height);
+    scroller.set_size_request(CELL_WIDTH * grid.columns as i32, -1);
+    if entries.grid.replace(grid) != grid {
+        view.set_min_columns(1);
+        view.set_max_columns(grid.columns);
+        view.set_min_columns(grid.columns);
+        entries.arrange();
+    }
 }
 
 fn icon_factory(
@@ -337,6 +418,7 @@ fn icon_factory(
         tile.append(&label);
         let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
         row.set_valign(gtk::Align::Fill);
+        row.set_size_request(CELL_WIDTH, CELL_HEIGHT);
         row.append(&tile);
         menu.bind_item(&row, item);
         item.set_child(Some(&row));
@@ -351,6 +433,14 @@ fn icon_factory(
             .child()
             .and_then(|row| row.first_child())
             .expect("tile");
+        let filled = file_for_info(&info).is_some();
+        item.set_selectable(filled);
+        item.set_activatable(filled);
+        item.set_focusable(filled);
+        tile.set_visible(filled);
+        if !filled {
+            return;
+        }
         let image = tile
             .first_child()
             .and_downcast::<gtk::Image>()

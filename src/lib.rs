@@ -13,6 +13,8 @@ mod brightness_ui;
 pub mod desktop;
 #[cfg(feature = "desktop")]
 mod desktop_icons;
+#[cfg(feature = "desktop")]
+pub mod desktop_layout;
 pub mod diagnostics;
 #[cfg(feature = "desktop")]
 pub mod dock;

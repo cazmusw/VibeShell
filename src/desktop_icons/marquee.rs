@@ -95,6 +95,7 @@ impl Marquee {
                     .filter_map(glib::WeakRef::upgrade)
                 {
                     if let Some(row) = item.child()
+                        && item.is_selectable()
                         && row.is_mapped()
                         && let Some(bounds) = row.compute_bounds(&overlay)
                         && let Some(visible) = bounds.intersection(&viewport)

@@ -351,3 +351,71 @@ def run(args, root, env, children, ctl, wait, windows):
     dropped = desktop_folder / first.name
     wait(dropped.is_file)
     assert dropped.read_bytes() == first.read_bytes()
+
+    empty_slot = f'434,{panel_height + 204} 86x75'
+    blank = capture(empty_slot)
+    drag_through((60, panel_height + 40), (107, panel_height + 48),
+                 (292, panel_height + 135), (469, panel_height + 232))
+    send('move 380 185')
+    wait(lambda: image() == empty and capture(empty_slot) != blank)
+    assert first.read_text() == 'First selected file\n'
+    assert dropped.read_bytes() == first.read_bytes()
+    state_file = Path(env['XDG_STATE_HOME']) / 'mosaic/desktop-layout.toml'
+
+    def saved():
+        return state_file.is_file() and tomllib.loads(state_file.read_text())['cells'].get(
+            first.as_uri()) == {'column': 4, 'row': 2}
+
+    wait(saved)
+
+    group_slot = f'542,{panel_height + 297} 190x76'
+    group_blank = capture(group_slot)
+    drag_through((350, panel_height + 145), (311, panel_height + 128),
+                 (120, panel_height + 17))
+    drag_through((164, panel_height + 40), (201, panel_height + 45),
+                 (392, panel_height + 190), (574, panel_height + 321))
+    send('move 380 185')
+
+    def group_saved():
+        positions = tomllib.loads(state_file.read_text())['cells']
+        return (positions[second.as_uri()] == {'column': 5, 'row': 3}
+                and positions[desktop_folder.as_uri()] == {'column': 6, 'row': 3})
+
+    wait(lambda: group_saved() and capture(group_slot) != group_blank)
+    assert second.is_file() and desktop_folder.is_dir()
+    (Path(args.report).parent / 'desktop-manual-placement.png').write_bytes(
+        capture(f'10,{panel_height + 6} 736x384'))
+
+    def check_restored():
+        wait(lambda: image() == empty and capture(empty_slot) != blank
+             and capture(group_slot) != group_blank)
+        assert saved() and group_saved() and first.is_file()
+
+    if args.randr and args.scale == 1 and not args.monitors:
+        def resize(scale):
+            subprocess.run(
+                [args.randr, '--output', output['connector'], '--scale', str(scale)],
+                env=env, check=True, timeout=5)
+
+        def width():
+            return next(output_state['width'] for output_state in
+                        tomllib.loads(ctl('outputs').stdout)['outputs']
+                        if output_state['connector'] == output['connector'])
+
+        def visible_file_falls_back_to_first_cell():
+            ppm = subprocess.check_output(
+                [args.grim, '-t', 'ppm', '-s', '1', '-g',
+                 f'25,{panel_height + 23} 70x70', '-'], env=env, timeout=5)
+            pixels = ppm.split(b'\n', 3)[-1]
+            return any(min(pixels[i:i+3]) >= 160 for i in range(0, len(pixels), 3))
+
+        resize(3)
+        try:
+            wait(lambda: width() < output['width'] // 2 and visible_file_falls_back_to_first_cell())
+            assert saved() and group_saved()
+        finally:
+            resize(1)
+        wait(lambda: width() == output['width'])
+        check_restored()
+
+    return check_restored

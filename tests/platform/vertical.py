@@ -210,8 +210,9 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             notifications = NotificationCheck(env['DBUS_SESSION_BUS_ADDRESS'])
         backend=spawn(a.services);ui=spawn(a.shell)
         wait(lambda:bus('org.mosaic.Shell1','/org/mosaic/Shell1','org.mosaic.Shell1','GetHealth').returncode==0)
+        check_restored_layout = None
         if a.desktop_icons:
-            desktop_icons_check.run(a, root, env, children, ctl, wait, windows)
+            check_restored_layout = desktop_icons_check.run(a, root, env, children, ctl, wait, windows)
         if a.notifications:
             notifications.run(a, env, children, wait)
         if a.notification_history:
@@ -351,6 +352,8 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         ui.kill();ui.wait(timeout=5);assert backend.poll() is None
         ui=spawn(a.shell)
         wait(lambda:bus('org.mosaic.Shell1','/org/mosaic/Shell1','org.mosaic.Shell1','GetHealth').returncode==0)
+        if check_restored_layout is not None:
+            check_restored_layout()
         ctl('launch','mosaic-stage-0-probe.desktop');new=wait(fixture);assert new[0]!=epoch
         assert ctl('window','activate',epoch,ident,ok=False).returncode!=0
         ctl('window','close',*new[:2]);wait(lambda:not fixture())
@@ -390,6 +393,8 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             if Path(log.name).name.startswith(('mosaic-shell','mosaic-services')):
                 assert not any(marker in text for marker in ['Gtk-WARNING','Gtk-CRITICAL','GLib-CRITICAL','panicked at']),text[-6000:]
         result={'passed':True,'real_gio_launch':True,'minimize_activate_confirmed':True,'closed_and_old_epoch_rejected':True,'pins_persisted':True,'ui_restart_backend_survived':True,'duplicate_ui_rejected':True,'isolated_bus_and_compositor':True,'manual_runner_cleanup':bool(a.session)}
+        if check_restored_layout is not None:
+            result['desktop_icon_layout_restored'] = True
         Path(a.report).write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result),flush=True)
     except Exception:
         for log in logs:

@@ -3,6 +3,14 @@ use gtk::{gdk, gio, glib, prelude::*};
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 pub fn source(widget: &impl IsA<gtk::Widget>, files: impl Fn() -> Vec<gio::File> + 'static) {
+    source_with_start(widget, files, |_, _| {});
+}
+
+pub(crate) fn source_with_start(
+    widget: &impl IsA<gtk::Widget>,
+    files: impl Fn() -> Vec<gio::File> + 'static,
+    begin: impl Fn(&gdk::Drag, &[gio::File]) + 'static,
+) {
     // Claim a drag from an icon before the view starts a rubber band.
     let gesture = gtk::GestureDrag::new();
     let started = Rc::new(Cell::new(false));
@@ -29,6 +37,7 @@ pub fn source(widget: &impl IsA<gtk::Widget>, files: impl Fn() -> Vec<gio::File>
         {
             started.set(true);
             gesture.set_state(gtk::EventSequenceState::Claimed);
+            begin(&drag, &files);
             let icon = gtk::Image::from_icon_name("text-x-generic-symbolic");
             icon.set_pixel_size(32);
             gtk::DragIcon::for_drag(&drag).set_child(Some(&icon));

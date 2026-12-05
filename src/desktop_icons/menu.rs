@@ -125,25 +125,46 @@ impl DesktopMenu {
             }
         });
         row.add_controller(click);
-        let menu = Rc::downgrade(self);
-        let source = item_for_drag.clone();
-        file_drag::source(row, move || {
-            let (Some(menu), Some(item)) = (menu.upgrade(), source.upgrade()) else {
-                return Vec::new();
-            };
-            if menu.busy.get() {
-                return Vec::new();
-            }
-            if menu.entries.selection.is_selected(item.position()) {
-                menu.selected().map(|target| target.file).collect()
-            } else {
-                item.item()
-                    .and_downcast::<gio::FileInfo>()
-                    .and_then(|info| file_for_info(&info))
-                    .into_iter()
-                    .collect()
-            }
-        });
+        file_drag::source_with_start(
+            row,
+            {
+                let menu = Rc::downgrade(self);
+                let source = item_for_drag.clone();
+                move || {
+                    let (Some(menu), Some(item)) = (menu.upgrade(), source.upgrade()) else {
+                        return Vec::new();
+                    };
+                    if menu.busy.get() {
+                        return Vec::new();
+                    }
+                    if menu.entries.selection.is_selected(item.position()) {
+                        menu.selected().map(|target| target.file).collect()
+                    } else {
+                        item.item()
+                            .and_downcast::<gio::FileInfo>()
+                            .and_then(|info| file_for_info(&info))
+                            .into_iter()
+                            .collect()
+                    }
+                }
+            },
+            {
+                let menu = Rc::downgrade(self);
+                let source = item_for_drag.clone();
+                move |drag, files| {
+                    if let (Some(menu), Some(info)) = (
+                        menu.upgrade(),
+                        source
+                            .upgrade()
+                            .and_then(|item| item.item())
+                            .and_downcast::<gio::FileInfo>(),
+                    ) && let Some(anchor) = file_for_info(&info)
+                    {
+                        menu.entries.begin_rearrange(drag, &anchor, files);
+                    }
+                }
+            },
+        );
         let menu = Rc::downgrade(self);
         file_drag::target(
             row,
@@ -336,7 +357,14 @@ impl DesktopMenu {
     }
 
     pub(super) fn select_all(&self) {
-        self.entries.selection.select_all();
+        let selection = &self.entries.selection;
+        let populated = gtk::Bitset::new_empty();
+        for (index, item) in self.entries.files.iter::<gio::FileInfo>().enumerate() {
+            if item.is_ok_and(|info| file_for_info(&info).is_some()) {
+                populated.add(index as u32);
+            }
+        }
+        selection.set_selection(&populated, &gtk::Bitset::new_range(0, selection.n_items()));
     }
 
     pub(super) fn clear_selection(&self) {
