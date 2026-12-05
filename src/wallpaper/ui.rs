@@ -1,4 +1,7 @@
-use super::{Fit, Frame, Preference, Settings, decode};
+use super::{
+    Fit, Frame, Preference, Settings, decode,
+    video::{Clip, Player, is_video},
+};
 use crate::diagnostics;
 use gtk::{gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -43,6 +46,7 @@ struct Playback {
     fps: u32,
     index: Cell<usize>,
     timer: RefCell<Option<glib::SourceId>>,
+    video: RefCell<Option<Rc<Player>>>,
 }
 
 impl Playback {
@@ -53,6 +57,7 @@ impl Playback {
             fps: fps.clamp(1, 24),
             index: Cell::new(0),
             timer: RefCell::new(None),
+            video: RefCell::new(None),
         })
     }
 
@@ -76,8 +81,21 @@ impl Playback {
         self.frames.replace(frames);
     }
 
+    fn set_media(self: &Rc<Self>, media: Prepared) {
+        match media {
+            Prepared::Image(frames) => self.set_frames(frames),
+            Prepared::Video(clip, first) => {
+                self.set_frames(vec![first]);
+                self.video
+                    .replace(Some(Player::new(clip, self.picture.clone())));
+            }
+        }
+    }
+
     fn animate(self: &Rc<Self>, enabled: bool) {
-        if enabled {
+        if let Some(video) = self.video.borrow().as_ref() {
+            video.animate(enabled);
+        } else if enabled {
             self.schedule();
         } else if let Some(timer) = self.timer.borrow_mut().take() {
             timer.remove();
@@ -117,13 +135,30 @@ impl Playback {
     }
 }
 
-async fn load_image(image: PathBuf) -> std::io::Result<Vec<Frame>> {
+enum Prepared {
+    Image(Vec<Frame>),
+    Video(Clip, Frame),
+}
+
+fn selected_path(value: &Preference) -> Option<&PathBuf> {
+    value.video.as_ref().or(value.image.as_ref())
+}
+
+async fn prepare(value: Preference) -> std::io::Result<Option<Prepared>> {
+    if selected_path(&value).is_none() {
+        return Ok(None);
+    }
     gio::spawn_blocking(move || {
         let _decoder = DECODER.lock().unwrap_or_else(|error| error.into_inner());
-        decode(&image)
+        match (value.image, value.video) {
+            (Some(path), None) => decode(&path).map(Prepared::Image).map(Some),
+            (None, Some(path)) => Clip::prepare(path, value.fps, value.loop_video)
+                .map(|(clip, frame)| Some(Prepared::Video(clip, frame))),
+            _ => Err(std::io::Error::other("Choose one wallpaper source")),
+        }
     })
     .await
-    .map_err(|_| std::io::Error::other("Image decoder failed"))?
+    .map_err(|_| std::io::Error::other("Wallpaper decoder failed"))?
 }
 
 impl Wallpapers {
@@ -193,7 +228,7 @@ impl Wallpapers {
         name: String,
         monitor: &gdk::Monitor,
         preference: Preference,
-        frames: Option<Vec<Frame>>,
+        media: Option<Prepared>,
     ) {
         let picture = gtk::Picture::builder()
             .can_shrink(true)
@@ -234,7 +269,7 @@ impl Wallpapers {
             }
         });
         let playback = Playback::new(picture, preference.fps);
-        let image = preference.image.clone();
+        let pending = preference.clone();
         let output = Output {
             monitor: monitor.clone(),
             preference,
@@ -243,31 +278,32 @@ impl Wallpapers {
         };
         output.window.present();
         self.layers.borrow_mut().insert(name.clone(), output);
-        if let Some(frames) = frames {
-            playback.set_frames(frames);
+        if let Some(media) = media {
+            playback.set_media(media);
             self.refresh(&name, &playback);
-        } else if let Some(image) = image {
+        } else if selected_path(&pending).is_some() {
             let weak = Rc::downgrade(self);
             let playback = Rc::downgrade(&playback);
             glib::spawn_future_local(async move {
-                match load_image(image).await {
-                    Ok(frames) => {
+                match prepare(pending).await {
+                    Ok(Some(media)) => {
                         if let (Some(wallpapers), Some(playback)) =
                             (weak.upgrade(), playback.upgrade())
                         {
-                            playback.set_frames(frames);
+                            playback.set_media(media);
                             wallpapers.refresh(&name, &playback);
                         }
                     }
-                    Err(_) => diagnostics::event("shell", "wallpaper_image_load_failed", 1),
+                    Ok(None) => {}
+                    Err(_) => diagnostics::event("shell", "wallpaper_media_load_failed", 1),
                 }
             });
         }
     }
 
     async fn save(self: &Rc<Self>, name: String, value: Option<Preference>) -> std::io::Result<()> {
-        let frames = match value.as_ref().and_then(|pref| pref.image.clone()) {
-            Some(path) => Some(load_image(path).await?),
+        let media = match value.clone() {
+            Some(preference) => prepare(preference).await?,
             None => None,
         };
         let mut next = self.settings.borrow().clone();
@@ -286,7 +322,7 @@ impl Wallpapers {
             .find(|monitor| monitor.connector().as_deref() == Some(&name))
             .cloned();
         if let (Some(monitor), Some(value)) = (monitor, value) {
-            self.mount(name, &monitor, value, frames);
+            self.mount(name, &monitor, value, media);
         }
         Ok(())
     }
@@ -313,7 +349,8 @@ impl Wallpapers {
         let fps = gtk::SpinButton::with_range(1., 24., 1.);
         let color = gtk::Entry::builder().width_chars(8).max_length(7).build();
         color.set_placeholder_text(Some("#1e1e2e"));
-        let choose = gtk::Button::with_label("Выбрать изображение…");
+        let choose = gtk::Button::with_label("Выбрать изображение или видео…");
+        let loop_video = gtk::Switch::new();
         let clear = gtk::Button::with_label("Только цвет");
         let selected = gtk::Label::new(None);
         selected.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
@@ -324,13 +361,14 @@ impl Wallpapers {
         let status = gtk::Label::new(None);
         status.set_xalign(0.);
         status.set_wrap(true);
-        let image = Rc::new(RefCell::new(None::<PathBuf>));
+        let source_file = Rc::new(RefCell::new(None::<PathBuf>));
         let dirty = Rc::new(Cell::new(false));
 
         for (title, widget) in [
             ("Монитор", monitor.clone().upcast::<gtk::Widget>()),
             ("Цвет фона", color.clone().upcast()),
-            ("Подгонка изображения", fit.clone().upcast()),
+            ("Подгонка", fit.clone().upcast()),
+            ("Зацикливать видео", loop_video.clone().upcast()),
             ("Максимум кадров в секунду", fps.clone().upcast()),
         ] {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -357,8 +395,9 @@ impl Wallpapers {
             let names = names.clone();
             let fit = fit.clone();
             let fps = fps.clone();
+            let loop_video = loop_video.clone();
             let color = color.clone();
-            let image = image.clone();
+            let source_file = source_file.clone();
             let selected = selected.clone();
             let reset = reset.downgrade();
             let status = status.clone();
@@ -382,8 +421,9 @@ impl Wallpapers {
                     Fit::Fill => 2,
                 });
                 fps.set_value(f64::from(value.fps));
-                show_source(&selected, value.image.as_ref());
-                image.replace(value.image);
+                loop_video.set_active(value.loop_video);
+                show_source(&selected, selected_path(&value));
+                source_file.replace(value.video.or(value.image));
                 status.set_text("");
             }
         };
@@ -393,7 +433,7 @@ impl Wallpapers {
             move |monitor| refresh(monitor.selected())
         });
         choose.connect_clicked({
-            let image = image.clone();
+            let source_file = source_file.clone();
             let selected = selected.clone();
             let monitor = monitor.clone();
             let status = status.clone();
@@ -406,8 +446,10 @@ impl Wallpapers {
                     return;
                 }
                 let filter = gtk::FileFilter::new();
-                filter.set_name(Some("JPEG, PNG, APNG, WebP"));
-                for extension in ["jpg", "jpeg", "png", "apng", "webp"] {
+                filter.set_name(Some("Изображения и видео"));
+                for extension in [
+                    "jpg", "jpeg", "png", "apng", "webp", "mp4", "m4v", "mov", "mkv", "webm",
+                ] {
                     filter.add_suffix(extension);
                 }
                 let filters = gio::ListStore::new::<gtk::FileFilter>();
@@ -422,7 +464,7 @@ impl Wallpapers {
                 if let Some(parent) = &parent {
                     parent.set_visible(false);
                 }
-                let image = image.clone();
+                let source_file = source_file.clone();
                 let selected = selected.clone();
                 let index = monitor.selected();
                 let monitor = monitor.clone();
@@ -438,16 +480,16 @@ impl Wallpapers {
                         && monitor.selected() == index
                     {
                         show_source(&selected, Some(&path));
-                        image.replace(Some(path));
+                        source_file.replace(Some(path));
                     }
                 });
             }
         });
         clear.connect_clicked({
-            let image = image.clone();
+            let source_file = source_file.clone();
             let selected = selected.clone();
             move |_| {
-                image.replace(None);
+                source_file.replace(None);
                 show_source(&selected, None);
             }
         });
@@ -462,7 +504,8 @@ impl Wallpapers {
             let color = color.clone();
             let fit = fit.clone();
             let fps = fps.clone();
-            let image = image.clone();
+            let loop_video = loop_video.clone();
+            let source_file = source_file.clone();
             let status = status.clone();
             let refresh = refresh.clone();
             button.connect_clicked(move |_| {
@@ -482,9 +525,14 @@ impl Wallpapers {
                         status.set_text("Введите цвет в формате #RRGGBB.");
                         return;
                     };
+                    let file = source_file.borrow().clone();
+                    let video = file.as_deref().is_some_and(is_video);
+                    let (image, video) = if video { (None, file) } else { (file, None) };
                     Some(Preference {
                         color: rgb,
-                        image: image.borrow().clone(),
+                        image,
+                        video,
+                        loop_video: loop_video.is_active(),
                         fit: match fit.selected() {
                             1 => Fit::Contain,
                             2 => Fit::Fill,

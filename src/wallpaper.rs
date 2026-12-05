@@ -30,6 +30,9 @@ pub enum Fit {
 pub struct Preference {
     pub color: [u8; 3],
     pub image: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub video: Option<PathBuf>,
+    pub loop_video: bool,
     pub fit: Fit,
     pub fps: u32,
 }
@@ -39,6 +42,8 @@ impl Default for Preference {
         Self {
             color: [30, 30, 46],
             image: None,
+            video: None,
+            loop_video: true,
             fit: Fit::Cover,
             fps: 15,
         }
@@ -196,3 +201,4 @@ fn frame(pixels: image::RgbaImage, milliseconds: u32) -> Frame {
 }
 
 pub(crate) mod ui;
+mod video;

@@ -52,6 +52,7 @@ p.add_argument('--dock-edges',action='store_true')
 p.add_argument('--drop-fixture')
 p.add_argument('--desktop-icons', action='store_true')
 p.add_argument('--wallpaper', action='store_true')
+p.add_argument('--wallpaper-video')
 p.add_argument('--wl-copy')
 p.add_argument('--gvfsd')
 p.add_argument('--gio')
@@ -213,7 +214,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             notifications = NotificationCheck(env['DBUS_SESSION_BUS_ADDRESS'])
         if a.wallpaper:
             import wallpaper_check
-            wallpaper_check.prepare(root)
+            wallpaper_check.prepare(root, a.wallpaper_video)
             if a.swaybg:
                 background = subprocess.Popen([a.swaybg, '-c', '#1e1e2e'], env=env)
                 children.append(background)
@@ -224,7 +225,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         if a.desktop_icons:
             check_restored_layout = desktop_icons_check.run(a, root, env, children, ctl, wait, windows)
         if a.wallpaper:
-            wallpaper_check.run(a, env, ctl, wait)
+            wallpaper_check.run(a, env, ctl, wait, ui)
         if a.notifications:
             notifications.run(a, env, children, wait)
         if a.notification_history:
@@ -407,6 +408,8 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         result={'passed':True,'real_gio_launch':True,'minimize_activate_confirmed':True,'closed_and_old_epoch_rejected':True,'pins_persisted':True,'ui_restart_backend_survived':True,'duplicate_ui_rejected':True,'isolated_bus_and_compositor':True,'manual_runner_cleanup':bool(a.session)}
         if a.wallpaper:
             result['per_monitor_wallpaper_and_reduced_motion'] = True
+        if a.wallpaper_video:
+            result['video_wallpaper_loop_and_decoder_shutdown'] = True
         if check_restored_layout is not None:
             result['desktop_icon_layout_restored'] = True
         Path(a.report).write_text(json.dumps(result,indent=2)+'\n');print(json.dumps(result),flush=True)

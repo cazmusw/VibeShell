@@ -39,3 +39,22 @@ fn decodes_a_local_still_image_and_rejects_non_images() {
     std::fs::write(&file, b"not an image").unwrap();
     assert!(decode(&file).is_err());
 }
+
+#[test]
+fn restores_a_video_source_and_its_loop_setting() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("wallpapers.toml");
+    std::fs::write(
+        &file,
+        "[outputs.DP-1]\nvideo='/wallpapers/night.mp4'\nloop_video=false\n",
+    )
+    .unwrap();
+    let restored = Settings::load(&file).unwrap();
+    let value = &restored.outputs["DP-1"];
+    assert_eq!(
+        value.video.as_deref(),
+        Some(std::path::Path::new("/wallpapers/night.mp4"))
+    );
+    assert!(!value.loop_video);
+    assert!(value.image.is_none());
+}

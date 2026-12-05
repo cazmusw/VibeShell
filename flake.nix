@@ -28,6 +28,8 @@
         MOSAIC_GTK_ICON_DIR = "${pkgs.adwaita-icon-theme}/share/icons";
         MOSAIC_GTK_SCHEMA_DIR = "${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}/glib-2.0/schemas";
         MOSAIC_GRIM = "${pkgs.grim}/bin/grim";
+        MOSAIC_FFMPEG = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg";
+        MOSAIC_FFPROBE = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffprobe";
         MOSAIC_SWAYLOCK = "${pkgs.swaylock}/bin/swaylock";
         buildFeatures = [ "desktop" ];
         checkFeatures = [ "desktop" ];
@@ -429,11 +431,15 @@
         FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
       } ''
         mkdir -p $out
-        python3 ${src}/tests/platform/vertical.py \
+        run_wallpaper() {
+          python3 ${src}/tests/platform/vertical.py \
           --labwc ${headlessLabwc}/bin/labwc --shell ${tools}/bin/mosaic-shell \
           --services ${tools}/bin/mosaic-services --ctl ${tools}/bin/shellctl \
           --probe ${layerProbe}/bin/layer-smoke --grim ${pkgs.grim}/bin/grim \
-          --swaybg ${pkgs.swaybg}/bin/swaybg --wallpaper --report $out/vertical.json
+          --swaybg ${pkgs.swaybg}/bin/swaybg --wallpaper "$@"
+        }
+        run_wallpaper --report $out/vertical.json
+        run_wallpaper --wallpaper-video ${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg --report $out/video.json
       '';
       homeConfig = home-manager.lib.homeManagerConfiguration {
         inherit pkgs;
