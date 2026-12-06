@@ -12,6 +12,9 @@ fn stores_each_connector_independently() {
         image: Some("/wallpapers/night.png".into()),
         fit: Fit::Contain,
         fps: 12,
+        dim: 32,
+        high_quality: true,
+        pause_for_fullscreen_elsewhere: false,
         ..Preference::default()
     };
     settings.outputs.insert("DP-1".into(), preference.clone());
@@ -57,6 +60,9 @@ fn restores_a_video_source_and_its_loop_setting() {
     );
     assert!(!value.loop_video);
     assert!(value.image.is_none());
+    assert_eq!(value.dim, 0);
+    assert!(!value.high_quality);
+    assert!(value.pause_for_fullscreen_elsewhere);
 }
 
 #[test]

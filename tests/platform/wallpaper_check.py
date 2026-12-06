@@ -28,10 +28,11 @@ def prepare(root, ffmpeg, shared=False):
     config = root / 'config/mosaic-shell/wallpapers.toml'
     if ffmpeg:
         source = root / 'moving.mp4'
+        size = '1280x720' if shared else '64x48'
         subprocess.run(
             [ffmpeg, '-nostdin', '-v', 'error', '-filter_complex_threads', '1',
-             '-f', 'lavfi', '-i', 'color=c=red:s=64x48:r=12:d=0.6',
-             '-f', 'lavfi', '-i', 'color=c=blue:s=64x48:r=12:d=0.6',
+             '-f', 'lavfi', '-i', f'color=c=red:s={size}:r=12:d=0.6',
+             '-f', 'lavfi', '-i', f'color=c=blue:s={size}:r=12:d=0.6',
              '-filter_complex', 'concat=n=2:v=1:a=0', '-threads', '1', '-c:v', 'mpeg4', source],
             check=True, timeout=8)
         key = 'video'
@@ -40,6 +41,8 @@ def prepare(root, ffmpeg, shared=False):
         source.write_bytes(animation())
         key = 'image'
     media = f'{key}="{source}"\nfit="fill"\nfps=12\n'
+    if shared:
+        media += 'high_quality=true\ndim=25\n'
     second = media if shared else 'color=[16,192,48]\n'
     config.write_text(f'[outputs.HEADLESS-1]\n{media}[outputs.HEADLESS-2]\n{second}')
 
@@ -70,16 +73,18 @@ def run_shared(args, env, ctl, wait, ui, fixture):
 
     def blue(output):
         red, green, value = pixel(args, env, output)
-        return red < 5 and green < 5 and value > 250
+        return red < 5 and green < 5 and 185 <= value <= 196
 
     for output in outputs:
         wait(lambda: blue(output))
     running = decoder_pids(ui)
     assert len(running) == 1, running
+    arguments = Path(f'/proc/{next(iter(running))}/cmdline').read_bytes()
+    assert b'scale=1280:720:flags=lanczos' in arguments, arguments
     ctl('config', 'set', 'general.reduced_motion=true')
     wait(lambda: not decoder_pids(ui))
     for output in outputs:
-        wait(lambda: pixel(args, env, output)[0] > 250)
+        wait(lambda: 185 <= pixel(args, env, output)[0] <= 196)
     ctl('config', 'set', 'general.reduced_motion=false')
     for output in outputs:
         wait(lambda: blue(output))
@@ -89,11 +94,22 @@ def run_shared(args, env, ctl, wait, ui, fixture):
     ctl('launch', 'mosaic-stage-0-probe.desktop')
     window = wait(fixture)
     ctl('window', 'fullscreen', *window[:2])
-    time.sleep(.25)
-    wait(lambda: any(blue(output) for output in outputs))
-    assert decoder_pids(ui) == restarted
+    wait(lambda: not decoder_pids(ui))
     ctl('window', 'close', *window[:2])
     wait(lambda: not fixture())
+    for output in outputs:
+        wait(lambda: blue(output))
+    resumed = decoder_pids(ui)
+    assert len(resumed) == 1 and resumed.isdisjoint(restarted), resumed
+
+    ctl('launch', 'mosaic-stage-0-probe.desktop')
+    borderless = wait(fixture)
+    ctl('config', 'set', f'general.borderless_fullscreen_apps=[{borderless[2]}]')
+    wait(lambda: not decoder_pids(ui))
+    ctl('config', 'set', 'general.borderless_fullscreen_apps=[]')
+    ctl('window', 'close', *borderless[:2])
+    for output in outputs:
+        wait(lambda: blue(output))
 
 
 def run(args, env, ctl, wait, ui):

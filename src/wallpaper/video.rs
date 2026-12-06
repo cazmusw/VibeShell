@@ -70,6 +70,38 @@ pub(super) struct Clip {
     height: u32,
     fps: u32,
     looped: bool,
+    quality: Quality,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Quality {
+    Preview,
+    Standard,
+    High,
+}
+
+impl Quality {
+    fn dimensions(self, width: u32, height: u32) -> (u32, u32) {
+        let (max_width, max_height) = match self {
+            Self::Preview => (640., 360.),
+            Self::Standard => (960., 540.),
+            Self::High => (1920., 1080.),
+        };
+        let scale = (max_width / f64::from(width))
+            .min(max_height / f64::from(height))
+            .min(1.);
+        (
+            (f64::from(width) * scale).round().max(1.) as u32,
+            (f64::from(height) * scale).round().max(1.) as u32,
+        )
+    }
+
+    fn scale_filter(self) -> &'static str {
+        match self {
+            Self::High => "lanczos",
+            Self::Preview | Self::Standard => "fast_bilinear",
+        }
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -80,7 +112,12 @@ struct FileIdentity {
 }
 
 impl Clip {
-    pub(super) fn prepare(path: PathBuf, fps: u32, looped: bool) -> io::Result<(Self, Frame)> {
+    pub(super) fn prepare(
+        path: PathBuf,
+        fps: u32,
+        looped: bool,
+        quality: Quality,
+    ) -> io::Result<(Self, Frame)> {
         let metadata = fs::metadata(&path)?;
         if !path.is_absolute() || !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
             return Err(io::Error::other("Choose a local video file up to 2 GiB"));
@@ -122,11 +159,7 @@ impl Clip {
         {
             std::mem::swap(&mut width, &mut height);
         }
-        let scale = (960. / f64::from(width))
-            .min(540. / f64::from(height))
-            .min(1.);
-        let width = (f64::from(width) * scale).round().max(1.) as u32;
-        let height = (f64::from(height) * scale).round().max(1.) as u32;
+        let (width, height) = quality.dimensions(width, height);
         let clip = Self {
             path,
             identity: FileIdentity {
@@ -138,6 +171,7 @@ impl Clip {
             height,
             fps: fps.clamp(1, 24),
             looped,
+            quality,
         };
         let rgba = process::capture_bytes(
             Command::new(FFMPEG).args(clip.arguments(false)),
@@ -185,8 +219,10 @@ impl Clip {
         args.extend(["-i".into(), self.path.as_os_str().to_owned()]);
         args.extend(["-map", "0:V:0", "-an", "-sn", "-dn", "-vf"].map(Into::into));
         let scale = format!(
-            "scale={}:{}:flags=fast_bilinear,setsar=1",
-            self.width, self.height
+            "scale={}:{}:flags={},setsar=1",
+            self.width,
+            self.height,
+            self.quality.scale_filter()
         );
         args.push(
             if playback {

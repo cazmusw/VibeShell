@@ -65,6 +65,23 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 .mosaic-window.light .settings-tabs button:checked { background: #cedff6; border-color: #3568a3; }
 .mosaic-window.light list, .mosaic-window.light row { color: #172438; }
 .mosaic-window.light searchentry { background: #ffffff; color: #172438; border-color: #617b9e; }
+.wallpaper-settings-card {
+  background: #242d3b;
+  border: 1px solid #47556a;
+  border-radius: 12px;
+  padding: 12px;
+}
+.light .wallpaper-settings-card { background: #e4ecf7; border-color: #a4b4ca; }
+.wallpaper-preview { background: #111924; border-radius: 8px; }
+.wallpaper-preview-message {
+  background: rgba(15, 23, 36, 0.88);
+  color: #f3f5fa;
+  border-radius: 6px;
+  padding: 6px 10px;
+}
+.wallpaper-source { font-weight: 600; }
+.mosaic-window button.wallpaper-apply { background: #3669ad; color: #fff; border-color: #76a6e5; }
+.mosaic-window button.wallpaper-apply:hover { background: #28578f; color: #fff; }
 .light .mosaic-popup contents { background: #eef2f8; color: #172438; border-color: #8394ac; }
 .light .mosaic-popup button { background: #e0e8f4; color: #172438; }
 .mosaic-window button.session-confirm.destructive-action { background: #a83b45; color: #fff; border-color: #b94a53; }

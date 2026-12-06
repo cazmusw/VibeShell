@@ -35,6 +35,9 @@ pub struct Preference {
     pub loop_video: bool,
     pub fit: Fit,
     pub fps: u32,
+    pub dim: u8,
+    pub high_quality: bool,
+    pub pause_for_fullscreen_elsewhere: bool,
 }
 
 impl Default for Preference {
@@ -46,6 +49,9 @@ impl Default for Preference {
             loop_video: true,
             fit: Fit::Cover,
             fps: 15,
+            dim: 0,
+            high_quality: false,
+            pause_for_fullscreen_elsewhere: true,
         }
     }
 }
@@ -105,6 +111,16 @@ pub struct Frame {
 }
 
 pub fn decode(path: &Path) -> io::Result<Vec<Frame>> {
+    decode_image(path, false)
+}
+
+fn decode_preview(path: &Path) -> io::Result<Frame> {
+    decode_image(path, true)?
+        .pop()
+        .ok_or_else(|| io::Error::other("Image contains no frames"))
+}
+
+fn decode_image(path: &Path, preview: bool) -> io::Result<Vec<Frame>> {
     if !path.is_absolute() || !fs::metadata(path)?.is_file() {
         return Err(io::Error::other("Choose a local image file"));
     }
@@ -131,7 +147,7 @@ pub fn decode(path: &Path) -> io::Result<Vec<Frame>> {
             let mut limits = Limits::default();
             limits.max_alloc = Some(ANIMATION_BYTES as u64);
             decoder.set_limits(limits).map_err(io::Error::other)?;
-            return animated(decoder.into_frames());
+            return animated(decoder.into_frames(), preview);
         }
         ImageFormat::Png => {
             let decoder = PngDecoder::new(Cursor::new(&bytes)).map_err(io::Error::other)?;
@@ -139,7 +155,10 @@ pub fn decode(path: &Path) -> io::Result<Vec<Frame>> {
             dimensions(w, h)?;
             if decoder.is_apng().map_err(io::Error::other)? {
                 check_animation_dimensions(w, h)?;
-                return animated(decoder.apng().map_err(io::Error::other)?.into_frames());
+                return animated(
+                    decoder.apng().map_err(io::Error::other)?.into_frames(),
+                    preview,
+                );
             }
         }
         ImageFormat::WebP => {
@@ -148,7 +167,7 @@ pub fn decode(path: &Path) -> io::Result<Vec<Frame>> {
             dimensions(w, h)?;
             if decoder.has_animation() {
                 check_animation_dimensions(w, h)?;
-                return animated(decoder.into_frames());
+                return animated(decoder.into_frames(), preview);
             }
         }
         ImageFormat::Jpeg => {}
@@ -161,8 +180,13 @@ pub fn decode(path: &Path) -> io::Result<Vec<Frame>> {
     let reader = || ImageReader::with_format(BufReader::new(Cursor::new(&bytes)), format);
     let (w, h) = reader().into_dimensions().map_err(io::Error::other)?;
     dimensions(w, h)?;
-    let rgba = reader().decode().map_err(io::Error::other)?.into_rgba8();
-    Ok(vec![frame(rgba, 0)])
+    let pixels = reader().decode().map_err(io::Error::other)?;
+    let pixels = if preview {
+        pixels.thumbnail(640, 360)
+    } else {
+        pixels
+    };
+    Ok(vec![frame(pixels.into_rgba8(), 0)])
 }
 
 fn check_animation_dimensions(width: u32, height: u32) -> io::Result<()> {
@@ -172,7 +196,7 @@ fn check_animation_dimensions(width: u32, height: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn animated(frames: Frames<'_>) -> io::Result<Vec<Frame>> {
+fn animated(frames: Frames<'_>, preview: bool) -> io::Result<Vec<Frame>> {
     let mut result = Vec::new();
     let mut retained = 0;
     for next in frames {
@@ -180,6 +204,10 @@ fn animated(frames: Frames<'_>) -> io::Result<Vec<Frame>> {
         let (numerator, denominator) = next.delay().numer_denom_ms();
         let milliseconds = (numerator / denominator.max(1)).clamp(16, 60_000);
         let pixels = next.into_buffer();
+        if preview {
+            let pixels = DynamicImage::ImageRgba8(pixels).thumbnail(640, 360);
+            return Ok(vec![frame(pixels.into_rgba8(), milliseconds)]);
+        }
         let pixels = if pixels.width() > 960 || pixels.height() > 540 {
             DynamicImage::ImageRgba8(pixels)
                 .resize(960, 540, FilterType::Triangle)
@@ -212,5 +240,6 @@ fn frame(pixels: image::RgbaImage, milliseconds: u32) -> Frame {
 
 pub mod engine;
 mod engine_ui;
+mod preview;
 pub(crate) mod ui;
 mod video;

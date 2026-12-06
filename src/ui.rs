@@ -2117,17 +2117,22 @@ impl View {
     fn redraw(self: &Rc<Self>) {
         let windows = self.windows.borrow();
         let only = self.panels.borrow().len() == 1;
-        let shell_surfaces_hidden = |output: &str| {
-            desktop::shell_surfaces_hidden(
-                &windows,
-                &self.settings.borrow().general.borderless_fullscreen_apps,
-                output,
-                only,
-            )
+        let settings = self.settings.borrow();
+        let borderless = &settings.general.borderless_fullscreen_apps;
+        let shell_surfaces_hidden =
+            |output: &str| desktop::shell_surfaces_hidden(&windows, borderless, output, only);
+        let fullscreen = |window: &desktop::Window| {
+            !window.minimized
+                && (window.fullscreen || (window.active && borderless.contains(&window.app_id)))
         };
         self.wallpapers.set_visibility(
-            self.settings.borrow().general.reduced_motion,
-            shell_surfaces_hidden,
+            settings.general.reduced_motion,
+            windows.iter().any(fullscreen),
+            |output| {
+                windows
+                    .iter()
+                    .any(|window| fullscreen(window) && window.on_output(output, only))
+            },
         );
         for dock in self.docks() {
             self.redraw_dock(&dock, &windows);
