@@ -3,6 +3,7 @@ import struct
 import subprocess
 import time
 import zlib
+from pathlib import Path
 
 
 def chunk(kind, data):
@@ -23,7 +24,7 @@ def animation():
     return encoded + chunk(b'IEND', b'')
 
 
-def prepare(root, ffmpeg):
+def prepare(root, ffmpeg, shared=False):
     config = root / 'config/mosaic-shell/wallpapers.toml'
     if ffmpeg:
         source = root / 'moving.mp4'
@@ -38,8 +39,9 @@ def prepare(root, ffmpeg):
         source = root / 'moving.png'
         source.write_bytes(animation())
         key = 'image'
-    config.write_text(f'[outputs.HEADLESS-1]\n{key}="{source}"\nfit="fill"\nfps=12\n'
-                      '[outputs.HEADLESS-2]\ncolor=[16,192,48]\n')
+    media = f'{key}="{source}"\nfit="fill"\nfps=12\n'
+    second = media if shared else 'color=[16,192,48]\n'
+    config.write_text(f'[outputs.HEADLESS-1]\n{media}[outputs.HEADLESS-2]\n{second}')
 
 
 def pixel(args, env, output):
@@ -49,6 +51,49 @@ def pixel(args, env, output):
     width, height = map(int, geometry.split())
     index = ((height // 3) * width + (width // 3)) * 3
     return tuple(pixels[index:index + 3])
+
+
+def decoder_pids(ui):
+    path = Path(f'/proc/{ui.pid}/task/{ui.pid}/children')
+    pids = set()
+    for pid in path.read_text().split():
+        try:
+            if Path(f'/proc/{pid}/comm').read_text().strip() == 'ffmpeg':
+                pids.add(pid)
+        except FileNotFoundError:
+            pass
+    return pids
+
+
+def run_shared(args, env, ctl, wait, ui, fixture):
+    outputs = ('HEADLESS-1', 'HEADLESS-2')
+
+    def blue(output):
+        red, green, value = pixel(args, env, output)
+        return red < 5 and green < 5 and value > 250
+
+    for output in outputs:
+        wait(lambda: blue(output))
+    running = decoder_pids(ui)
+    assert len(running) == 1, running
+    ctl('config', 'set', 'general.reduced_motion=true')
+    wait(lambda: not decoder_pids(ui))
+    for output in outputs:
+        wait(lambda: pixel(args, env, output)[0] > 250)
+    ctl('config', 'set', 'general.reduced_motion=false')
+    for output in outputs:
+        wait(lambda: blue(output))
+    restarted = decoder_pids(ui)
+    assert len(restarted) == 1 and restarted.isdisjoint(running), restarted
+
+    ctl('launch', 'mosaic-stage-0-probe.desktop')
+    window = wait(fixture)
+    ctl('window', 'fullscreen', *window[:2])
+    time.sleep(.25)
+    wait(lambda: any(blue(output) for output in outputs))
+    assert decoder_pids(ui) == restarted
+    ctl('window', 'close', *window[:2])
+    wait(lambda: not fixture())
 
 
 def run(args, env, ctl, wait, ui):
@@ -66,15 +111,7 @@ def run(args, env, ctl, wait, ui):
         wait(lambda: approx(blue))
 
     def decoder_running():
-        from pathlib import Path
-        path = Path(f'/proc/{ui.pid}/task/{ui.pid}/children')
-        for value in path.read_text().split():
-            try:
-                if Path(f'/proc/{value}/comm').read_text().strip() == 'ffmpeg':
-                    return True
-            except FileNotFoundError:
-                continue
-        return False
+        return bool(decoder_pids(ui))
 
     if args.wallpaper_video:
         assert decoder_running()

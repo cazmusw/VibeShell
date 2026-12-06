@@ -53,6 +53,7 @@ p.add_argument('--drop-fixture')
 p.add_argument('--desktop-icons', action='store_true')
 p.add_argument('--wallpaper', action='store_true')
 p.add_argument('--wallpaper-video')
+p.add_argument('--wallpaper-shared-video', action='store_true')
 p.add_argument('--wl-copy')
 p.add_argument('--gvfsd')
 p.add_argument('--gio')
@@ -71,6 +72,8 @@ if a.desktop_icons and not (a.pointer and a.grim and a.wtype and a.wl_copy):
     p.error('--desktop-icons requires --pointer, --grim, --wtype and --wl-copy')
 if a.wallpaper and not a.grim:
     p.error('--wallpaper requires --grim')
+if a.wallpaper_shared_video and not (a.wallpaper and a.wallpaper_video):
+    p.error('--wallpaper-shared-video requires --wallpaper and --wallpaper-video')
 if not a.inside:
     with tempfile.TemporaryDirectory(prefix='mosaic-private-bus-') as bus_dir:
         config=Path(bus_dir)/'bus.conf'
@@ -214,7 +217,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             notifications = NotificationCheck(env['DBUS_SESSION_BUS_ADDRESS'])
         if a.wallpaper:
             import wallpaper_check
-            wallpaper_check.prepare(root, a.wallpaper_video)
+            wallpaper_check.prepare(root, a.wallpaper_video, a.wallpaper_shared_video)
             if a.swaybg:
                 background = subprocess.Popen([a.swaybg, '-c', '#1e1e2e'], env=env)
                 children.append(background)
@@ -225,7 +228,10 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         if a.desktop_icons:
             check_restored_layout = desktop_icons_check.run(a, root, env, children, ctl, wait, windows)
         if a.wallpaper:
-            wallpaper_check.run(a, env, ctl, wait, ui)
+            if a.wallpaper_shared_video:
+                wallpaper_check.run_shared(a, env, ctl, wait, ui, fixture)
+            else:
+                wallpaper_check.run(a, env, ctl, wait, ui)
         if a.notifications:
             notifications.run(a, env, children, wait)
         if a.notification_history:
@@ -408,7 +414,9 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         result={'passed':True,'real_gio_launch':True,'minimize_activate_confirmed':True,'closed_and_old_epoch_rejected':True,'pins_persisted':True,'ui_restart_backend_survived':True,'duplicate_ui_rejected':True,'isolated_bus_and_compositor':True,'manual_runner_cleanup':bool(a.session)}
         if a.wallpaper:
             result['per_monitor_wallpaper_and_reduced_motion'] = True
-        if a.wallpaper_video:
+        if a.wallpaper_shared_video:
+            result['shared_video_decoder'] = True
+        elif a.wallpaper_video:
             result['video_wallpaper_loop_and_decoder_shutdown'] = True
         if check_restored_layout is not None:
             result['desktop_icon_layout_restored'] = True

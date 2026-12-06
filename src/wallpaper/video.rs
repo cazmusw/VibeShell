@@ -6,9 +6,10 @@ use std::{
     cell::{Cell, RefCell},
     ffi::{OsStr, OsString},
     fs, io,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
-    rc::Rc,
+    rc::{Rc, Weak},
     time::Duration,
 };
 
@@ -61,12 +62,21 @@ pub(super) fn is_video(path: &Path) -> bool {
         })
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Clip {
     path: PathBuf,
+    identity: FileIdentity,
     width: u32,
     height: u32,
     fps: u32,
     looped: bool,
+}
+
+#[derive(PartialEq, Eq)]
+struct FileIdentity {
+    device: u64,
+    inode: u64,
+    changed: (i64, i64),
 }
 
 impl Clip {
@@ -119,6 +129,11 @@ impl Clip {
         let height = (f64::from(height) * scale).round().max(1.) as u32;
         let clip = Self {
             path,
+            identity: FileIdentity {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                changed: (metadata.ctime(), metadata.ctime_nsec()),
+            },
             width,
             height,
             fps: fps.clamp(1, 24),
@@ -194,25 +209,85 @@ impl Clip {
     }
 }
 
-pub(super) struct Player {
-    clip: Clip,
+#[derive(Default)]
+pub(super) struct Players(RefCell<Vec<Weak<Player>>>);
+
+impl Players {
+    pub(super) fn subscribe(&self, clip: Clip, picture: gtk::Picture) -> Rc<VideoOutput> {
+        let player = if clip.looped {
+            let mut players = self.0.borrow_mut();
+            players.retain(|player| player.strong_count() != 0);
+            if let Some(player) = players
+                .iter()
+                .filter_map(Weak::upgrade)
+                .find(|player| player.clip == clip && !player.ended.get())
+            {
+                player
+            } else {
+                let player = Player::new(clip);
+                players.push(Rc::downgrade(&player));
+                player
+            }
+        } else {
+            Player::new(clip)
+        };
+        let output = Rc::new(VideoOutput {
+            player: player.clone(),
+            picture,
+            active: Cell::new(false),
+        });
+        player.outputs.borrow_mut().push(Rc::downgrade(&output));
+        output
+    }
+}
+
+pub(super) struct VideoOutput {
+    player: Rc<Player>,
     picture: gtk::Picture,
+    active: Cell<bool>,
+}
+
+impl VideoOutput {
+    pub(super) fn animate(&self, enabled: bool) {
+        if self.active.replace(enabled) != enabled {
+            self.player.sync();
+        }
+    }
+}
+
+impl Drop for VideoOutput {
+    fn drop(&mut self) {
+        self.animate(false);
+    }
+}
+
+struct Player {
+    clip: Clip,
+    outputs: RefCell<Vec<Weak<VideoOutput>>>,
     process: RefCell<Option<gio::Subprocess>>,
     ended: Cell<bool>,
 }
 
 impl Player {
-    pub(super) fn new(clip: Clip, picture: gtk::Picture) -> Rc<Self> {
+    fn new(clip: Clip) -> Rc<Self> {
         Rc::new(Self {
             clip,
-            picture,
+            outputs: RefCell::default(),
             process: RefCell::new(None),
             ended: Cell::new(false),
         })
     }
 
-    pub(super) fn animate(self: &Rc<Self>, enabled: bool) {
-        if enabled {
+    fn sync(self: &Rc<Self>) {
+        let active = {
+            let mut outputs = self.outputs.borrow_mut();
+            outputs.retain(|output| output.strong_count() != 0);
+            outputs
+                .iter()
+                .filter_map(Weak::upgrade)
+                .any(|output| output.active.get())
+        };
+        if active {
             self.start();
         } else if let Some(process) = self.process.borrow_mut().take() {
             process.force_exit();
@@ -264,9 +339,15 @@ impl Player {
                     &glib::Bytes::from_owned(rgba),
                     player.clip.width as usize * 4,
                 );
-                player.picture.set_paintable(Some(&texture));
+                for output in player.outputs.borrow().iter().filter_map(Weak::upgrade) {
+                    if output.active.get() {
+                        output.picture.set_paintable(Some(&texture));
+                    }
+                }
             }
-            if let Some(player) = weak.upgrade() {
+            if let Some(player) = weak.upgrade()
+                && player.process.borrow().as_ref() == Some(&process)
+            {
                 player.process.borrow_mut().take();
                 player.ended.set(true);
                 if player.clip.looped {

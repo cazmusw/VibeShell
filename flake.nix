@@ -440,6 +440,7 @@
         }
         run_wallpaper --report $out/vertical.json
         run_wallpaper --wallpaper-video ${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg --report $out/video.json
+        run_wallpaper --wallpaper-video ${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg --wallpaper-shared-video --report $out/shared-video.json
       '';
       homeConfig = home-manager.lib.homeManagerConfiguration {
         inherit pkgs;

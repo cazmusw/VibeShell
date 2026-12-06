@@ -1,6 +1,6 @@
 use super::{
     Fit, Frame, Preference, Settings, decode,
-    video::{Clip, Player, is_video},
+    video::{Clip, Players, VideoOutput, is_video},
 };
 use crate::diagnostics;
 use gtk::{gdk, gio, glib, prelude::*};
@@ -22,6 +22,7 @@ pub(crate) struct Wallpapers {
     settings: RefCell<Settings>,
     monitors: RefCell<Vec<gdk::Monitor>>,
     layers: RefCell<BTreeMap<String, Output>>,
+    videos: Players,
     covered: RefCell<BTreeSet<String>>,
     reduced: Cell<bool>,
 }
@@ -46,7 +47,7 @@ struct Playback {
     fps: u32,
     index: Cell<usize>,
     timer: RefCell<Option<glib::SourceId>>,
-    video: RefCell<Option<Rc<Player>>>,
+    video: RefCell<Option<Rc<VideoOutput>>>,
 }
 
 impl Playback {
@@ -81,13 +82,13 @@ impl Playback {
         self.frames.replace(frames);
     }
 
-    fn set_media(self: &Rc<Self>, media: Prepared) {
+    fn set_media(self: &Rc<Self>, media: Prepared, videos: &Players) {
         match media {
             Prepared::Image(frames) => self.set_frames(frames),
             Prepared::Video(clip, first) => {
                 self.set_frames(vec![first]);
                 self.video
-                    .replace(Some(Player::new(clip, self.picture.clone())));
+                    .replace(Some(videos.subscribe(clip, self.picture.clone())));
             }
         }
     }
@@ -174,6 +175,7 @@ impl Wallpapers {
             settings: RefCell::new(settings),
             monitors: RefCell::default(),
             layers: RefCell::default(),
+            videos: Players::default(),
             covered: RefCell::default(),
             reduced: Cell::new(false),
         })
@@ -279,7 +281,7 @@ impl Wallpapers {
         output.window.present();
         self.layers.borrow_mut().insert(name.clone(), output);
         if let Some(media) = media {
-            playback.set_media(media);
+            playback.set_media(media, &self.videos);
             self.refresh(&name, &playback);
         } else if selected_path(&pending).is_some() {
             let weak = Rc::downgrade(self);
@@ -290,7 +292,7 @@ impl Wallpapers {
                         if let (Some(wallpapers), Some(playback)) =
                             (weak.upgrade(), playback.upgrade())
                         {
-                            playback.set_media(media);
+                            playback.set_media(media, &wallpapers.videos);
                             wallpapers.refresh(&name, &playback);
                         }
                     }
