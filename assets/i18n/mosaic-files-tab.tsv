@@ -49,7 +49,12 @@
 Не удалось запустить Windows-приложение	Could not start the Windows application
 Запустите проводник от обычного пользователя.	Run the file manager as a regular user.
 Выберите доступный для чтения локальный файл .exe.	Choose a readable local .exe file.
-Установите umu-launcher для запуска через Proton.	Install umu-launcher to run with Proton.
+Установите запуск Windows-приложений в песочнице через NIXOS-CONFIG.	Install the Windows application sandbox through NIXOS-CONFIG.
+Запустить с доступом к папке…	Run with folder access…
+Выберите папку для Windows-приложения	Choose a folder for the Windows application
+Доступ к папке на один запуск	Folder access for this launch
+Только чтение	Read-only
+Чтение и запись	Read and write
 Не удалось изменить закрепления	Could not update pinned folders
 Административный доступ недоступен	Administrator access is unavailable
 Выберите локальный файл или папку.	Choose a local file or folder.

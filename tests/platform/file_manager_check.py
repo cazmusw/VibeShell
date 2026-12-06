@@ -40,9 +40,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     umu = commands / "mosaic-umu-run"
     umu.write_text(
         f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
-        f"Path({str(windows_log)!r}).write_text(json.dumps({{"
-        "'args': sys.argv[1:], 'cwd': os.getcwd(), "
-        "'prefix': os.environ['WINEPREFIX'], 'id': os.environ['GAMEID']}))\n"
+        f"Path({str(windows_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
     )
     umu.chmod(0o755)
     files_env["PATH"] = str(commands) + os.pathsep + files_env["PATH"]
@@ -1044,13 +1042,20 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(420, 264)
     click(420, 264)
     wait(windows_log.exists)
-    assert json.loads(windows_log.read_text()) == {
-        "args": [str(executable)],
-        "cwd": str(windows_dir),
-        "prefix": str(Path(files_env["XDG_DATA_HOME"]) / "mosaic-shell/proton"),
-        "id": "0",
-    }
+    assert json.loads(windows_log.read_text()) == ["--", str(executable)]
 
+    control("w")
+    assert app.wait(timeout=5) == 0
+
+    windows_log.unlink()
+    umu.rename(commands / "umu-run")
+    app = subprocess.Popen([args.files, windows_dir.as_uri()], env=files_env, stdout=log, stderr=log)
+    children.append(app)
+    wait(lambda: (active := active_window()) and active[2] == '"org.mosaic.Files"')
+    click(420, 264, settle=.2)
+    click(420, 264)
+    time.sleep(.65)
+    assert not windows_log.exists(), "A missing sandbox must never fall back to plain UMU"
     control("w")
     assert app.wait(timeout=5) == 0
 
