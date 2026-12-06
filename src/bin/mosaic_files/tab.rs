@@ -23,6 +23,54 @@ const MODIFIED_WIDTH: i32 = 155;
 const ATTRIBUTES_WIDTH: i32 = 140;
 const SIZE_WIDTH: i32 = 96;
 
+async fn launch_windows_file(path: &Path) -> Result<(), glib::Error> {
+    if rustix::process::geteuid().is_root() {
+        return Err(glib::Error::new(
+            gio::IOErrorEnum::PermissionDenied,
+            tr("Запустите проводник от обычного пользователя."),
+        ));
+    }
+    let file = gio::File::for_path(path);
+    let info = file
+        .query_info_future(
+            "standard::type,access::can-read",
+            gio::FileQueryInfoFlags::NONE,
+            glib::Priority::DEFAULT,
+        )
+        .await?;
+    let directory = path
+        .parent()
+        .filter(|_| info.file_type() == gio::FileType::Regular && info.boolean("access::can-read"))
+        .ok_or_else(|| {
+            glib::Error::new(
+                gio::IOErrorEnum::PermissionDenied,
+                tr("Выберите доступный для чтения локальный файл .exe."),
+            )
+        })?;
+    let runner = ["mosaic-umu-run", "umu-run"]
+        .into_iter()
+        .find_map(glib::find_program_in_path)
+        .ok_or_else(|| {
+            glib::Error::new(
+                gio::IOErrorEnum::NotFound,
+                tr("Установите umu-launcher для запуска через Proton."),
+            )
+        })?;
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
+    launcher.set_cwd(directory);
+    launcher.setenv(
+        "WINEPREFIX",
+        glib::user_data_dir().join("mosaic-shell/proton"),
+        true,
+    );
+    launcher.setenv("GAMEID", "0", true);
+    launcher.unsetenv("UMU_NO_PROTON");
+    launcher
+        .spawn(&[runner.as_os_str(), path.as_os_str()])?
+        .wait_check_future()
+        .await
+}
+
 #[derive(Clone, Copy)]
 enum ItemAction {
     Open,
@@ -531,10 +579,30 @@ impl Tab {
             let entry = entry.borrow::<FileEntry>();
             if entry.is_directory {
                 self.open_directory(entry.file.clone());
+            } else if let Some(path) = entry.file.path().filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+            }) {
+                self.run_windows_file(path);
             } else {
                 self.open_file(entry.file.clone());
             }
         }
+    }
+
+    fn run_windows_file(self: &Rc<Self>, path: PathBuf) {
+        let tab = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            if let Err(error) = launch_windows_file(&path).await
+                && let Some(tab) = tab.upgrade()
+            {
+                tab.file_error(
+                    "windows_launch_failed",
+                    tr("Не удалось запустить Windows-приложение"),
+                    &error,
+                );
+            }
+        });
     }
 
     fn show_context_menu(

@@ -36,6 +36,15 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         f"Path({str(terminal_log)!r}).write_text(str(Path.cwd()))\n"
     )
     terminal.chmod(0o755)
+    windows_log = root / "windows-launch.json"
+    umu = commands / "mosaic-umu-run"
+    umu.write_text(
+        f"#!{sys.executable}\nimport json, os, sys\nfrom pathlib import Path\n"
+        f"Path({str(windows_log)!r}).write_text(json.dumps({{"
+        "'args': sys.argv[1:], 'cwd': os.getcwd(), "
+        "'prefix': os.environ['WINEPREFIX'], 'id': os.environ['GAMEID']}))\n"
+    )
+    umu.chmod(0o755)
     files_env["PATH"] = str(commands) + os.pathsep + files_env["PATH"]
     desktop_folder = home / "Desktop"
     desktop_folder.mkdir()
@@ -1022,6 +1031,29 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     tab_action(414, 193)
     assert app.wait(timeout=5) == 0
 
+    windows_dir = home / "windows apps"
+    windows_dir.mkdir()
+    executable = windows_dir / "Install 'test'.EXE"
+    executable.write_bytes(b"fixture for the runner; no Windows program is executed")
+    app = subprocess.Popen([args.files, windows_dir.as_uri()], env=files_env, stdout=log, stderr=log)
+    children.append(app)
+    wait(lambda: (active := active_window()) and active[2] == '"org.mosaic.Files"')
+    click(420, 264, settle=.2)
+    time.sleep(.45)
+    assert not windows_log.exists(), "A single click must only select the file"
+    click(420, 264)
+    click(420, 264)
+    wait(windows_log.exists)
+    assert json.loads(windows_log.read_text()) == {
+        "args": [str(executable)],
+        "cwd": str(windows_dir),
+        "prefix": str(Path(files_env["XDG_DATA_HOME"]) / "mosaic-shell/proton"),
+        "id": "0",
+    }
+
+    control("w")
+    assert app.wait(timeout=5) == 0
+
     pointer.stdin.write("quit\n")
     pointer.stdin.flush()
     assert pointer.wait(timeout=5) == 0
@@ -1054,7 +1086,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
               "created_file_from_xdg_template": True,
               "created_four_builtin_templates": True,
               "file_manager_show_items": True,
-              "terminal_working_directory": True,
+              "terminal_working_directory": True, "windows_exe_double_click": True,
               "system_search_reveals_result_from_a_different_folder": True,
               "template_cancel_conflict_and_unavailable": True,
               "rename_keeps_extension_and_file_shortcuts_work_after_sidebar_navigation": True,
