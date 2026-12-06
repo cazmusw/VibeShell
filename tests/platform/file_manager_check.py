@@ -682,6 +682,25 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     send("-k", "Escape")
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
 
+    windows_zip = home / "windows.zip"
+    with zipfile.ZipFile(windows_zip, "w") as archive:
+        archive.writestr("From archive.EXE", "Windows launcher fixture")
+    subprocess.run([args.files, windows_zip.as_uri()], env=files_env, check=True, timeout=5)
+    files_modal(main_window)
+    time.sleep(.35)
+    archive_window = files_modal(main_window)
+    click(433, 125, settle=.2)
+    wait(windows_log.is_file)
+    option, staged_path = json.loads(windows_log.read_text())
+    assert option == "--"
+    staged = Path(staged_path)
+    assert staged.name == "From archive.EXE" and staged.parent.name.startswith(".mosaic-archive-")
+    assert staged.read_text() == "Windows launcher fixture"
+    windows_log.unlink()
+    wait(lambda: (active := active_window()) and active[:2] == archive_window[:2])
+    send("-k", "Escape")
+    wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
+
     zip_source = home / "zip-source"
     zip_source.mkdir()
     (zip_source / "message.txt").write_text("Packed from the context menu\n")
@@ -1048,6 +1067,15 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     assert app.wait(timeout=5) == 0
 
     windows_log.unlink()
+    app = subprocess.Popen([args.files, executable.as_uri()], env=files_env, stdout=log, stderr=log)
+    children.append(app)
+    wait(windows_log.exists)
+    assert json.loads(windows_log.read_text()) == ["--", str(executable)]
+    wait(lambda: (active := active_window()) and active[2] == '"org.mosaic.Files"')
+    control("w")
+    assert app.wait(timeout=5) == 0
+
+    windows_log.unlink()
     umu.rename(commands / "umu-run")
     app = subprocess.Popen([args.files, windows_dir.as_uri()], env=files_env, stdout=log, stderr=log)
     children.append(app)
@@ -1092,6 +1120,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
               "created_four_builtin_templates": True,
               "file_manager_show_items": True,
               "terminal_working_directory": True, "windows_exe_double_click": True,
+              "windows_exe_open_request_and_archive": True,
               "system_search_reveals_result_from_a_different_folder": True,
               "template_cancel_conflict_and_unavailable": True,
               "rename_keeps_extension_and_file_shortcuts_work_after_sidebar_navigation": True,

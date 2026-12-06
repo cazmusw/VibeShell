@@ -1,7 +1,7 @@
 use crate::archive_io::{self, Error, Member};
 use crate::locale::tr;
 use gtk::{gdk, gio, glib, pango, prelude::*};
-use mosaic_shell_tools::diagnostics;
+use mosaic_shell_tools::{diagnostics, windows_launch};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
@@ -451,6 +451,20 @@ fn viewer(
                     let window = window.downgrade();
                     glib::spawn_future_local(async move {
                         let file = gio::File::for_path(path);
+                        if let Some(path) = windows_launch::executable(&file) {
+                            if let Err(error) = windows_launch::launch(&path, None).await
+                                && let Some(window) = window.upgrade()
+                            {
+                                diagnostics::event("files", "windows_launch_failed", error.code());
+                                gtk::AlertDialog::builder()
+                                    .message(tr("Не удалось запустить Windows-приложение"))
+                                    .detail(error.message())
+                                    .modal(true)
+                                    .build()
+                                    .show(Some(&window));
+                            }
+                            return;
+                        }
                         let context =
                             gdk::Display::default().map(|display| display.app_launch_context());
                         if gio::AppInfo::launch_default_for_uri_future(

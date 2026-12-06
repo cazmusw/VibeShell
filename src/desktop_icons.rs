@@ -6,6 +6,7 @@ use crate::{
     desktop_layout::{Grid, Layout},
     diagnostics,
     files_locale::tr,
+    windows_launch,
 };
 use gtk::{gdk, gio, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -470,6 +471,13 @@ fn open(window: &gtk::ApplicationWindow, file: gio::File, directory: bool) {
         let Some(window) = window.upgrade() else {
             return;
         };
+        if !directory && let Some(path) = windows_launch::executable(&file) {
+            if let Err(error) = windows_launch::launch(&path, None).await {
+                diagnostics::event("shell", "windows_launch_failed", error.code());
+                show_error(&window, "Не удалось запустить Windows-приложение", &error);
+            }
+            return;
+        }
         let context = gtk::prelude::WidgetExt::display(&window).app_launch_context();
         let result = if directory {
             let program = std::env::current_exe()

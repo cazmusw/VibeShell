@@ -1,5 +1,6 @@
 """Exercise the desktop grid on a private XDG desktop and Wayland seat."""
 from pathlib import Path
+import json
 import os
 import select
 import subprocess
@@ -25,6 +26,12 @@ def prepare(root, env, apps):
         f'#!{sys.executable}\nfrom pathlib import Path\n'
         f'Path({str(root / "terminal-directory")!r}).write_text(str(Path.cwd()))\n')
     terminal.chmod(0o700)
+    runner = commands / 'mosaic-umu-run'
+    runner.write_text(
+        f'#!{sys.executable}\nimport json, sys\nfrom pathlib import Path\n'
+        f'Path({str(root / "desktop-windows-launch.json")!r}).write_text(json.dumps(sys.argv[1:]))\n'
+    )
+    runner.chmod(0o700)
     env['PATH'] = str(commands) + os.pathsep + env['PATH']
     handler = root / 'desktop-open.py'
     handler.write_text(
@@ -175,6 +182,18 @@ def run(args, root, env, children, ctl, wait, windows):
     owner.terminate()
     owner.wait(timeout=5)
     pasted.unlink()
+    wait(lambda: image() == empty)
+
+    executable = desktop / "Тест 'Desktop'.EXE"
+    executable.write_bytes(b'Windows launcher fixture')
+    wait(lambda: image() != empty)
+    click(60, panel_height + 40)
+    click(60, panel_height + 40)
+    launched = root / 'desktop-windows-launch.json'
+    wait(launched.is_file)
+    assert json.loads(launched.read_text()) == ['--', str(executable)]
+    executable.unlink()
+    send('move 320 180')
     wait(lambda: image() == empty)
 
     note = desktop / 'A note.txt'

@@ -67,6 +67,8 @@ pub mod ui;
 pub mod wallpaper;
 pub mod wayland;
 #[cfg(feature = "desktop")]
+pub mod windows_launch;
+#[cfg(feature = "desktop")]
 pub mod zoom_icon;
 
 pub mod outputs;
