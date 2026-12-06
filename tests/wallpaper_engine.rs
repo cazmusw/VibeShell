@@ -93,7 +93,7 @@ fn imports_only_local_preview_images_from_scenes_and_web_projects() {
     fs::write(&outside, b"fixture").unwrap();
     for (id, kind, preview) in [
         ("scene", "scene", r"art\cover.jpg"),
-        ("web", "web", "cover.webp"),
+        ("web", "web", "cover.gif"),
         ("app", "application", "cover.webp"),
         ("external", "scene", "escape.png"),
         ("traversal", "web", "../../../../outside.png"),
@@ -103,6 +103,7 @@ fn imports_only_local_preview_images_from_scenes_and_web_projects() {
         fs::create_dir_all(project.join("art")).unwrap();
         fs::write(project.join("art/cover.jpg"), b"fixture").unwrap();
         fs::write(project.join("cover.webp"), b"fixture").unwrap();
+        fs::write(project.join("cover.gif"), b"fixture").unwrap();
         symlink(&outside, project.join("escape.png")).unwrap();
         fs::write(
             project.join("project.json"),
@@ -123,4 +124,5 @@ fn imports_only_local_preview_images_from_scenes_and_web_projects() {
     assert_eq!(scene.kind, ProjectKind::ScenePreview);
     assert_eq!(scene.source, workshop.join("scene/art/cover.jpg"));
     assert_eq!(projects[1].kind, ProjectKind::WebPreview);
+    assert_eq!(projects[1].source, workshop.join("web/cover.gif"));
 }

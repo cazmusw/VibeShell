@@ -71,8 +71,9 @@ pub fn load_project(manifest: &Path) -> io::Result<Project> {
             io::Error::other("В проекте нет доступного видео поддерживаемого формата")
         })?
     } else {
-        resolve_source(directory, parsed.preview.as_deref(), is_preview)
-            .map_err(|_| io::Error::other("В проекте нет доступного эскиза PNG, JPEG или WebP"))?
+        resolve_source(directory, parsed.preview.as_deref(), is_preview).map_err(|_| {
+            io::Error::other("В проекте нет доступного эскиза GIF, PNG, JPEG или WebP")
+        })?
     };
     let title: String = parsed
         .title
@@ -130,7 +131,7 @@ fn is_preview(path: &Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "jpg" | "jpeg" | "png" | "apng" | "webp"
+                "gif" | "jpg" | "jpeg" | "png" | "apng" | "webp"
             )
         })
 }

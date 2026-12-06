@@ -37,7 +37,7 @@ zbus = { version = "=5.19.0", optional = true }
 gio-unix = { version = "=0.22.11", optional = true }
 glib-unix = { version = "=0.22.8", optional = true }
 serde_json = { version = "=1.0.149", optional = true }
-image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"], optional = true }
+image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"], optional = true }
 zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 tempfile = { version = "=3.27.0", optional = true }
 rustix = { version = "=1.1.6", features = ["fs", "process"], optional = true }

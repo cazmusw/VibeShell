@@ -463,8 +463,8 @@ impl Wallpapers {
                         "Выберите обои",
                         "Изображения и видео",
                         &[
-                            "jpg", "jpeg", "png", "apng", "webp", "mp4", "m4v", "mov", "mkv",
-                            "webm",
+                            "gif", "jpg", "jpeg", "png", "apng", "webp", "mp4", "m4v", "mov",
+                            "mkv", "webm",
                         ],
                     )
                     .await

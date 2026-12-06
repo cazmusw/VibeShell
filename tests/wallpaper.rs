@@ -58,3 +58,25 @@ fn restores_a_video_source_and_its_loop_setting() {
     assert!(!value.loop_video);
     assert!(value.image.is_none());
 }
+
+#[test]
+fn decodes_gif_frames_with_their_delays() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("preview.gif");
+    // Two 1×1 frames using the red and blue entries of the global palette.
+    let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\xff\x00\x00\x00\x00\xff\
+        \x21\xf9\x04\x00\x0a\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\
+        \x21\xf9\x04\x00\x14\x00\x00\x00\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x4c\x01\x00\x3b";
+    std::fs::write(&file, gif).unwrap();
+    let frames = decode(&file).unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0].rgba, [255, 0, 0, 255]);
+    assert_eq!(frames[1].rgba, [0, 0, 255, 255]);
+    assert_eq!(frames[0].milliseconds, 100);
+    assert_eq!(frames[1].milliseconds, 200);
+
+    let mut oversized = gif.to_vec();
+    oversized[32..36].copy_from_slice(&[0xff; 4]);
+    std::fs::write(&file, oversized).unwrap();
+    assert!(decode(&file).is_err());
+}

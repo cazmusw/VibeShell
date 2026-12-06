@@ -1,6 +1,6 @@
 use image::{
-    AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader,
-    codecs::{png::PngDecoder, webp::WebPDecoder},
+    AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits,
+    codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
     imageops::FilterType,
 };
 use serde::{Deserialize, Serialize};
@@ -123,6 +123,16 @@ pub fn decode(path: &Path) -> io::Result<Vec<Frame>> {
         Ok(())
     };
     match format {
+        ImageFormat::Gif => {
+            let mut decoder = GifDecoder::new(Cursor::new(&bytes)).map_err(io::Error::other)?;
+            let (w, h) = decoder.dimensions();
+            dimensions(w, h)?;
+            check_animation_dimensions(w, h)?;
+            let mut limits = Limits::default();
+            limits.max_alloc = Some(ANIMATION_BYTES as u64);
+            decoder.set_limits(limits).map_err(io::Error::other)?;
+            return animated(decoder.into_frames());
+        }
         ImageFormat::Png => {
             let decoder = PngDecoder::new(Cursor::new(&bytes)).map_err(io::Error::other)?;
             let (w, h) = decoder.dimensions();
@@ -144,7 +154,7 @@ pub fn decode(path: &Path) -> io::Result<Vec<Frame>> {
         ImageFormat::Jpeg => {}
         _ => {
             return Err(io::Error::other(
-                "Supported images: JPEG, PNG, APNG and WebP",
+                "Supported images: GIF, JPEG, PNG, APNG and WebP",
             ));
         }
     }
