@@ -29,11 +29,14 @@ def prepare(root, ffmpeg, shared=False):
     if ffmpeg:
         source = root / 'moving.mp4'
         size = '1280x720' if shared else '64x48'
+        duration = '1.5' if shared else '0.6'
+        colors = ('red', 'blue', 'lime') if shared else ('red', 'blue')
+        inputs = [arg for color in colors for arg in
+                  ('-f', 'lavfi', '-i', f'color=c={color}:s={size}:r=12:d={duration}')]
         subprocess.run(
             [ffmpeg, '-nostdin', '-v', 'error', '-filter_complex_threads', '1',
-             '-f', 'lavfi', '-i', f'color=c=red:s={size}:r=12:d=0.6',
-             '-f', 'lavfi', '-i', f'color=c=blue:s={size}:r=12:d=0.6',
-             '-filter_complex', 'concat=n=2:v=1:a=0', '-threads', '1', '-c:v', 'mpeg4', source],
+             *inputs, '-filter_complex', f'concat=n={len(colors)}:v=1:a=0',
+             '-threads', '1', '-c:v', 'mpeg4', source],
             check=True, timeout=8)
         key = 'video'
     else:
@@ -93,14 +96,30 @@ def run_shared(args, env, ctl, wait, ui, fixture):
 
     ctl('launch', 'mosaic-stage-0-probe.desktop')
     window = wait(fixture)
+    for output in outputs:
+        wait(lambda: blue(output))
     ctl('window', 'fullscreen', *window[:2])
     wait(lambda: not decoder_pids(ui))
     ctl('window', 'close', *window[:2])
     wait(lambda: not fixture())
+    resumed = wait(lambda: decoder_pids(ui) or None)
+    assert len(resumed) == 1 and resumed.isdisjoint(restarted), resumed
+    arguments = Path(f'/proc/{next(iter(resumed))}/cmdline').read_bytes().split(b'\0')
+    assert b'-ss' in arguments, arguments
+    position = arguments[arguments.index(b'-ss') + 1]
+    assert position.endswith(b'us') and int(position[:-2]) >= 1_500_000, position
+
+    def green_before_red():
+        colors = [pixel(args, env, output) for output in outputs]
+        assert all(red < 185 for red, _, _ in colors), colors
+        return all(green >= 185 for _, green, _ in colors)
+
+    wait(green_before_red)
+    # After the resumed segment, the next cycle includes the red opening.
+    for output in outputs:
+        wait(lambda: 185 <= pixel(args, env, output)[0] <= 196)
     for output in outputs:
         wait(lambda: blue(output))
-    resumed = decoder_pids(ui)
-    assert len(resumed) == 1 and resumed.isdisjoint(restarted), resumed
 
     ctl('launch', 'mosaic-stage-0-probe.desktop')
     borderless = wait(fixture)

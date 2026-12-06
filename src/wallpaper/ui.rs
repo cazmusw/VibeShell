@@ -101,6 +101,9 @@ impl Playback {
 
     fn freeze_first(self: &Rc<Self>) {
         self.index.set(0);
+        if let Some(video) = self.video.borrow().as_ref() {
+            video.rewind();
+        }
         if let Some((first, _)) = self.frames.borrow().first() {
             self.picture.set_paintable(Some(first));
         }

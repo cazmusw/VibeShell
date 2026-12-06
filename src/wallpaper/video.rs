@@ -24,6 +24,9 @@ const INPUT_OPTIONS: &[&str] = &[
     "3000000",
 ];
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+// Position units are microseconds multiplied by FPS. Each complete frame
+// advances by this much, without rounding away fractional frame durations.
+const FRAME_TICKS: u64 = 1_000_000;
 const FFMPEG: &str = match option_env!("MOSAIC_FFMPEG") {
     Some(program) => program,
     None => "ffmpeg",
@@ -36,14 +39,21 @@ const FFPROBE: &str = match option_env!("MOSAIC_FFPROBE") {
 #[derive(Deserialize)]
 struct Probe {
     streams: Vec<Stream>,
+    format: Option<Format>,
 }
 
 #[derive(Deserialize)]
 struct Stream {
     width: u32,
     height: u32,
+    duration: Option<String>,
     #[serde(default)]
     side_data_list: Vec<SideData>,
+}
+
+#[derive(Deserialize)]
+struct Format {
+    duration: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +80,7 @@ pub(super) struct Clip {
     height: u32,
     fps: u32,
     looped: bool,
+    loop_ticks: Option<u64>,
     quality: Quality,
 }
 
@@ -130,7 +141,7 @@ impl Clip {
                     "-select_streams",
                     "V:0",
                     "-show_entries",
-                    "stream=width,height:stream_side_data=rotation",
+                    "stream=width,height,duration:stream_side_data=rotation:format=duration",
                     "-of",
                     "json",
                 ])
@@ -160,6 +171,23 @@ impl Clip {
             std::mem::swap(&mut width, &mut height);
         }
         let (width, height) = quality.dimensions(width, height);
+        let fps = fps.clamp(1, 24);
+        let loop_ticks = [
+            stream.duration.as_deref(),
+            description
+                .format
+                .as_ref()
+                .and_then(|format| format.duration.as_deref()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|duration| duration.parse::<f64>().ok())
+        .find(|duration| duration.is_finite() && *duration > 0.)
+        .map(|duration| {
+            (duration * f64::from(fps) * FRAME_TICKS as f64)
+                .round()
+                .max(1.) as u64
+        });
         let clip = Self {
             path,
             identity: FileIdentity {
@@ -169,12 +197,13 @@ impl Clip {
             },
             width,
             height,
-            fps: fps.clamp(1, 24),
+            fps,
             looped,
+            loop_ticks,
             quality,
         };
         let rgba = process::capture_bytes(
-            Command::new(FFMPEG).args(clip.arguments(false)),
+            Command::new(FFMPEG).args(clip.arguments(false, 0)),
             Duration::from_secs(4),
             clip.frame_size(),
         )?;
@@ -196,7 +225,16 @@ impl Clip {
         self.width as usize * self.height as usize * 4
     }
 
-    fn arguments(&self, playback: bool) -> Vec<OsString> {
+    fn next_frame(&self, position: u64) -> u64 {
+        let next = position.saturating_add(FRAME_TICKS);
+        if self.looped {
+            self.loop_ticks.map_or(0, |length| next % length)
+        } else {
+            next
+        }
+    }
+
+    fn arguments(&self, playback: bool, position: u64) -> Vec<OsString> {
         let mut args: Vec<OsString> = [
             "-nostdin",
             "-v",
@@ -212,7 +250,10 @@ impl Clip {
         .collect();
         if playback {
             args.push("-re".into());
-            if self.looped {
+            if position > 0 {
+                let micros = position / u64::from(self.fps);
+                args.extend(["-ss".into(), format!("{micros}us").into()]);
+            } else if self.looped {
                 args.extend(["-stream_loop".into(), "-1".into()]);
             }
         }
@@ -289,6 +330,10 @@ impl VideoOutput {
             self.player.sync();
         }
     }
+
+    pub(super) fn rewind(&self) {
+        self.player.position.set(0);
+    }
 }
 
 impl Drop for VideoOutput {
@@ -302,6 +347,7 @@ struct Player {
     outputs: RefCell<Vec<Weak<VideoOutput>>>,
     process: RefCell<Option<gio::Subprocess>>,
     ended: Cell<bool>,
+    position: Cell<u64>,
 }
 
 impl Player {
@@ -311,6 +357,7 @@ impl Player {
             outputs: RefCell::default(),
             process: RefCell::new(None),
             ended: Cell::new(false),
+            position: Cell::new(0),
         })
     }
 
@@ -334,7 +381,8 @@ impl Player {
         if self.ended.get() || self.process.borrow().is_some() {
             return;
         }
-        let argv = self.clip.arguments(true);
+        let position = self.position.get();
+        let argv = self.clip.arguments(true, position);
         let argv: Vec<_> = std::iter::once(OsStr::new(FFMPEG))
             .chain(argv.iter().map(OsString::as_os_str))
             .collect();
@@ -363,6 +411,7 @@ impl Player {
                     return;
                 }
                 let Ok((rgba, length, None)) = read else {
+                    process.force_exit();
                     break;
                 };
                 if length != size {
@@ -380,14 +429,24 @@ impl Player {
                         output.picture.set_paintable(Some(&texture));
                     }
                 }
+                player
+                    .position
+                    .set(player.clip.next_frame(player.position.get()));
             }
+            let _ = process.wait_future().await;
             if let Some(player) = weak.upgrade()
                 && player.process.borrow().as_ref() == Some(&process)
             {
                 player.process.borrow_mut().take();
-                player.ended.set(true);
-                if player.clip.looped {
-                    diagnostics::event("shell", "wallpaper_video_stream_ended", 1);
+                if player.clip.looped && position > 0 {
+                    // Finish the sought segment once, then loop the complete source.
+                    player.position.set(0);
+                    player.start();
+                } else {
+                    player.ended.set(true);
+                    if player.clip.looped {
+                        diagnostics::event("shell", "wallpaper_video_stream_ended", 1);
+                    }
                 }
             }
         });
