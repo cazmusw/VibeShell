@@ -16,6 +16,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
+    time::Duration,
 };
 
 type ItemContext = Rc<RefCell<Weak<Tab>>>;
@@ -74,8 +75,97 @@ async fn launch_windows_file(
         args.extend([std::ffi::OsStr::new(option), folder.as_os_str()]);
     }
     args.extend([std::ffi::OsStr::new("--"), path.as_os_str()]);
-    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
-    launcher.spawn(&args)?.wait_check_future().await
+    wait_for_windows_launcher(&args).await
+}
+
+async fn wait_for_windows_launcher(args: &[&std::ffi::OsStr]) -> Result<(), glib::Error> {
+    const STDERR_LIMIT: usize = 4096;
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::STDERR_PIPE);
+    let process = launcher.spawn(args)?;
+    let Some(stderr) = process.stderr_pipe() else {
+        return process.wait_check_future().await;
+    };
+    let output = Rc::new(RefCell::new(Vec::new()));
+    let tail = output.clone();
+    let mut reader = glib::spawn_future_local(async move {
+        while let Ok(bytes) = stderr
+            .read_bytes_future(STDERR_LIMIT, glib::Priority::DEFAULT)
+            .await
+        {
+            if bytes.is_empty() {
+                break;
+            }
+            let mut tail = tail.borrow_mut();
+            let overflow = (tail.len() + bytes.len()).saturating_sub(STDERR_LIMIT);
+            tail.drain(..overflow);
+            tail.extend_from_slice(&bytes);
+        }
+    });
+
+    let result = process.wait_check_future().await;
+    if result.is_err() {
+        // A descendant can still hold the pipe open after the launcher exits.
+        futures_lite::future::race(
+            async {
+                let _ = (&mut reader).await;
+            },
+            glib::timeout_future(Duration::from_millis(150)),
+        )
+        .await;
+    }
+    reader.abort();
+
+    result.map_err(|error| {
+        let output = String::from_utf8_lossy(&output.borrow()).into_owned();
+        let output: String = output
+            .chars()
+            .filter(|&ch| ch == '\n' || ch == '\t' || !ch.is_control())
+            .collect();
+        let output = output.trim();
+        if output.is_empty() {
+            return error;
+        }
+        let char_start = output.char_indices().rev().nth(639).map_or(0, |(i, _)| i);
+        let line_start = output.rmatch_indices('\n').nth(4).map_or(0, |(i, _)| i + 1);
+        let tail = output[char_start.max(line_start)..].trim_start();
+        glib::Error::with_domain(
+            error.domain(),
+            error.code(),
+            &format!("{}\n{tail}", error.message()),
+        )
+    })
+}
+
+#[cfg(test)]
+mod windows_launch_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn launcher_failure_includes_a_bounded_stderr_tail() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    let script = r"printf 'old-line\n%070000d\nSandbox could not open display\n' 0 >&2; exit 17";
+                    let error = wait_for_windows_launcher(&[
+                        OsStr::new("bash"),
+                        OsStr::new("-c"),
+                        OsStr::new(script),
+                    ])
+                    .await
+                    .unwrap_err();
+                    assert!(error.message().contains("17"), "{error}");
+                    assert!(
+                        error.message().contains("Sandbox could not open display"),
+                        "{error}"
+                    );
+                    assert!(!error.message().contains("old-line"));
+                    assert!(error.message().chars().count() < 1024);
+                });
+            })
+            .unwrap();
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -300,6 +390,7 @@ impl Tab {
         let notice = gtk::Label::new(None);
         notice.add_css_class("files-notice");
         notice.set_wrap(true);
+        notice.set_wrap_mode(pango::WrapMode::WordChar);
         notice.set_xalign(0.0);
         notice.set_selectable(true);
         notice.set_max_width_chars(60);
