@@ -235,9 +235,8 @@ impl Wallpapers {
     }
 
     fn can_animate(&self, name: &str, preference: &Preference) -> bool {
-        !self.reduced.get()
-            && !self.covered.borrow().contains(name)
-            && !(preference.pause_for_fullscreen_elsewhere && self.fullscreen.get())
+        let pause_all = preference.pause_for_fullscreen_elsewhere && self.fullscreen.get();
+        !(self.reduced.get() || self.covered.borrow().contains(name) || pause_all)
     }
 
     fn mount(
