@@ -289,10 +289,9 @@ impl Tab {
         empty.set_wrap(true);
         empty.set_justify(gtk::Justification::Center);
         let content = gtk::Stack::builder().vexpand(true).build();
-        content.add_named(
-            &file_scroller(&list, gtk::PolicyType::Automatic),
-            Some("details"),
-        );
+        let details = file_scroller(&list, gtk::PolicyType::External);
+        fit_table_columns(&list, &details.hadjustment());
+        content.add_named(&details, Some("details"));
         content.add_named(&file_scroller(&grid, gtk::PolicyType::Never), Some("icons"));
         content.add_named(&empty, Some("empty"));
         page.append(&content);
@@ -2265,6 +2264,164 @@ fn file_sorter(compare: fn(&FileEntry, &FileEntry) -> std::cmp::Ordering) -> gtk
         let b = b.downcast_ref::<glib::BoxedAnyObject>().expect("file row");
         compare(&a.borrow(), &b.borrow()).into()
     })
+}
+
+fn fit_table_columns(view: &gtk::ColumnView, viewport: &gtk::Adjustment) {
+    let mut child = view.first_child();
+    while let Some(widget) = child {
+        if widget.css_name() == "header" {
+            ellipsize_table_headers(&widget);
+            break;
+        }
+        child = widget.next_sibling();
+    }
+
+    let columns: Vec<_> = (0..view.columns().n_items() - 1)
+        .filter_map(|index| {
+            view.columns()
+                .item(index)
+                .and_downcast::<gtk::ColumnViewColumn>()
+        })
+        .collect();
+    let requested = Rc::new(RefCell::new(
+        columns
+            .iter()
+            .map(gtk::ColumnViewColumn::fixed_width)
+            .collect::<Vec<_>>(),
+    ));
+    let minimum: Vec<_> = columns
+        .iter()
+        .map(|column| {
+            let layout = view.create_pango_layout(column.title().as_deref());
+            // Header padding and the sort indicator need room in addition to the label.
+            layout.pixel_size().0 + 34
+        })
+        .collect();
+    let weak_columns: Vec<_> = columns
+        .iter()
+        .map(gtk::ColumnViewColumn::downgrade)
+        .collect();
+    let applying = Rc::new(Cell::new(false));
+    let weak_viewport = viewport.downgrade();
+    let layout = {
+        let requested = requested.clone();
+        let applying = applying.clone();
+        Rc::new(move |preferred: Option<usize>| {
+            let Some(viewport) = weak_viewport.upgrade() else {
+                return;
+            };
+            let width = viewport.page_size() as i32;
+            if width <= TABLE_RESIZE_MARGIN {
+                return;
+            }
+            let widths = bounded_table_widths(
+                &requested.borrow(),
+                &minimum,
+                width - TABLE_RESIZE_MARGIN,
+                preferred,
+            );
+            applying.set(true);
+            for (column, width) in weak_columns.iter().zip(widths) {
+                if let Some(column) = column.upgrade()
+                    && column.fixed_width() != width
+                {
+                    column.set_fixed_width(width);
+                }
+            }
+            applying.set(false);
+        })
+    };
+    for (index, column) in columns.iter().enumerate() {
+        let requested = requested.clone();
+        let applying = applying.clone();
+        let layout = layout.clone();
+        column.connect_fixed_width_notify(move |column| {
+            if !applying.get() {
+                requested.borrow_mut()[index] = column.fixed_width();
+                layout(Some(index));
+            }
+        });
+    }
+    let resize = layout.clone();
+    viewport.connect_page_size_notify(move |_| resize(None));
+    viewport.connect_value_changed(|viewport| {
+        if viewport.value() != 0. {
+            viewport.set_value(0.);
+        }
+    });
+    layout(None);
+}
+
+fn ellipsize_table_headers(widget: &gtk::Widget) {
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_tooltip_text(Some(&label.label()));
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        ellipsize_table_headers(&widget);
+    }
+}
+
+fn bounded_table_widths(
+    requested: &[i32],
+    minimum: &[i32],
+    available: i32,
+    preferred: Option<usize>,
+) -> Vec<i32> {
+    let minimum_total: i32 = minimum.iter().sum();
+    if available < minimum_total {
+        // On very narrow windows GTK ellipsizes the headers to fit these widths.
+        let mut used = 0;
+        let mut weight = 0;
+        return minimum
+            .iter()
+            .map(|width| {
+                weight += width;
+                let next = weight * available / minimum_total;
+                let column = next - used;
+                used = next;
+                column
+            })
+            .collect();
+    }
+
+    let mut budget = available - minimum_total;
+    let mut widths = minimum.to_vec();
+    for index in preferred
+        .into_iter()
+        .chain((0..minimum.len()).filter(|index| Some(*index) != preferred))
+    {
+        let extra = (requested[index].max(minimum[index]) - minimum[index]).min(budget);
+        widths[index] += extra;
+        budget -= extra;
+    }
+    widths
+}
+
+#[cfg(test)]
+mod table_width_tests {
+    use super::bounded_table_widths;
+
+    #[test]
+    fn resizing_reserves_space_for_other_headers() {
+        let requested = [400, 180, 90, 1000];
+        let minimum = [70, 100, 90, 70];
+        assert_eq!(
+            bounded_table_widths(&requested, &minimum, 500, Some(3)),
+            [70, 100, 90, 240]
+        );
+    }
+
+    #[test]
+    fn narrow_viewport_shrinks_headers_without_overflow() {
+        let requested = [400, 180, 90, 95];
+        let minimum = [70, 100, 90, 70];
+        let widths = bounded_table_widths(&requested, &minimum, 160, None);
+        assert_eq!(widths.iter().sum::<i32>(), 160);
+        assert!(widths.iter().zip(minimum).all(|(&width, min)| width < min));
+    }
 }
 
 fn details_column(

@@ -1,0 +1,83 @@
+--- a/include/view.h
++++ b/include/view.h
+@@ -193,6 +193,7 @@
+ 	bool was_minimized_by_show_desktop_action;
+ 	enum view_axis maximized;
+ 	bool fullscreen;
++	bool borderless_fullscreen; /* undecorated floating geometry covers an output */
+ 	bool tearing_hint;
+ 	enum lab_tristate force_tearing;
+ 	enum view_layer layer;
+--- a/src/view.c
++++ b/src/view.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "view.h"
+ #include <assert.h>
++#include <stdlib.h>
+ #include <strings.h>
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_keyboard_group.h>
+@@ -521,9 +522,29 @@
+ 		}
+ 	}
+ 
+-	if (new_outputs != view->outputs) {
++	bool borderless = false;
++	if (view->ssd_mode == LAB_SSD_MODE_NONE && view_is_floating(view)
++			&& output_is_usable(view->output)) {
++		struct wlr_box output_box;
++		struct wlr_box *geometry = &view->current;
++		wlr_output_layout_get_box(layout, view->output->wlr_output, &output_box);
++		/* Fractional output sizes may round one logical pixel differently. */
++		borderless = abs(geometry->x - output_box.x) <= 1
++			&& abs(geometry->y - output_box.y) <= 1
++			&& abs(geometry->x + geometry->width - output_box.x - output_box.width) <= 1
++			&& abs(geometry->y + geometry->height - output_box.y - output_box.height) <= 1;
++	}
++	bool coverage_changed = borderless != view->borderless_fullscreen;
++	view->borderless_fullscreen = borderless;
++	bool outputs_changed = new_outputs != view->outputs;
++	if (outputs_changed) {
+ 		view->outputs = new_outputs;
+ 		wl_signal_emit_mutable(&view->events.new_outputs, NULL);
++	}
++	if (coverage_changed) {
++		wl_signal_emit_mutable(&view->events.fullscreened, NULL);
++	}
++	if (outputs_changed || coverage_changed) {
+ 		desktop_update_top_layer_visibility();
+ 	}
+ }
+@@ -1647,6 +1668,7 @@
+ 	if (!view_is_floating(view)) {
+ 		view_apply_special_geometry(view);
+ 	}
++	view_update_outputs(view);
+ }
+ 
+ void
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -279,7 +279,8 @@
+ 		if (!output_is_usable(view->output)) {
+ 			continue;
+ 		}
+-		if (view->fullscreen && !(view->outputs & outputs_covered)) {
++		if ((view->fullscreen || view->borderless_fullscreen)
++				&& !(view->outputs & outputs_covered)) {
+ 			wlr_scene_node_set_enabled(
+ 				&view->output->layer_tree[top]->node, false);
+ 		}
+--- a/src/foreign-toplevel/wlr-foreign.c
++++ b/src/foreign-toplevel/wlr-foreign.c
+@@ -179,7 +179,8 @@
+ 	assert(wlr_toplevel->handle);
+ 
+ 	wlr_foreign_toplevel_handle_v1_set_fullscreen(wlr_toplevel->handle,
+-		wlr_toplevel->view->fullscreen);
++		wlr_toplevel->view->fullscreen ||
++		wlr_toplevel->view->borderless_fullscreen);
+ }
+ 
+ static void

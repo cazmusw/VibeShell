@@ -101,7 +101,10 @@
           tag = "0.20.3";
           hash = "sha256-L5PsNd/uiVGnU15DhWX/v9vKSkO4VhgOGV1HtcAzd5A=";
         };
-        patches = (old.patches or [ ]) ++ [ ./patches/labwc-force-close.patch ];
+        patches = (old.patches or [ ]) ++ [
+          ./patches/labwc-force-close.patch
+          ./patches/labwc-auto-fullscreen.patch
+        ];
         mesonFlags = [ "-Dxwayland=disabled" "-Dsystemd-session=disabled" ];
       });
       scaleCheck = pkgs.runCommand "mosaic-scale-smoke" {

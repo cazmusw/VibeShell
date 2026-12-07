@@ -40,12 +40,23 @@ pub async fn launch(path: &Path, grant: Option<&FolderAccess>) -> Result<(), gli
             tr("Выберите доступный для чтения локальный файл .exe."),
         ));
     }
-    let runner = glib::find_program_in_path("mosaic-umu-run").ok_or_else(|| {
-        glib::Error::new(
-            gio::IOErrorEnum::NotFound,
-            tr("Установите запуск Windows-приложений в песочнице через NIXOS-CONFIG."),
-        )
-    })?;
+    let runner = glib::find_program_in_path("mosaic-umu-run")
+        .or_else(|| {
+            // install.sh prepares the next system generation without changing
+            // the PATH inherited by existing graphical applications.
+            [
+                "/run/current-system/sw/bin/mosaic-umu-run",
+                "/nix/var/nix/profiles/system/sw/bin/mosaic-umu-run",
+            ]
+            .into_iter()
+            .find_map(glib::find_program_in_path)
+        })
+        .ok_or_else(|| {
+            glib::Error::new(
+                gio::IOErrorEnum::NotFound,
+                tr("Установите запуск Windows-приложений в песочнице через NIXOS-CONFIG."),
+            )
+        })?;
     let mut args = vec![runner.as_os_str()];
     if let Some(grant) = grant {
         let (option, folder) = match grant {

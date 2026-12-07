@@ -243,7 +243,6 @@ struct Preferences {
     window: gtk::ApplicationWindow,
     pages: gtk::Stack,
     appearance: Appearance,
-    borderless_apps: gtk::TextBuffer,
     dock_edge: gtk::DropDown,
     preferred: gtk::Entry,
     current_output_only: gtk::Switch,
@@ -1301,8 +1300,6 @@ impl View {
     fn sync_full_preferences(&self, p: &Preferences, s: &Settings) {
         p.error.set_visible(false);
         p.appearance.sync(s);
-        p.borderless_apps
-            .set_text(&s.general.borderless_fullscreen_apps.join("\n"));
         p.dock_edge.set_selected(match s.dock.edge {
             DockEdge::Bottom => 0,
             DockEdge::Left => 1,
@@ -3122,46 +3119,6 @@ impl View {
         reduced.set_sensitive(!managed);
         general.append(&reduced);
 
-        let borderless = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        borderless.set_sensitive(!managed);
-        let borderless_title = "Полноэкранные приложения без рамки";
-        let heading = label(borderless_title);
-        heading.add_css_class("heading");
-        borderless.append(&heading);
-        let help = label(
-            "Панель и Dock скрываются, а видеообои приостанавливаются, пока приложение из списка активно. Укажите по одному app ID из shellctl windows на строку. Суффикс .desktop необязателен.",
-        );
-        help.set_wrap(true);
-        borderless.append(&help);
-        let app_ids = gtk::TextView::new();
-        app_ids.update_property(&[gtk::accessible::Property::Label(borderless_title)]);
-        let borderless_apps = app_ids.buffer();
-        let list = gtk::ScrolledWindow::builder()
-            .min_content_height(80)
-            .has_frame(true)
-            .child(&app_ids)
-            .build();
-        borderless.append(&list);
-        let apply = gtk::Button::with_label("Применить");
-        apply.set_halign(gtk::Align::Start);
-        let weak = Rc::downgrade(self);
-        let buffer = borderless_apps.clone();
-        apply.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-                let ids = text
-                    .lines()
-                    .map(str::trim)
-                    .filter(|id| !id.is_empty())
-                    .map(|id| toml::Value::String(id.into()))
-                    .collect();
-                let value = toml::Value::Array(ids);
-                view.change(&format!("general.borderless_fullscreen_apps={value}"));
-            }
-        });
-        borderless.append(&apply);
-        general.append(&borderless);
-
         let close = gtk::Button::with_label("Завершить оболочку");
         close.set_halign(gtk::Align::Start);
         let app = self.app.downgrade();
@@ -3388,7 +3345,6 @@ impl View {
             window: window.clone(),
             pages,
             appearance,
-            borderless_apps,
             dock_edge,
             preferred,
             current_output_only,
