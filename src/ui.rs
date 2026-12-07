@@ -2121,10 +2121,7 @@ impl View {
         let borderless = &settings.general.borderless_fullscreen_apps;
         let shell_surfaces_hidden =
             |output: &str| desktop::shell_surfaces_hidden(&windows, borderless, output, only);
-        let fullscreen = |window: &desktop::Window| {
-            !window.minimized
-                && (window.fullscreen || (window.active && borderless.contains(&window.app_id)))
-        };
+        let fullscreen = |window: &desktop::Window| window.covers_fullscreen(borderless);
         self.wallpapers.set_visibility(
             settings.general.reduced_motion,
             windows.iter().any(fullscreen),
@@ -3132,7 +3129,7 @@ impl View {
         heading.add_css_class("heading");
         borderless.append(&heading);
         let help = label(
-            "Панель и Dock скрываются, пока приложение из списка активно. Укажите по одному app ID из shellctl windows на строку.",
+            "Панель и Dock скрываются, а видеообои приостанавливаются, пока приложение из списка активно. Укажите по одному app ID из shellctl windows на строку. Суффикс .desktop необязателен.",
         );
         help.set_wrap(true);
         borderless.append(&help);
@@ -3601,10 +3598,16 @@ pub fn run(
                     let _ = reply.try_send(Ok(view.dialog_info()));
                 }
                 Command::Dock(hint, reply) => {
-                    let result = view.resolve_dock(&hint).map(|target| {
+                    let result = view.resolve_dock(&hint).and_then(|target| {
                         view.close_dialog();
                         view.release_dock_focus();
-                        target.dock.show(true);
+                        if target.dock.show(true) {
+                            Ok(())
+                        } else {
+                            Err(ApiError::Conflict(
+                                "Dock is hidden during fullscreen".into(),
+                            ))
+                        }
                     });
                     let _ = reply.try_send(result);
                 }

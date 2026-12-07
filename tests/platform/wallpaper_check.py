@@ -1,7 +1,9 @@
 """Exercise per-output background surfaces and animation on private Wayland outputs."""
+import json
 import struct
 import subprocess
 import time
+import tomllib
 import zlib
 from pathlib import Path
 
@@ -74,6 +76,17 @@ def decoder_pids(ui):
 def run_shared(args, env, ctl, wait, ui, fixture):
     outputs = ('HEADLESS-1', 'HEADLESS-2')
 
+    def output_for(window):
+        rows = (line.split('\t') for line in ctl('window-outputs').stdout.splitlines())
+        return next((row[2] for row in rows if row[:2] == window[:2] and len(row) == 3), None)
+
+    def visible_panels():
+        return {output['connector'] for output in tomllib.loads(ctl('outputs').stdout)['outputs']
+                if output['panel_mapped']}
+
+    def dock_visible():
+        return tomllib.loads(ctl('dock', 'state').stdout)['visible']
+
     def blue(output):
         red, green, value = pixel(args, env, output)
         return red < 5 and green < 5 and 185 <= value <= 196
@@ -96,12 +109,18 @@ def run_shared(args, env, ctl, wait, ui, fixture):
 
     ctl('launch', 'mosaic-stage-0-probe.desktop')
     window = wait(fixture)
+    covered = wait(lambda: output_for(window))
+    ctl('config', 'set', f'dock.preferred_output="{covered}"')
     for output in outputs:
         wait(lambda: blue(output))
     ctl('window', 'fullscreen', *window[:2])
     wait(lambda: not decoder_pids(ui))
+    wait(lambda: visible_panels() == set(outputs) - {covered} and not dock_visible())
+    assert ctl('dock', 'show', covered, ok=False).returncode != 0
+    assert not dock_visible()
     ctl('window', 'close', *window[:2])
     wait(lambda: not fixture())
+    wait(lambda: visible_panels() == set(outputs) and dock_visible())
     resumed = wait(lambda: decoder_pids(ui) or None)
     assert len(resumed) == 1 and resumed.isdisjoint(restarted), resumed
     arguments = Path(f'/proc/{next(iter(resumed))}/cmdline').read_bytes().split(b'\0')
@@ -123,10 +142,17 @@ def run_shared(args, env, ctl, wait, ui, fixture):
 
     ctl('launch', 'mosaic-stage-0-probe.desktop')
     borderless = wait(fixture)
-    ctl('config', 'set', f'general.borderless_fullscreen_apps=[{borderless[2]}]')
+    covered = wait(lambda: output_for(borderless))
+    ctl('config', 'set', f'dock.preferred_output="{covered}"')
+    rule = json.dumps(json.loads(borderless[2]) + '.desktop')
+    ctl('config', 'set', f'general.borderless_fullscreen_apps=[{rule}]')
     wait(lambda: not decoder_pids(ui))
+    wait(lambda: visible_panels() == set(outputs) - {covered} and not dock_visible())
+    assert ctl('dock', 'show', covered, ok=False).returncode != 0
+    assert not dock_visible()
     ctl('config', 'set', 'general.borderless_fullscreen_apps=[]')
     ctl('window', 'close', *borderless[:2])
+    wait(lambda: visible_panels() == set(outputs) and dock_visible())
     for output in outputs:
         wait(lambda: blue(output))
 

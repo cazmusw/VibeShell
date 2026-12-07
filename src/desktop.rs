@@ -19,6 +19,16 @@ impl Window {
     pub fn on_output(&self, output: &str, single_output: bool) -> bool {
         self.outputs.iter().any(|name| name == output) || (single_output && self.outputs.is_empty())
     }
+
+    pub fn covers_fullscreen(&self, borderless_apps: &[String]) -> bool {
+        let id = self.app_id.strip_suffix(".desktop").unwrap_or(&self.app_id);
+        !self.minimized
+            && (self.fullscreen
+                || (self.active
+                    && borderless_apps
+                        .iter()
+                        .any(|rule| rule.strip_suffix(".desktop").unwrap_or(rule) == id)))
+    }
 }
 
 pub fn shell_surfaces_hidden(
@@ -27,11 +37,13 @@ pub fn shell_surfaces_hidden(
     output: &str,
     single_output: bool,
 ) -> bool {
+    // Labwc hides its top layer for visible native fullscreen windows
+    // without focus. Foreign toplevels also report fullscreen state on
+    // other workspaces, so only unmap explicitly for a focused window.
     windows.iter().any(|window| {
         window.active
-            && !window.minimized
+            && window.covers_fullscreen(borderless_apps)
             && window.on_output(output, single_output)
-            && (window.fullscreen || borderless_apps.contains(&window.app_id))
     })
 }
 

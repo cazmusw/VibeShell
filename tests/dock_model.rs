@@ -88,15 +88,16 @@ fn popup_drag_and_keyboard_hold_prevent_hiding() {
     }
 }
 #[test]
-fn fullscreen_hides_and_explicit_show_can_reveal() {
+fn fullscreen_hides_even_when_dock_is_held_or_explicitly_shown() {
     let mut d = AutoHide::new(false, 150, 700, 0);
+    d.event(Event::Keyboard(true), 0);
     d.event(Event::Fullscreen(true), 10);
     assert!(!d.visible);
     d.event(Event::EdgeEnter, 20);
     d.event(Event::Timer, 1000);
     assert!(!d.visible);
     d.event(Event::Show, 1100);
-    assert!(d.visible);
+    assert!(!d.visible);
     d.event(Event::Enter, 1150);
     d.event(Event::Leave, 1200);
     d.event(Event::Timer, 1900);

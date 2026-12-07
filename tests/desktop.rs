@@ -149,6 +149,13 @@ fn borderless_app_rules_hide_shell_surfaces_only_where_the_window_is_active() {
         shell_surfaces_hidden(std::slice::from_ref(w), apps, output, single)
     };
     assert!(hidden(&window, &rules, "DP-1", false));
+    assert!(hidden(
+        &window,
+        &["steam_app_123.desktop".into()],
+        "DP-1",
+        false
+    ));
+    assert!(window.covers_fullscreen(&["steam_app_123.desktop".into()]));
     assert!(!hidden(&window, &rules, "DP-2", false));
     assert!(!hidden(&window, &[], "DP-1", false));
     assert!(!hidden(&window, &["steam_app_12".into()], "DP-1", false));

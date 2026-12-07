@@ -486,12 +486,18 @@ impl Dock {
     pub fn fullscreen(&self, value: bool) {
         if self.0.model.borrow().fullscreen != value {
             self.0.event(Event::Fullscreen(value));
+            if value {
+                self.release_focus();
+            }
         }
     }
     pub fn menu(&self, value: bool) {
         self.0.event(Event::Menu(value));
     }
-    pub fn show(&self, focus: bool) {
+    pub fn show(&self, focus: bool) -> bool {
+        if self.0.model.borrow().fullscreen {
+            return false;
+        }
         self.0.event(Event::Show);
         if focus {
             self.0.window.set_keyboard_mode(KeyboardMode::Exclusive);
@@ -500,6 +506,7 @@ impl Dock {
                 b.button.grab_focus();
             }
         }
+        true
     }
     pub fn update(
         &self,

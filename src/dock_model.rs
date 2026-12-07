@@ -23,7 +23,6 @@ pub struct AutoHide {
     menu: bool,
     drag: bool,
     keyboard: bool,
-    forced: bool,
     show_delay: u64,
     hide_delay: u64,
     pending: Option<bool>,
@@ -40,7 +39,6 @@ impl AutoHide {
             menu: false,
             drag: false,
             keyboard: false,
-            forced: false,
             show_delay: show,
             hide_delay: hide,
             pending: None,
@@ -66,22 +64,17 @@ impl AutoHide {
         }
     }
     fn reconcile(&mut self, now: u64) {
-        if self.held() {
-            self.visible = true;
-            self.clear();
-            return;
-        }
-        if self.fullscreen && !self.forced {
+        if self.fullscreen {
             self.visible = false;
             self.clear();
             return;
         }
-        if !self.enabled && !self.fullscreen {
+        if self.held() || !self.enabled {
             self.visible = true;
             self.clear();
             return;
         }
-        if self.inside || self.edge && !self.fullscreen {
+        if self.inside || self.edge {
             if self.visible || self.inside {
                 self.visible = true;
                 self.clear();
@@ -97,29 +90,20 @@ impl AutoHide {
     pub fn event(&mut self, event: Event, now: u64) {
         match event {
             Event::Enter => self.inside = true,
-            Event::Leave => {
-                self.inside = false;
-                self.forced = false;
-            }
+            Event::Leave => self.inside = false,
             Event::EdgeEnter => self.edge = !self.fullscreen,
             Event::EdgeLeave => self.edge = false,
             Event::Menu(value) => self.menu = value,
             Event::Drag(value) => self.drag = value,
-            Event::Keyboard(value) => {
-                self.keyboard = value;
-                if !value {
-                    self.forced = false;
-                }
-            }
+            Event::Keyboard(value) => self.keyboard = value,
             Event::Fullscreen(value) => {
                 self.fullscreen = value;
-                self.forced = false;
                 if value {
                     self.edge = false;
+                    self.inside = false;
                 }
             }
             Event::Show => {
-                self.forced = true;
                 self.visible = true;
                 self.clear();
             }
@@ -128,9 +112,6 @@ impl AutoHide {
                     let show = self.pending.unwrap_or(false);
                     self.clear();
                     self.visible = show;
-                    if !show {
-                        self.forced = false;
-                    }
                 }
             }
         }
