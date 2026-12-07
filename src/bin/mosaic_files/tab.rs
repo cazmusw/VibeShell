@@ -2213,7 +2213,16 @@ fn file_list(
     view.append_column(&size);
     // GTK allocates spare width only to expanding columns and reserves the
     // final column's outer edge, so keep a flexible column after the data.
-    let spare = gtk::ColumnViewColumn::new(None, None::<gtk::ListItemFactory>);
+    let spare_factory = gtk::SignalListItemFactory::new();
+    let spare_context = context.clone();
+    spare_factory.connect_setup(move |_, item| {
+        if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
+            let empty = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            connect_item_actions(item, &empty, &spare_context);
+            item.set_child(Some(&empty));
+        }
+    });
+    let spare = gtk::ColumnViewColumn::new(None, Some(spare_factory));
     spare.set_fixed_width(TABLE_RESIZE_MARGIN);
     spare.set_expand(true);
     view.append_column(&spare);
