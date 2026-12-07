@@ -2429,30 +2429,6 @@ fn bounded_table_widths(
     widths
 }
 
-#[cfg(test)]
-mod table_width_tests {
-    use super::bounded_table_widths;
-
-    #[test]
-    fn resizing_reserves_space_for_other_headers() {
-        let requested = [400, 180, 90, 1000];
-        let minimum = [70, 100, 90, 70];
-        assert_eq!(
-            bounded_table_widths(&requested, &minimum, 500, Some(3)),
-            [70, 100, 90, 240]
-        );
-    }
-
-    #[test]
-    fn narrow_viewport_shrinks_headers_without_overflow() {
-        let requested = [400, 180, 90, 95];
-        let minimum = [70, 100, 90, 70];
-        let widths = bounded_table_widths(&requested, &minimum, 160, None);
-        assert_eq!(widths.iter().sum::<i32>(), 160);
-        assert!(widths.iter().zip(minimum).all(|(&width, min)| width < min));
-    }
-}
-
 fn details_column(
     title: &str,
     width: i32,
@@ -2535,4 +2511,28 @@ fn size_column(context: &ItemContext) -> gtk::ColumnViewColumn {
     column.set_fixed_width(SIZE_WIDTH);
     column.set_resizable(true);
     column
+}
+
+#[cfg(test)]
+mod table_width_tests {
+    use super::bounded_table_widths;
+
+    #[test]
+    fn resizing_reserves_space_for_other_headers() {
+        let requested = [400, 180, 90, 1000];
+        let minimum = [70, 100, 90, 70];
+        assert_eq!(
+            bounded_table_widths(&requested, &minimum, 500, Some(3)),
+            [70, 100, 90, 240]
+        );
+    }
+
+    #[test]
+    fn narrow_viewport_shrinks_headers_without_overflow() {
+        let requested = [400, 180, 90, 95];
+        let minimum = [70, 100, 90, 70];
+        let widths = bounded_table_widths(&requested, &minimum, 160, None);
+        assert_eq!(widths.iter().sum::<i32>(), 160);
+        assert!(widths.iter().zip(minimum).all(|(&width, min)| width < min));
+    }
 }
