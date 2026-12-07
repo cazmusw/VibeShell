@@ -22,6 +22,7 @@ type ItemContext = Rc<RefCell<Weak<Tab>>>;
 const MODIFIED_WIDTH: i32 = 155;
 const ATTRIBUTES_WIDTH: i32 = 140;
 const SIZE_WIDTH: i32 = 96;
+const TABLE_RESIZE_MARGIN: i32 = 8;
 
 #[derive(Clone, Copy)]
 enum ItemAction {
@@ -271,8 +272,9 @@ impl Tab {
             - 3
             - MODIFIED_WIDTH
             - ATTRIBUTES_WIDTH
-            - SIZE_WIDTH)
-            .clamp(150, 390);
+            - SIZE_WIDTH
+            - TABLE_RESIZE_MARGIN)
+            .max(150);
         let (list, selection, size_sorter) = file_list(&filtered, &item_context, name_width);
         let grid = gtk::GridView::new(
             Some(selection.clone()),
@@ -2209,6 +2211,33 @@ fn file_list(
     });
     size.set_sorter(Some(&size_sorter));
     view.append_column(&size);
+    // GTK allocates spare width only to expanding columns and reserves the
+    // final column's outer edge, so keep a flexible column after the data.
+    let spare = gtk::ColumnViewColumn::new(None, None::<gtk::ListItemFactory>);
+    spare.set_fixed_width(TABLE_RESIZE_MARGIN);
+    spare.set_expand(true);
+    view.append_column(&spare);
+    let column_count = view.columns().n_items();
+    let column_view = view.downgrade();
+    let spare_column = spare.downgrade();
+    view.columns()
+        .connect_items_changed(move |columns, _, _, _| {
+            let last = column_count - 1;
+            if columns.n_items() != column_count {
+                return;
+            }
+            let (Some(view), Some(spare)) = (column_view.upgrade(), spare_column.upgrade()) else {
+                return;
+            };
+            if columns
+                .item(last)
+                .and_downcast::<gtk::ColumnViewColumn>()
+                .as_ref()
+                != Some(&spare)
+            {
+                glib::idle_add_local_once(move || view.insert_column(last, &spare));
+            }
+        });
     view.sort_by_column(Some(&name), gtk::SortType::Ascending);
     let sorters = gtk::MultiSorter::new();
     sorters.append(file_sorter(|a, b| b.is_directory.cmp(&a.is_directory)));
