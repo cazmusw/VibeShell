@@ -210,7 +210,8 @@ impl Tab {
         toolbar.append(&refresh);
         toolbar.append(&address.widget);
         toolbar.append(&empty_trash);
-        page.append(&toolbar);
+        let toolbar_viewport = compact_toolbar(&toolbar, &[&forward, &refresh], 340);
+        page.append(&toolbar_viewport);
 
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         actions.add_css_class("files-actions");
@@ -226,6 +227,7 @@ impl Tab {
             .tooltip_text(tr("Введите имя файла или папки и нажмите Enter."))
             .hexpand(true)
             .build();
+        search.set_width_chars(0);
         actions.append(&create);
         actions.append(&rename);
         actions.append(&trash);
@@ -241,7 +243,9 @@ impl Tab {
         view_mode.set_tooltip_text(Some(tr("Вид папки (Ctrl+1 / Ctrl+2)")));
         view_mode.update_property(&[gtk::accessible::Property::Label(tr("Вид папки"))]);
         actions.append(&view_mode);
-        page.append(&actions);
+        let actions_viewport =
+            compact_toolbar(&actions, &[&rename, &trash, &cut, &copy, &paste], 550);
+        page.append(&actions_viewport);
 
         let notice = gtk::Label::new(None);
         notice.add_css_class("files-notice");
@@ -2057,6 +2061,26 @@ fn file_scroller(
         .build()
 }
 
+fn compact_toolbar(
+    toolbar: &gtk::Box,
+    secondary: &[&gtk::Button],
+    breakpoint: i32,
+) -> gtk::ScrolledWindow {
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::External)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .child(toolbar)
+        .build();
+    let secondary: Vec<_> = secondary.iter().map(|button| button.downgrade()).collect();
+    scroll.hadjustment().connect_page_size_notify(move |width| {
+        let expanded = width.page_size() >= f64::from(breakpoint);
+        for button in secondary.iter().filter_map(glib::WeakRef::upgrade) {
+            button.set_visible(expanded);
+        }
+    });
+    scroll
+}
+
 pub(crate) fn unparent_popup(popup: &gtk::Popover) {
     let popup = popup.clone();
     glib::idle_add_local_once(move || {
@@ -2343,7 +2367,12 @@ fn fit_table_columns(view: &gtk::ColumnView, viewport: &gtk::Adjustment) {
         });
     }
     let resize = layout.clone();
-    viewport.connect_page_size_notify(move |_| resize(None));
+    viewport.connect_page_size_notify(move |_| {
+        // The adjustment is updated during GTK allocation. Change widths
+        // afterwards so GTK schedules another layout with the new sizes.
+        let resize = resize.clone();
+        glib::idle_add_local_once(move || resize(None));
+    });
     viewport.connect_value_changed(|viewport| {
         if viewport.value() != 0. {
             viewport.set_value(0.);
