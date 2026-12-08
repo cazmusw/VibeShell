@@ -7,11 +7,6 @@ use std::{
     time::Duration,
 };
 
-pub enum FolderAccess {
-    ReadOnly(PathBuf),
-    ReadWrite(PathBuf),
-}
-
 pub fn executable(file: &gio::File) -> Option<PathBuf> {
     file.path().filter(|path| {
         path.extension()
@@ -19,7 +14,7 @@ pub fn executable(file: &gio::File) -> Option<PathBuf> {
     })
 }
 
-pub async fn launch(path: &Path, grant: Option<&FolderAccess>) -> Result<(), glib::Error> {
+pub async fn launch(path: &Path) -> Result<(), glib::Error> {
     if rustix::process::geteuid().is_root() {
         return Err(glib::Error::new(
             gio::IOErrorEnum::PermissionDenied,
@@ -45,8 +40,8 @@ pub async fn launch(path: &Path, grant: Option<&FolderAccess>) -> Result<(), gli
             // install.sh prepares the next system generation without changing
             // the PATH inherited by existing graphical applications.
             [
-                "/run/current-system/sw/bin/mosaic-umu-run",
                 "/nix/var/nix/profiles/system/sw/bin/mosaic-umu-run",
+                "/run/current-system/sw/bin/mosaic-umu-run",
             ]
             .into_iter()
             .find_map(glib::find_program_in_path)
@@ -54,18 +49,14 @@ pub async fn launch(path: &Path, grant: Option<&FolderAccess>) -> Result<(), gli
         .ok_or_else(|| {
             glib::Error::new(
                 gio::IOErrorEnum::NotFound,
-                tr("Установите запуск Windows-приложений в песочнице через NIXOS-CONFIG."),
+                tr("Установите запуск Windows-приложений через Proton из NIXOS-CONFIG."),
             )
         })?;
-    let mut args = vec![runner.as_os_str()];
-    if let Some(grant) = grant {
-        let (option, folder) = match grant {
-            FolderAccess::ReadOnly(folder) => ("--read-only", folder),
-            FolderAccess::ReadWrite(folder) => ("--read-write", folder),
-        };
-        args.extend([std::ffi::OsStr::new(option), folder.as_os_str()]);
-    }
-    args.extend([std::ffi::OsStr::new("--"), path.as_os_str()]);
+    let args = [
+        runner.as_os_str(),
+        std::ffi::OsStr::new("--"),
+        path.as_os_str(),
+    ];
     wait_for_windows_launcher(&args).await
 }
 

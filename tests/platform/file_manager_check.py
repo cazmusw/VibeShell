@@ -1083,7 +1083,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(420, 264, settle=.2)
     click(420, 264)
     time.sleep(.65)
-    assert not windows_log.exists(), "A missing sandbox must never fall back to plain UMU"
+    assert not windows_log.exists(), "A missing Mosaic launcher must never fall back to unconfigured UMU"
     control("w")
     assert app.wait(timeout=5) == 0
 

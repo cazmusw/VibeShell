@@ -33,6 +33,7 @@
 Не удалось прочитать или записать файл. Проверьте права и свободное место.	Could not read or write the file. Check permissions and available disk space.
 Архив повреждён или не является ZIP.	The archive is damaged or is in a format other than ZIP.
 Превышен допустимый размер или число объектов.	The size or item count exceeds the limit.
+Недостаточно свободного места для операции с архивом.	There is not enough free disk space for the archive operation.
 Путь, ссылка или специальный файл не подходит для этой операции.	The operation cannot use this path, link, or special file.
 Формат записи, имя файла или шифрование не поддерживается.	The archive entry format, filename, or encryption is unsupported.
 Не удалось выполнить операцию с архивом	Could not finish the archive operation

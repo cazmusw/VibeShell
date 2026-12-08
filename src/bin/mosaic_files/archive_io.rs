@@ -1,4 +1,4 @@
-use rustix::fs::{CWD, Mode, OFlags, RenameFlags, open, renameat_with};
+use rustix::fs::{CWD, Mode, OFlags, RenameFlags, open, renameat_with, statvfs};
 use std::{
     collections::HashSet,
     fs::{self, File, OpenOptions},
@@ -16,9 +16,6 @@ use zip::{
     write::SimpleFileOptions,
 };
 
-const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-const MAX_OPEN_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MEMBERS: usize = 4096;
 const STAGING_PREFIX: &str = ".mosaic-archive-";
 
@@ -30,6 +27,7 @@ pub enum Error {
     Io,
     Invalid,
     Limit,
+    NoSpace,
     UnsafePath,
     Unsupported,
 }
@@ -38,6 +36,7 @@ impl From<io::Error> for Error {
     fn from(error: io::Error) -> Self {
         match error.kind() {
             io::ErrorKind::AlreadyExists => Self::Conflict,
+            io::ErrorKind::StorageFull => Self::NoSpace,
             _ => Self::Io,
         }
     }
@@ -102,16 +101,12 @@ fn visit(
 ) -> Result<(), Error> {
     check_cancel(cancel)?;
     let file = regular_file(path)?;
-    if file.metadata()?.len() > MAX_ARCHIVE_BYTES {
-        return Err(Error::Limit);
-    }
     let mut zip = ZipIterable::try_new(BufReader::new(file), Config::default())?
         .enforce_header_consistency(true);
     if zip.len() > MAX_MEMBERS {
         return Err(Error::Limit);
     }
     let mut names = HashSet::new();
-    let mut total = 0;
     let entries = zip.files()?;
     while let Some(entry) = entries.next() {
         check_cancel(cancel)?;
@@ -144,7 +139,6 @@ fn visit(
             return Err(Error::Conflict);
         }
         let size = entry.size();
-        total = add_bytes(total, size, MAX_TOTAL_BYTES)?;
         member(
             Member {
                 path,
@@ -158,11 +152,9 @@ fn visit(
     Ok(())
 }
 
-fn add_bytes(current: u64, additional: u64, max: u64) -> Result<u64, Error> {
-    current
-        .checked_add(additional)
-        .filter(|&sum| sum <= max)
-        .ok_or(Error::Limit)
+fn available_bytes(path: &Path) -> Result<u64, Error> {
+    let space = statvfs(path).map_err(io::Error::from)?;
+    Ok(space.f_bavail.saturating_mul(space.f_frsize))
 }
 
 pub fn list(path: &Path, cancel: &AtomicBool) -> Result<Vec<Member>, Error> {
@@ -192,7 +184,10 @@ fn copy(
                 Err(Error::Changed)
             };
         }
-        copied = add_bytes(copied, count as u64, expected)?;
+        copied = copied
+            .checked_add(count as u64)
+            .filter(|&total| total <= expected)
+            .ok_or(Error::Changed)?;
         output.write_all(&buffer[..count])?;
     }
 }
@@ -235,7 +230,9 @@ pub fn unpack(path: &Path, directory: &Path, cancel: &AtomicBool) -> Result<Path
     let staged = tempfile::Builder::new()
         .prefix(STAGING_PREFIX)
         .tempdir_in(directory)?;
+    let mut available = available_bytes(staged.path())?;
     visit(path, cancel, |member, entry, reader| {
+        available = available.checked_sub(member.size).ok_or(Error::NoSpace)?;
         unpack_member(
             &staged.path().join(&member.path),
             &member,
@@ -254,12 +251,19 @@ pub fn unpack(path: &Path, directory: &Path, cancel: &AtomicBool) -> Result<Path
 pub fn stage_member(
     path: &Path,
     selected: &Member,
+    cache: &Path,
     cancel: &AtomicBool,
 ) -> Result<(TempDir, PathBuf), Error> {
-    if selected.directory || selected.size > MAX_OPEN_BYTES {
-        return Err(Error::Limit);
+    if selected.directory {
+        return Err(Error::UnsafePath);
     }
-    let temp = tempfile::Builder::new().prefix(STAGING_PREFIX).tempdir()?;
+    fs::create_dir_all(cache)?;
+    let temp = tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(cache)?;
+    if selected.size > available_bytes(temp.path())? {
+        return Err(Error::NoSpace);
+    }
     let target = temp
         .path()
         .join(selected.path.file_name().ok_or(Error::UnsafePath)?);
@@ -284,7 +288,6 @@ struct Pack<'a> {
     zip: ZipWriter<File>,
     cancel: &'a AtomicBool,
     count: usize,
-    size: u64,
 }
 
 impl Pack<'_> {
@@ -308,10 +311,11 @@ impl Pack<'_> {
         } else if metadata.is_file() {
             let mut file = regular_file(source)?;
             let size = file.metadata()?.len();
-            self.size = add_bytes(self.size, size, MAX_TOTAL_BYTES)?;
             self.zip.start_file(
                 name,
-                options.compression_method(CompressionMethod::Deflated),
+                options
+                    .compression_method(CompressionMethod::Deflated)
+                    .large_file(true),
             )?;
             copy(&mut file, &mut self.zip, size, self.cancel)?;
         } else {
@@ -340,7 +344,6 @@ pub fn pack(sources: &[PathBuf], destination: &Path, cancel: &AtomicBool) -> Res
         zip: ZipWriter::new(staged.reopen()?),
         cancel,
         count: 0,
-        size: 0,
     };
     for source in sources {
         let name = source
@@ -350,9 +353,6 @@ pub fn pack(sources: &[PathBuf], destination: &Path, cancel: &AtomicBool) -> Res
         pack.add(source, name)?;
     }
     pack.zip.finish()?;
-    if staged.as_file().metadata()?.len() > MAX_ARCHIVE_BYTES {
-        return Err(Error::Limit);
-    }
     check_cancel(cancel)?;
     staged
         .persist_noclobber(destination)
@@ -380,7 +380,7 @@ mod tests {
         );
         let entries = list(&archive, &cancel).unwrap();
         let entry = entries.iter().find(|item| !item.directory).unwrap();
-        let (_copy, opened) = stage_member(&archive, entry, &cancel).unwrap();
+        let (_copy, opened) = stage_member(&archive, entry, temp.path(), &cancel).unwrap();
         assert_eq!(fs::read_to_string(opened).unwrap(), "Mosaic ZIP");
 
         let unpacked = unpack(&archive, temp.path(), &cancel).unwrap();
@@ -390,6 +390,21 @@ mod tests {
         fs::write(&file, "existing content").unwrap();
         assert_eq!(unpack(&archive, temp.path(), &cancel), Err(Error::Conflict));
         assert_eq!(fs::read_to_string(file).unwrap(), "existing content");
+    }
+
+    #[test]
+    fn opens_entries_larger_than_the_previous_preview_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("large.bin");
+        let size = 65 * 1024 * 1024;
+        File::create(&source).unwrap().set_len(size).unwrap();
+        let archive = temp.path().join("large.zip");
+        let cancel = AtomicBool::new(false);
+        pack(&[source], &archive, &cancel).unwrap();
+        let entries = list(&archive, &cancel).unwrap();
+        assert_eq!(entries[0].size, size);
+        let (_copy, opened) = stage_member(&archive, &entries[0], temp.path(), &cancel).unwrap();
+        assert_eq!(opened.metadata().unwrap().len(), size);
     }
 
     #[test]

@@ -27,7 +27,6 @@ const TABLE_RESIZE_MARGIN: i32 = 8;
 #[derive(Clone, Copy)]
 enum ItemAction {
     Open,
-    OpenWindowsWithFolder,
     OpenTab,
     Terminal,
     Pack,
@@ -45,7 +44,6 @@ impl ItemAction {
         matches!(
             self,
             Self::OpenTab
-                | Self::OpenWindowsWithFolder
                 | Self::Terminal
                 | Self::OpenAsAdministrator
                 | Self::ToggleBookmark
@@ -57,7 +55,6 @@ impl ItemAction {
     fn menu_icon(self) -> &'static str {
         match self {
             Self::Open => "document-open-symbolic",
-            Self::OpenWindowsWithFolder => "folder-open-symbolic",
             Self::OpenTab => "tab-new-symbolic",
             Self::Terminal => "utilities-terminal-symbolic",
             Self::Pack => "package-x-generic-symbolic",
@@ -546,14 +543,10 @@ impl Tab {
         }
     }
 
-    fn run_windows_file(
-        self: &Rc<Self>,
-        path: PathBuf,
-        grant: Option<windows_launch::FolderAccess>,
-    ) {
+    fn run_windows_file(self: &Rc<Self>, path: PathBuf) {
         let tab = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if let Err(error) = windows_launch::launch(&path, grant.as_ref()).await
+            if let Err(error) = windows_launch::launch(&path).await
                 && let Some(tab) = tab.upgrade()
             {
                 tab.file_error(
@@ -561,44 +554,6 @@ impl Tab {
                     tr("Не удалось запустить Windows-приложение"),
                     &error,
                 );
-            }
-        });
-    }
-
-    fn choose_windows_folder(self: &Rc<Self>, executable: PathBuf) {
-        let Some(window) = self.parent_window() else {
-            return;
-        };
-        let picker = gtk::FileDialog::builder()
-            .title(tr("Выберите папку для Windows-приложения"))
-            .modal(true)
-            .build();
-        if let Some(folder) = executable.parent() {
-            picker.set_initial_folder(Some(&gio::File::for_path(folder)));
-        }
-        let tab = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let Ok(file) = picker.select_folder_future(Some(&window)).await else {
-                return;
-            };
-            let Some(folder) = file.path() else {
-                return;
-            };
-            let prompt = gtk::AlertDialog::builder()
-                .message(tr("Доступ к папке на один запуск"))
-                .detail(folder.to_string_lossy())
-                .buttons([tr("Отмена"), tr("Только чтение"), tr("Чтение и запись")])
-                .default_button(1)
-                .cancel_button(0)
-                .modal(true)
-                .build();
-            let grant = match prompt.choose_future(Some(&window)).await {
-                Ok(1) => windows_launch::FolderAccess::ReadOnly(folder),
-                Ok(2) => windows_launch::FolderAccess::ReadWrite(folder),
-                _ => return,
-            };
-            if let Some(tab) = tab.upgrade() {
-                tab.run_windows_file(executable, Some(grant));
             }
         });
     }
@@ -681,24 +636,15 @@ impl Tab {
             },
         );
         let item_sections: &[&[(&str, ItemAction, bool)]] = &[
-            &[
-                (
-                    if archive {
-                        "Открыть архив"
-                    } else {
-                        "Открыть"
-                    },
-                    ItemAction::Open,
-                    true,
-                ),
-                (
-                    "Запустить с доступом к папке…",
-                    ItemAction::OpenWindowsWithFolder,
-                    item.as_ref().is_some_and(|(file, directory)| {
-                        !directory && windows_launch::executable(file).is_some()
-                    }),
-                ),
-            ],
+            &[(
+                if archive {
+                    "Открыть архив"
+                } else {
+                    "Открыть"
+                },
+                ItemAction::Open,
+                true,
+            )],
             &[
                 (
                     "Вырезать",
@@ -877,14 +823,6 @@ impl Tab {
             ItemAction::Open => {
                 if let Some(position) = position {
                     self.open_at(position);
-                }
-            }
-            ItemAction::OpenWindowsWithFolder => {
-                if let Some((file, false)) =
-                    position.and_then(|position| self.entry_target(position))
-                    && let Some(path) = windows_launch::executable(&file)
-                {
-                    self.choose_windows_folder(path);
                 }
             }
             ItemAction::OpenTab => {
@@ -1091,7 +1029,7 @@ impl Tab {
 
     fn open_file(self: &Rc<Self>, file: gio::File) {
         if let Some(path) = windows_launch::executable(&file) {
-            self.run_windows_file(path, None);
+            self.run_windows_file(path);
         } else {
             self.open_file_with_unpack(file, false);
         }

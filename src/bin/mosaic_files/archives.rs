@@ -76,6 +76,10 @@ fn error_dialog(parent: &gtk::Window, error: Error) {
             "archive_limit_exceeded",
             tr("Превышен допустимый размер или число объектов."),
         ),
+        Error::NoSpace => (
+            "archive_no_space",
+            tr("Недостаточно свободного места для операции с архивом."),
+        ),
         Error::UnsafePath => (
             "archive_unsafe_path",
             tr("Путь, ссылка или специальный файл не подходит для этой операции."),
@@ -441,10 +445,11 @@ fn viewer(
         let path = open_archive.clone();
         let entry = entry.clone();
         let copies = copies.clone();
+        let cache = glib::user_cache_dir().join("mosaic-files/archive");
         job(
             &window,
             tr("Подготовка файла…"),
-            move |cancel| archive_io::stage_member(&path, &entry, cancel),
+            move |cancel| archive_io::stage_member(&path, &entry, &cache, cancel),
             move |window, result| match result {
                 Ok((temp, path)) => {
                     copies.borrow_mut().push(temp);
@@ -452,7 +457,7 @@ fn viewer(
                     glib::spawn_future_local(async move {
                         let file = gio::File::for_path(path);
                         if let Some(path) = windows_launch::executable(&file) {
-                            if let Err(error) = windows_launch::launch(&path, None).await
+                            if let Err(error) = windows_launch::launch(&path).await
                                 && let Some(window) = window.upgrade()
                             {
                                 diagnostics::event("files", "windows_launch_failed", error.code());
