@@ -35,23 +35,20 @@ pub async fn launch(path: &Path) -> Result<(), glib::Error> {
             tr("Выберите доступный для чтения локальный файл .exe."),
         ));
     }
-    let runner = glib::find_program_in_path("mosaic-umu-run")
-        .or_else(|| {
-            // install.sh prepares the next system generation without changing
-            // the PATH inherited by existing graphical applications.
-            [
-                "/nix/var/nix/profiles/system/sw/bin/mosaic-umu-run",
-                "/run/current-system/sw/bin/mosaic-umu-run",
-            ]
-            .into_iter()
-            .find_map(glib::find_program_in_path)
-        })
-        .ok_or_else(|| {
-            glib::Error::new(
-                gio::IOErrorEnum::NotFound,
-                tr("Установите запуск Windows-приложений через Proton из NIXOS-CONFIG."),
-            )
-        })?;
+    // The prepared generation must win over the old session's inherited PATH.
+    let runner = [
+        "/nix/var/nix/profiles/system/sw/bin/mosaic-umu-run",
+        "/run/current-system/sw/bin/mosaic-umu-run",
+        "mosaic-umu-run",
+    ]
+    .into_iter()
+    .find_map(glib::find_program_in_path)
+    .ok_or_else(|| {
+        glib::Error::new(
+            gio::IOErrorEnum::NotFound,
+            tr("Установите запуск Windows-приложений через Proton из NIXOS-CONFIG."),
+        )
+    })?;
     let args = [
         runner.as_os_str(),
         std::ffi::OsStr::new("--"),
