@@ -13,6 +13,7 @@ use std::{
 
 pub(crate) const URI_LIST: &str = "text/uri-list";
 const COPIED_FILES: &str = "x-special/gnome-copied-files";
+const KDE_CUT_SELECTION: &str = "application/x-kde-cutselection";
 
 #[derive(Clone, glib::Boxed)]
 #[boxed_type(name = "MosaicFileClipboardBatch")]
@@ -53,10 +54,10 @@ pub fn write(clipboard: &gdk::Clipboard, batch: Option<&Batch>) -> Result<(), gl
     let provider = batch.map(|batch| {
         let files: Vec<_> = batch.sources.iter().map(gio::File::for_path).collect();
         let uris: Vec<_> = files.iter().map(|file| file.uri()).collect();
-        let mode = if batch.kind == Kind::Move {
-            "cut"
+        let (mode, kde_cut) = if batch.kind == Kind::Move {
+            ("cut", b"1")
         } else {
-            "copy"
+            ("copy", b"0")
         };
         let transfer = format!("{mode}\n{}", uris.join("\n"));
         gdk::ContentProvider::new_union(&[
@@ -65,6 +66,7 @@ pub fn write(clipboard: &gdk::Clipboard, batch: Option<&Batch>) -> Result<(), gl
                 &LocalBatch(Rc::new(RefCell::new(Some(batch.clone())))).to_value(),
             ),
             gdk::ContentProvider::for_bytes(COPIED_FILES, &glib::Bytes::from_owned(transfer)),
+            gdk::ContentProvider::for_bytes(KDE_CUT_SELECTION, &glib::Bytes::from_static(kde_cut)),
         ])
     });
     clipboard
@@ -158,26 +160,27 @@ pub async fn read(clipboard: &gdk::Clipboard) -> Result<Batch, glib::Error> {
                     .clone()
                     .ok_or_else(|| error(tr("В буфере обмена нет файлов")));
             }
-            let (stream, mime) = clipboard
-                .read_future(&[COPIED_FILES, URI_LIST], glib::Priority::DEFAULT)
-                .await?;
-            let text = read_uri_stream(&stream).await?;
-            let (kind, uris) = if mime == COPIED_FILES {
-                let (action, uris) = text.split_once('\n').ok_or_else(invalid_list)?;
-                let kind = match action.trim_end_matches('\r') {
-                    "cut" => Kind::Move,
-                    "copy" => Kind::Copy,
-                    _ => return Err(invalid_list()),
+            let formats = clipboard.formats();
+            let batch =
+                if formats.contain_mime_type(COPIED_FILES) || formats.contain_mime_type(URI_LIST) {
+                    read_uri_batch(clipboard, &formats).await?
+                } else if formats.contains_type(gdk::FileList::static_type()) {
+                    let value = clipboard
+                        .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
+                        .await?;
+                    let files = value.get::<gdk::FileList>().map_err(|_| invalid_list())?;
+                    let uris = files.files().iter().map(gio::File::uri).collect::<Vec<_>>();
+                    Batch {
+                        sources: local_clipboard_paths(&uris.join("\r\n"))?,
+                        kind: Kind::Copy,
+                    }
+                } else {
+                    return Err(error(tr("В буфере обмена нет файлов")));
                 };
-                (kind, uris)
-            } else {
-                (Kind::Copy, text.as_str())
-            };
-            let sources = local_clipboard_paths(uris)?;
-            if sources.is_empty() {
+            if batch.sources.is_empty() {
                 return Err(error(tr("В буфере обмена нет файлов")));
             }
-            Ok(Batch { sources, kind })
+            Ok(batch)
         },
         async {
             glib::timeout_future(Duration::from_secs(5)).await;
@@ -185,6 +188,44 @@ pub async fn read(clipboard: &gdk::Clipboard) -> Result<Batch, glib::Error> {
         },
     )
     .await
+}
+
+async fn read_uri_batch(
+    clipboard: &gdk::Clipboard,
+    formats: &gdk::ContentFormats,
+) -> Result<Batch, glib::Error> {
+    let kde_offer = formats
+        .contain_mime_type(KDE_CUT_SELECTION)
+        .then(|| Offer::watch(clipboard, None));
+    let (stream, mime) = clipboard
+        .read_future(&[COPIED_FILES, URI_LIST], glib::Priority::DEFAULT)
+        .await?;
+    let text = read_uri_stream(&stream).await?;
+    let (kind, uris) = if mime == COPIED_FILES {
+        let (action, uris) = text.split_once('\n').ok_or_else(invalid_list)?;
+        let kind = match action.trim_end_matches('\r') {
+            "cut" => Kind::Move,
+            "copy" => Kind::Copy,
+            _ => return Err(invalid_list()),
+        };
+        (kind, uris)
+    } else {
+        // The separate KDE flag must still belong to the offer that supplied the paths.
+        let cut = if let Some(offer) = kde_offer.filter(|offer| !offer.changed.get())
+            && let Ok((flag, _)) = clipboard
+                .read_future(&[KDE_CUT_SELECTION], glib::Priority::DEFAULT)
+                .await
+        {
+            read_uri_stream(&flag).await.is_ok_and(|value| value == "1") && !offer.changed.get()
+        } else {
+            false
+        };
+        (if cut { Kind::Move } else { Kind::Copy }, text.as_str())
+    };
+    Ok(Batch {
+        sources: local_clipboard_paths(uris)?,
+        kind,
+    })
 }
 
 pub(crate) async fn read_drop(drop: &gdk::Drop) -> Result<Vec<PathBuf>, glib::Error> {

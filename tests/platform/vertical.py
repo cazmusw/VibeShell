@@ -68,6 +68,8 @@ if a.notification_history and not (a.pointer and a.grim):
     p.error('--notification-history requires --pointer and --grim')
 if a.session_actions and not (a.pointer and a.grim):
     p.error('--session-actions requires --pointer and --grim')
+if (a.pulseaudio or a.hardware_fixture) and not a.pointer:
+    p.error('Audio fixture checks require --pointer')
 if a.desktop_icons and not (a.pointer and a.grim and a.wtype and a.wl_copy):
     p.error('--desktop-icons requires --pointer, --grim, --wtype and --wl-copy')
 if a.wallpaper and not a.grim:
@@ -291,7 +293,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             run(a,env,children,ctl,wait)
         if a.hardware_fixture:
             from hardware_check import run
-            run(a,env,fixture_path,ctl,wait)
+            run(a,env,fixture_path,children,ctl,wait)
         if a.cards:
             from cards import run
             run(a,env,children,logs,ctl,wait,windows)

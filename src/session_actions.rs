@@ -388,6 +388,13 @@ pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box, socket: Option<Pa
     });
 }
 
+pub(crate) async fn quick_lock() -> Result<(), &'static str> {
+    Action::Lock.execute(None).await.map_err(|failure| {
+        crate::diagnostics::event("shell", "session_action_failed", 1);
+        failure.message()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

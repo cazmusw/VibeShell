@@ -52,7 +52,7 @@ def run(args, env, children, ctl, wait, spawn):
         send("button 272 1")
         send("button 272 0")
 
-    click(452, 60)
+    click(988, 183)  # Network tile in the panel popover.
     wait(lambda: dialog()["kind"] == "wifi" and dialog()["mapped"])
     fixture = spawn(args.wifi_fixture)
     wait(lambda: status()["available"])

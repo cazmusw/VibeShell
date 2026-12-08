@@ -223,7 +223,7 @@ fn label(text: &str) -> gtk::Label {
     label
 }
 
-async fn read_snapshot() -> Snapshot {
+pub(crate) async fn read_snapshot() -> Snapshot {
     call("GetPower", None)
         .await
         .ok()

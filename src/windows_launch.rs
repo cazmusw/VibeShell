@@ -14,7 +14,7 @@ pub fn executable(file: &gio::File) -> Option<PathBuf> {
     })
 }
 
-pub async fn launch(path: &Path) -> Result<(), glib::Error> {
+pub async fn launch(path: &Path, parent: glib::WeakRef<gtk::Window>) -> Result<(), glib::Error> {
     if rustix::process::geteuid().is_root() {
         return Err(glib::Error::new(
             gio::IOErrorEnum::PermissionDenied,
@@ -35,6 +35,17 @@ pub async fn launch(path: &Path) -> Result<(), glib::Error> {
             tr("Выберите доступный для чтения локальный файл .exe."),
         ));
     }
+    let path = path.to_owned();
+    let resolved = gio::spawn_blocking(move || path.canonicalize())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or_else(|| {
+            glib::Error::new(
+                gio::IOErrorEnum::NotFound,
+                tr("Выберите доступный для чтения локальный файл .exe."),
+            )
+        })?;
     // The prepared generation must win over the old session's inherited PATH.
     let runner = [
         "/nix/var/nix/profiles/system/sw/bin/mosaic-umu-run",
@@ -52,9 +63,33 @@ pub async fn launch(path: &Path) -> Result<(), glib::Error> {
     let args = [
         runner.as_os_str(),
         std::ffi::OsStr::new("--"),
-        path.as_os_str(),
+        resolved.as_os_str(),
     ];
-    wait_for_windows_launcher(&args).await
+    let result = wait_for_windows_launcher(&args).await;
+    if !result
+        .as_ref()
+        .is_err_and(|error| error.matches(gio::IOErrorEnum::Busy))
+    {
+        return result;
+    }
+    let Some(parent) = parent.upgrade() else {
+        return result;
+    };
+    let dialog = gtk::AlertDialog::builder()
+        .message(tr("Windows-приложение уже запущено"))
+        .detail(tr(
+            "Оно может работать в фоне. Перезапуск завершит только это приложение.",
+        ))
+        .buttons([tr("Отмена"), tr("Перезапустить")])
+        .cancel_button(0)
+        .default_button(0)
+        .modal(true)
+        .build();
+    if dialog.choose_future(Some(&parent)).await != Ok(1) {
+        return Ok(());
+    }
+    drop(parent);
+    wait_for_windows_launcher(&[args[0], std::ffi::OsStr::new("--restart"), args[1], args[2]]).await
 }
 
 async fn wait_for_windows_launcher(args: &[&std::ffi::OsStr]) -> Result<(), glib::Error> {
@@ -101,6 +136,17 @@ async fn wait_for_windows_launcher(args: &[&std::ffi::OsStr]) -> Result<(), glib
             .filter(|&ch| ch == '\n' || ch == '\t' || !ch.is_control())
             .collect();
         let output = output.trim();
+        if process.has_exited()
+            && process.exit_status() == 75
+            && output
+                .lines()
+                .any(|line| line == "mosaic-umu-run: This Windows application is already running")
+        {
+            return glib::Error::new(
+                gio::IOErrorEnum::Busy,
+                tr("Windows-приложение уже запущено"),
+            );
+        }
         if output.is_empty() {
             return error;
         }
@@ -141,6 +187,30 @@ mod windows_launch_tests {
                     );
                     assert!(!error.message().contains("old-line"));
                     assert!(error.message().chars().count() < 1024);
+                });
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn only_a_duplicate_from_the_launcher_is_reported_as_busy() {
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                context.block_on(async {
+                    for (script, busy) in [
+                        ("echo 'mosaic-umu-run: This Windows application is already running' >&2; exit 75", true),
+                        ("echo 'Application failed' >&2; exit 75", false),
+                    ] {
+                        let error = wait_for_windows_launcher(&[
+                            OsStr::new("bash"),
+                            OsStr::new("-c"),
+                            OsStr::new(script),
+                        ])
+                        .await
+                        .unwrap_err();
+                        assert_eq!(error.matches(gio::IOErrorEnum::Busy), busy);
+                    }
                 });
             })
             .unwrap();

@@ -1,83 +1,128 @@
 --- a/include/view.h
 +++ b/include/view.h
-@@ -193,6 +193,7 @@
- 	bool was_minimized_by_show_desktop_action;
- 	enum view_axis maximized;
- 	bool fullscreen;
-+	bool borderless_fullscreen; /* undecorated floating geometry covers an output */
- 	bool tearing_hint;
- 	enum lab_tristate force_tearing;
- 	enum view_layer layer;
+@@ -195,0 +196 @@
++	uint64_t borderless_outputs; /* outputs covered by undecorated floating geometry */
+@@ -551,0 +553,3 @@
++/* Preserve explicitly positioned borderless windows covering the output.
++ * Without a requested position, align a borderless output-sized window. */
++bool view_place_output_sized(struct view *view, bool has_position);
 --- a/src/view.c
 +++ b/src/view.c
-@@ -1,6 +1,7 @@
- // SPDX-License-Identifier: GPL-2.0-only
- #include "view.h"
- #include <assert.h>
+@@ -3,0 +4 @@
 +#include <stdlib.h>
- #include <strings.h>
- #include <wlr/types/wlr_cursor.h>
- #include <wlr/types/wlr_keyboard_group.h>
-@@ -521,9 +522,29 @@
- 		}
- 	}
- 
--	if (new_outputs != view->outputs) {
-+	bool borderless = false;
-+	if (view->ssd_mode == LAB_SSD_MODE_NONE && view_is_floating(view)
-+			&& output_is_usable(view->output)) {
-+		struct wlr_box output_box;
-+		struct wlr_box *geometry = &view->current;
-+		wlr_output_layout_get_box(layout, view->output->wlr_output, &output_box);
-+		/* Fractional output sizes may round one logical pixel differently. */
-+		borderless = abs(geometry->x - output_box.x) <= 1
-+			&& abs(geometry->y - output_box.y) <= 1
-+			&& abs(geometry->x + geometry->width - output_box.x - output_box.width) <= 1
-+			&& abs(geometry->y + geometry->height - output_box.y - output_box.height) <= 1;
+@@ -509,0 +511,36 @@
++static bool
++output_covered_by_box(struct output *output, const struct wlr_box *geometry)
++{
++	if (!output_is_usable(output) || wlr_box_empty(geometry)) {
++		return false;
 +	}
-+	bool coverage_changed = borderless != view->borderless_fullscreen;
-+	view->borderless_fullscreen = borderless;
++	struct wlr_box box;
++	wlr_output_layout_get_box(server.output_layout, output->wlr_output, &box);
++	/* Allow one logical pixel for fractional output size rounding. */
++	return geometry->x <= box.x + 1 && geometry->y <= box.y + 1
++		&& geometry->x + geometry->width >= box.x + box.width - 1
++		&& geometry->y + geometry->height >= box.y + box.height - 1;
++}
++
++bool
++view_place_output_sized(struct view *view, bool has_position)
++{
++	if (view->ssd_mode != LAB_SSD_MODE_NONE || !view_is_floating(view)
++			|| !output_is_usable(view->output)) {
++		return false;
++	}
++	if (has_position) {
++		return output_covered_by_box(view->output, &view->pending);
++	}
++
++	struct wlr_box box;
++	wlr_output_layout_get_box(server.output_layout, view->output->wlr_output, &box);
++	if (abs(view->pending.width - box.width) > 1
++			|| abs(view->pending.height - box.height) > 1) {
++		return false;
++	}
++	view->pending.x = box.x;
++	view->pending.y = box.y;
++	return true;
++}
++
+@@ -516 +553,2 @@
+-	uint64_t new_outputs = 0;
++	uint64_t new_outputs = 0, borderless_outputs = 0;
++	bool borderless = view->ssd_mode == LAB_SSD_MODE_NONE && view_is_floating(view);
+@@ -520,0 +559,3 @@
++			if (borderless && output_covered_by_box(output, &view->current)) {
++				borderless_outputs |= output->id_bit;
++			}
+@@ -524 +565,4 @@
+-	if (new_outputs != view->outputs) {
++	bool coverage_changed = borderless_outputs != view->borderless_outputs;
++	view->borderless_outputs = borderless_outputs;
 +	bool outputs_changed = new_outputs != view->outputs;
 +	if (outputs_changed) {
- 		view->outputs = new_outputs;
- 		wl_signal_emit_mutable(&view->events.new_outputs, NULL);
-+	}
-+	if (coverage_changed) {
-+		wl_signal_emit_mutable(&view->events.fullscreened, NULL);
+@@ -526,0 +571,3 @@
 +	}
 +	if (outputs_changed || coverage_changed) {
- 		desktop_update_top_layer_visibility();
- 	}
- }
-@@ -1647,6 +1668,7 @@
- 	if (!view_is_floating(view)) {
- 		view_apply_special_geometry(view);
- 	}
++		wl_signal_emit_mutable(&view->events.fullscreened, NULL);
+@@ -856,0 +904,6 @@
++	/* Borderless windows that cover the output can use its reserved area. */
++	if (view->ssd_mode == LAB_SSD_MODE_NONE
++			&& output_covered_by_box(view->output, geometry)) {
++		return false;
++	}
++
+@@ -1649,0 +1703 @@
 +	view_update_outputs(view);
- }
- 
- void
 --- a/src/desktop.c
 +++ b/src/desktop.c
-@@ -279,7 +279,8 @@
- 		if (!output_is_usable(view->output)) {
- 			continue;
- 		}
+@@ -282,3 +282,11 @@
 -		if (view->fullscreen && !(view->outputs & outputs_covered)) {
-+		if ((view->fullscreen || view->borderless_fullscreen)
-+				&& !(view->outputs & outputs_covered)) {
- 			wlr_scene_node_set_enabled(
- 				&view->output->layer_tree[top]->node, false);
- 		}
+-			wlr_scene_node_set_enabled(
+-				&view->output->layer_tree[top]->node, false);
++		uint64_t hide = view->borderless_outputs;
++		if (view->fullscreen && !(view->outputs & outputs_covered)) {
++			hide |= view->output->id_bit;
++		}
++		hide &= ~outputs_covered;
++		if (hide) {
++			wl_list_for_each(output, &server.outputs, link) {
++				if (output_is_usable(output) && (hide & output->id_bit)) {
++					wlr_scene_node_set_enabled(&output->layer_tree[top]->node, false);
++				}
++			}
 --- a/src/foreign-toplevel/wlr-foreign.c
 +++ b/src/foreign-toplevel/wlr-foreign.c
-@@ -179,7 +179,8 @@
- 	assert(wlr_toplevel->handle);
- 
- 	wlr_foreign_toplevel_handle_v1_set_fullscreen(wlr_toplevel->handle,
+@@ -166,2 +166,6 @@
+-	wlr_foreign_toplevel_handle_v1_set_fullscreen(wlr_toplevel->handle,
 -		wlr_toplevel->view->fullscreen);
-+		wlr_toplevel->view->fullscreen ||
-+		wlr_toplevel->view->borderless_fullscreen);
- }
- 
- static void
++	struct view *view = wlr_toplevel->view;
++	/* Foreign toplevels report fullscreen on all of their outputs. */
++	bool borderless = view->borderless_outputs
++		&& !(view->outputs & ~view->borderless_outputs);
++	wlr_foreign_toplevel_handle_v1_set_fullscreen(wlr_toplevel->handle,
++		view->fullscreen || borderless);
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -133,0 +134,6 @@
++	if (!view->been_mapped && !xdg_toplevel_view_get_parent(view)
++			&& view_place_output_sized(view, false)) {
++		view_save_last_placement(view);
++		return;
++	}
++
+--- a/src/xwayland.c
++++ b/src/xwayland.c
+@@ -278,0 +279,4 @@
++	if (!xsurface->parent && view_place_output_sized(view, has_position)) {
++		return;
++	}
++
+@@ -487 +491,6 @@
+-		xwayland_view_configure(view, box);
++		if (view->mapped) {
++			/* Keep client placement when the panel changes the work area. */
++			view_move_resize(view, box);
++		} else {
++			xwayland_view_configure(view, box);
++		}

@@ -221,7 +221,7 @@
           --session ${tools}/bin/mosaic-session --ctl ${tools}/bin/shellctl \
           --probe ${layerProbe}/bin/layer-smoke --wtype ${pkgs.wtype}/bin/wtype \
           --pulseaudio ${pkgs.pulseaudio}/bin/pulseaudio --pactl ${pkgs.pulseaudio}/bin/pactl \
-          --pacat ${pkgs.pulseaudio}/bin/pacat \
+          --pacat ${pkgs.pulseaudio}/bin/pacat --pointer ${pointerFixture}/bin/mosaic-pointer-fixture \
           --interrupt-session --grim ${pkgs.grim}/bin/grim --report $out/vertical.json
       '';
       systemCheck = kind: pkgs.runCommand "mosaic-${kind}" {

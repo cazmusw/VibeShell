@@ -50,6 +50,8 @@
 Архив · {name}	Archive · {name}
 Распаковать архив (Ctrl+E)	Extract Archive (Ctrl+E)
 Открыть файл	Open File
+Выбрать приложение	Choose an Application
+Найти приложение	Find an application
 Открыть временную копию в приложении по умолчанию	Open a temporary copy in the default application
 Объектов: {count}	Items: {count}
 папка	folder
@@ -91,3 +93,6 @@
 Нужен файл или папка	A file or folder is required
 Папку нельзя поместить внутрь неё самой	A folder cannot be placed inside itself
 Этот тип объекта нельзя скопировать	This item type cannot be copied
+Windows-приложение уже запущено	The Windows application is already running
+Оно может работать в фоне. Перезапуск завершит только это приложение.	It may be running in the background. Restarting will close only this application.
+Перезапустить	Restart

@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import tomllib
 
+from audio_check import audio_pointer, open_audio_page
+
 
 def run(args, env, children, ctl, wait):
     def status():
@@ -40,15 +42,16 @@ def run(args, env, children, ctl, wait):
     game_id = stream(game_name)["index"]
     assert game_id != stream(music_name)["index"]
     assert stream(game_name)["output"] == stream(music_name)["output"] == "mosaic_alpha"
+    click = audio_pointer(args, env, children)
 
     def open_applications():
-        ctl("control-center")
-        wait(lambda: tomllib.loads(ctl("dialog", "state").stdout)["kind"] == "control-center")
-        keys(*(["Tab"] * 4), "space")
+        open_audio_page(args, env, ctl, wait)
+        click(610, 120)
 
     default_output = status()["default_sink"]
     open_applications()
-    keys("Tab", "Return", "End", "Return")
+    click(640, 198)  # Output chooser for the game stream.
+    keys("End", "Return")
     wait(lambda: stream(game_name)["output"] == "mosaic_beta")
     assert stream(music_name)["output"] == "mosaic_alpha"
     assert status()["default_sink"] == default_output
@@ -62,13 +65,14 @@ def run(args, env, children, ctl, wait):
     old_music = stream(music_name)
     ctl("dialog", "close")
     open_applications()
-    keys("Tab", "Tab", "Home")
+    click(448, 266)
+    keys("Home")
     wait(lambda: stream(game_name)["volume"] == 0)
     set_audio("stream-volume", game_id, 37)
     wait(lambda: stream(game_name)["volume"] == 37)
     ctl("dialog", "close")
     open_applications()
-    keys("Tab", "Tab", "Tab", "space")
+    click(762, 252)
     wait(lambda: stream(game_name)["muted"])
     assert stream(music_name) == old_music
 

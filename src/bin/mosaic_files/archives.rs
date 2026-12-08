@@ -453,11 +453,12 @@ fn viewer(
             move |window, result| match result {
                 Ok((temp, path)) => {
                     copies.borrow_mut().push(temp);
+                    let parent = window.downgrade();
                     let window = window.downgrade();
                     glib::spawn_future_local(async move {
                         let file = gio::File::for_path(path);
                         if let Some(path) = windows_launch::executable(&file) {
-                            if let Err(error) = windows_launch::launch(&path).await
+                            if let Err(error) = windows_launch::launch(&path, parent).await
                                 && let Some(window) = window.upgrade()
                             {
                                 diagnostics::event("files", "windows_launch_failed", error.code());

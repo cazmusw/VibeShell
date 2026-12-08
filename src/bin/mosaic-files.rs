@@ -447,7 +447,7 @@ impl Browser {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let browser = Rc::downgrade(self);
         let weak_window = window.downgrade();
-        keys.connect_key_pressed(move |_, key, _, modifiers| {
+        keys.connect_key_pressed(move |controller, _, _, modifiers| {
             let relevant = gdk::ModifierType::CONTROL_MASK
                 | gdk::ModifierType::SHIFT_MASK
                 | gdk::ModifierType::ALT_MASK
@@ -457,14 +457,35 @@ impl Browser {
                     .upgrade()
                     .and_then(|window| GtkWindowExt::focus(&window))
                     .is_some_and(|focus| {
-                        focus.is::<gtk::Editable>()
-                            || focus
-                                .downcast_ref::<gtk::Label>()
-                                .is_some_and(gtk::Label::is_selectable)
+                        std::iter::successors(Some(focus), WidgetExt::parent).any(|widget| {
+                            widget.is::<gtk::Editable>()
+                                || widget.is::<gtk::TextView>()
+                                || widget
+                                    .downcast_ref::<gtk::Label>()
+                                    .is_some_and(gtk::Label::is_selectable)
+                        })
                     })
             {
                 return glib::Propagation::Proceed;
             }
+            let Some(event) = controller
+                .current_event()
+                .and_then(|event| event.downcast::<gdk::KeyEvent>().ok())
+            else {
+                return glib::Propagation::Proceed;
+            };
+            let shortcuts = [gdk::Key::a, gdk::Key::x, gdk::Key::c, gdk::Key::v];
+            // A partial match uses the accelerator's keyboard group.
+            let Some(key) = [gdk::KeyMatch::Exact, gdk::KeyMatch::Partial]
+                .into_iter()
+                .find_map(|quality| {
+                    shortcuts
+                        .into_iter()
+                        .find(|key| event.matches(*key, gdk::ModifierType::CONTROL_MASK) == quality)
+                })
+            else {
+                return glib::Propagation::Proceed;
+            };
             browser
                 .upgrade()
                 .and_then(|browser| browser.current_tab())

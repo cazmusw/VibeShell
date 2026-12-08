@@ -50,16 +50,31 @@ def run(args, env, processes, ctl, wait, config_file):
         send("button 272 1")
         send("button 272 0")
 
+    def region(geometry):
+        return subprocess.check_output(
+            [args.grim, "-g", geometry, "-"], env=env, timeout=5,
+        )
+
+    if args.grim:
+        center = region("560,500 40x40")
+        below_trigger = region("1090,52 40x40")
+
     send("move 1152 16")
     time.sleep(.15)  # Let GTK bind the new virtual pointer.
     send("button 272 1")
     send("button 272 0")
     wait(lambda: showing("control-center"))
     if args.grim:
+        wait(lambda: region("1090,52 40x40") != below_trigger)
+        assert region("560,500 40x40") == center, "Quick settings should open beneath the panel trigger"
         subprocess.run(
             [args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-center.png"))],
             env=env, check=True, timeout=5,
         )
+    click(580, 320)
+    wait(lambda: not dialog()["mapped"])
+    ctl("control-center", "HEADLESS-1")
+    wait(lambda: showing("control-center"))
 
     ctl("config", "set", "theme.mode='dark'\ngeneral.reduced_motion=true")
     keys("Return", "End", "Return")
@@ -269,7 +284,10 @@ def run(args, env, processes, ctl, wait, config_file):
     assert showing("media")
     click(447, 179)  # Back.
     wait(lambda: showing("control-center"))
-    keys("Tab", "Tab", "Tab", "Tab", "Tab", "Tab", "Tab", "Return")  # Media.
+    subprocess.run(
+        [args.wtype, "-s", "100", "-M", "shift", "-k", "Tab", "-m", "shift", "-k", "Return"],
+        env=env, check=True, timeout=5,
+    )  # The Media tile precedes the initially focused theme control.
     wait(lambda: showing("media"))
     keys("Escape")
     wait(lambda: not dialog()["mapped"])
@@ -283,6 +301,7 @@ def run(args, env, processes, ctl, wait, config_file):
 
     result = {
         "passed": True, "panel_button_opens": True, "repeat_toggles": True,
+        "outside_click_closes": True, "anchored_below_trigger": bool(args.grim),
         "keyboard_settings_persist": True, "keyboard_notifications_entry": True,
         "external_config_sync": True,
         "stale_write_rolled_back": True,

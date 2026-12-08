@@ -6,9 +6,10 @@ import subprocess
 import tomllib
 
 import hardware_pactl as model
+from audio_check import audio_pointer, open_audio_page
 
 
-def run(args, env, path, ctl, wait):
+def run(args, env, path, children, ctl, wait):
     def status():
         return tomllib.loads(ctl("audio", "status").stdout)
 
@@ -29,10 +30,11 @@ def run(args, env, path, ctl, wait):
         ctl("dialog", "close")
         wait(lambda: not tomllib.loads(ctl("dialog", "state").stdout)["mapped"])
 
+    click = audio_pointer(args, env, children)
+
     def open_hardware():
-        ctl("control-center")
-        wait(lambda: tomllib.loads(ctl("dialog", "state").stdout)["kind"] == "control-center")
-        keys(*(["Tab"] * 5), "space")
+        open_audio_page(args, env, ctl, wait)
+        click(760, 120)
 
     wait(lambda: status()["cards"])
     card = status()["cards"][0]
@@ -41,14 +43,16 @@ def run(args, env, path, ctl, wait):
     assert unavailable.returncode and "InvalidArgument" in unavailable.stderr
 
     open_hardware()
-    keys("Tab", "Return", "End", "Return")
+    click(640, 192)
+    keys("End", "Return")
     wait(lambda: status()["cards"][0]["active_profile"] == model.output_only)
     assert not status()["sources"]
     assert model.get_state(path)["profile"] == model.output_only
 
     close()
     open_hardware()
-    keys("Tab", "Tab", "Return", "Home", "Return")
+    click(640, 266)
+    keys("Home", "Return")
     wait(lambda: status()["sinks"][0]["active_port"] == model.headphones)
     assert model.get_state(path)["sink_port"] == model.headphones
     command("card-profile", model.card_name, index(card["profiles"], model.duplex))

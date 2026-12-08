@@ -3,6 +3,7 @@ use crate::{
     ipc::{ApiError, Command, DialogInfo, Shared},
     panel::{LayoutEdit, LayoutEditor},
     settings::{self, DockEdge, IconFilter, PanelItem, Settings, SymbolicIconWeight, ThemeMode},
+    shell_style,
     temperatures::{self, Kind as SensorKind, Reading, Snapshot as Temperatures},
     toplevel::Tracker,
 };
@@ -22,6 +23,8 @@ use std::{
     task::Poll,
     time::{Duration, Instant},
 };
+
+mod quick_settings;
 
 struct AppEntry {
     info: gio::AppInfo,
@@ -378,8 +381,11 @@ impl Appearance {
     }
 }
 struct QuickAppearance {
+    popup: gtk::Popover,
+    monitor: gdk::Monitor,
     appearance: Appearance,
     controls: gtk::Box,
+    quiet: gtk::ToggleButton,
     managed_note: gtk::Label,
     error: gtk::Label,
     _audio: Rc<crate::audio_ui::AudioPane>,
@@ -738,6 +744,14 @@ impl View {
             .any(|p| !monitors.contains(&p.monitor));
         if removed {
             self.tray.menus.close();
+            if self
+                .quick_appearance
+                .borrow()
+                .as_ref()
+                .is_some_and(|quick| !monitors.contains(&quick.monitor))
+            {
+                self.close_quick_settings();
+            }
         }
         if self
             .dialog
@@ -1273,6 +1287,12 @@ impl View {
                 ));
             }
         }
+        if values.0 > 0 {
+            let coverage = 100 - values.0.min(20);
+            css.push_str(&format!(
+                "window.mosaic-panel {{ --shell-popup-coverage: {coverage}%; }}\n"
+            ));
+        }
         self.appearance_css.load_from_string(&css);
     }
     fn sync_preferences(&self) {
@@ -1280,8 +1300,11 @@ impl View {
         self.syncing.set(true);
         if let Some(quick) = self.quick_appearance.borrow().as_ref() {
             let managed = self.path.is_symlink();
+            shell_style::popup(&quick.popup, s.panel.transparency_percent > 0);
             quick.managed_note.set_visible(managed);
             quick.controls.set_sensitive(!managed);
+            quick.quiet.set_sensitive(!managed);
+            quick.quiet.set_active(s.general.do_not_disturb);
             quick.error.set_visible(false);
             quick.appearance.sync(&s);
         }
@@ -2207,12 +2230,25 @@ impl View {
         })
     }
     fn close_dialog(&self) {
+        self.close_quick_settings();
         let window = self.dialog.borrow().as_ref().map(|d| d.window.clone());
         if let Some(window) = window {
             window.close();
         }
     }
     fn dialog_info(&self) -> DialogInfo {
+        if let Some(quick) = self
+            .quick_appearance
+            .borrow()
+            .as_ref()
+            .filter(|quick| quick.popup.is_mapped())
+        {
+            return DialogInfo {
+                kind: DialogKind::ControlCenter.name().into(),
+                connector: quick.monitor.connector().unwrap_or_default().into(),
+                mapped: true,
+            };
+        }
         let dialog = self.dialog.borrow();
         let Some(dialog) = dialog.as_ref() else {
             return DialogInfo::default();
@@ -2330,9 +2366,6 @@ impl View {
                 {
                     let closed = view.dialog.borrow_mut().take();
                     match closed.map(|dialog| dialog.kind) {
-                        Some(DialogKind::ControlCenter) => {
-                            view.quick_appearance.borrow_mut().take();
-                        }
                         Some(DialogKind::Wifi) => {
                             view.wifi_pane.borrow_mut().take();
                         }
@@ -2548,159 +2581,6 @@ impl View {
             symbolic_weight,
             reduced,
         }
-    }
-
-    fn toggle_control_center(self: &Rc<Self>, source: Option<&gdk::Monitor>, hint: &str) {
-        let Some(monitor) = self.dialog_monitor(source, hint) else {
-            return;
-        };
-        let kind = DialogKind::ControlCenter;
-        if self.dialog.borrow().as_ref().is_some_and(|dialog| {
-            dialog.kind == kind && dialog.monitor == monitor && dialog.window.is_visible()
-        }) {
-            self.close_dialog();
-            return;
-        }
-        let Some((window, body)) = self.dialog_window(kind, &monitor, "Центр управления", 450, 610)
-        else {
-            return;
-        };
-        if let Some(header) = body.first_child().and_downcast::<gtk::HeaderBar>() {
-            let wifi = gtk::Button::with_label("Сеть");
-            let weak = Rc::downgrade(self);
-            let source = monitor.clone();
-            wifi.connect_clicked(move |_| {
-                if let Some(view) = weak.upgrade() {
-                    view.show_wifi(Some(&source), "");
-                }
-            });
-            header.pack_start(&wifi);
-            let brightness = gtk::Button::with_label("Яркость");
-            let weak = Rc::downgrade(self);
-            let source = monitor.clone();
-            brightness.connect_clicked(move |_| {
-                if let Some(view) = weak.upgrade() {
-                    view.show_brightness(Some(&source), "");
-                }
-            });
-            header.pack_start(&brightness);
-            let bluetooth = gtk::Button::with_label("Bluetooth");
-            let weak = Rc::downgrade(self);
-            let source = monitor.clone();
-            bluetooth.connect_clicked(move |_| {
-                if let Some(view) = weak.upgrade() {
-                    view.show_bluetooth(Some(&source), "");
-                }
-            });
-            header.pack_end(&bluetooth);
-        }
-
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        content.set_margin_top(16);
-        content.set_margin_bottom(16);
-        content.set_margin_start(20);
-        content.set_margin_end(20);
-        let managed_note = label("Настройки управляются декларативной конфигурацией.");
-        managed_note.set_wrap(true);
-        managed_note.set_xalign(0.);
-        content.append(&managed_note);
-        let controls = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        let appearance = self.appearance();
-        controls.append(&Self::settings_row("Тема", &appearance.theme));
-        controls.append(&Self::settings_row(
-            "Толщина символических значков",
-            &appearance.symbolic_weight,
-        ));
-        controls.append(&Self::settings_row(
-            "Уменьшить движение",
-            &appearance.reduced,
-        ));
-        content.append(&controls);
-        let error = label("");
-        error.set_wrap(true);
-        error.set_xalign(0.);
-        content.append(&error);
-        let temperatures = gtk::Button::with_label("Температуры");
-        let weak = Rc::downgrade(self);
-        let source = monitor.clone();
-        temperatures.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.show_temperatures(Some(&source), "");
-            }
-        });
-
-        let full = gtk::Button::with_label("Все настройки");
-        full.set_halign(gtk::Align::End);
-        let weak = Rc::downgrade(self);
-        let source = monitor.clone();
-        full.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.settings(Some(&source));
-            }
-        });
-        let links = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let notifications = gtk::Button::with_label("Уведомления");
-        let weak = Rc::downgrade(self);
-        let source = monitor.clone();
-        notifications.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.show_notifications(Some(&source), "");
-            }
-        });
-        links.append(&notifications);
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        links.append(&spacer);
-        links.append(&full);
-        content.append(&links);
-        let system_pages = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        temperatures.set_hexpand(true);
-        system_pages.append(&temperatures);
-        let power = gtk::Button::with_label("Питание");
-        power.set_hexpand(true);
-        let weak = Rc::downgrade(self);
-        let source = monitor.clone();
-        power.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.show_power(Some(&source), "");
-            }
-        });
-        system_pages.append(&power);
-        let media = gtk::Button::with_label("Медиа");
-        media.set_hexpand(true);
-        let weak = Rc::downgrade(self);
-        let source = monitor.clone();
-        media.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.show_media(&source);
-            }
-        });
-        system_pages.append(&media);
-        content.append(&system_pages);
-        let audio = crate::audio_ui::AudioPane::new(true);
-        content.append(audio.widget());
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vexpand(true)
-            .child(&content)
-            .build();
-        body.append(&scroll);
-
-        let focus = if self.path.is_symlink() {
-            full.upcast::<gtk::Widget>()
-        } else {
-            appearance.theme.clone().upcast()
-        };
-        *self.quick_appearance.borrow_mut() = Some(QuickAppearance {
-            appearance,
-            controls,
-            managed_note,
-            error,
-            _audio: audio,
-        });
-        self.sync_preferences();
-        window.present();
-        focus.grab_focus();
     }
 
     fn show_notifications(self: &Rc<Self>, source: Option<&gdk::Monitor>, hint: &str) {

@@ -9,6 +9,7 @@ pub struct Panel {
     pub active: gtk::Label,
     pub status: gtk::Label,
     pub tray: gtk::Box,
+    quick: gtk::Button,
     clock: gtk::MenuButton,
     row: gtk::Box,
     items: Vec<(PanelItem, gtk::Widget)>,
@@ -57,6 +58,7 @@ impl Panel {
         quick.add_css_class("panel-button");
         quick.set_tooltip_text(Some("Центр управления"));
         quick.update_property(&[gtk::accessible::Property::Label("Центр управления")]);
+        quick.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
         let action = activate.clone();
         quick.connect_clicked(move |_| action(PanelItem::Clock));
         let clock_group = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -101,6 +103,7 @@ impl Panel {
             active,
             status,
             tray,
+            quick,
             clock,
             row,
             items,
@@ -108,6 +111,13 @@ impl Panel {
     }
     pub fn close_calendar(&self) {
         self.clock.popdown();
+    }
+    pub fn quick_anchor(&self) -> gtk::Widget {
+        if self.quick.is_mapped() {
+            self.quick.clone().upcast()
+        } else {
+            self.window.clone().upcast()
+        }
     }
     pub fn configure(&self, layout: &settings::Panel) {
         for (key, widget) in &self.items {

@@ -11,7 +11,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk
 
 
-def activate(app, report):
+def activate(app, report, cut_file):
     window = Gtk.ApplicationWindow(application=app, title="File transfer receiver",
                                    default_width=240, default_height=180)
     window.set_child(Gtk.Label(label="Drop files or press Ctrl+V"))
@@ -43,12 +43,37 @@ def activate(app, report):
         except GLib.Error as error:
             record("paste-error", error.message)
 
-    def paste(_keys, keyval, _keycode, state):
-        if keyval not in (Gdk.KEY_v, Gdk.KEY_V) or not state & Gdk.ModifierType.CONTROL_MASK:
+    def receive_cut_flag(clipboard, result):
+        try:
+            stream, _ = clipboard.read_finish(result)
+            stream.read_bytes_async(1, GLib.PRIORITY_DEFAULT, None, read_cut_flag)
+        except GLib.Error as error:
+            record("paste-error", error.message)
+
+    def read_cut_flag(stream, result):
+        try:
+            record("cut-flag", stream.read_bytes_finish(result).get_data().decode("ascii"))
+        except GLib.Error as error:
+            record("paste-error", error.message)
+
+    def clipboard_key(_keys, keyval, _keycode, state):
+        if not state & Gdk.ModifierType.CONTROL_MASK:
             return False
         clipboard = window.get_clipboard()
+        if keyval in (Gdk.KEY_x, Gdk.KEY_X):
+            clipboard.set_content(Gdk.ContentProvider.new_union([
+                Gdk.ContentProvider.new_for_bytes("text/uri-list", GLib.Bytes.new(
+                    (cut_file.as_uri() + "\r\n").encode("utf-8"))),
+                Gdk.ContentProvider.new_for_bytes("application/x-kde-cutselection", GLib.Bytes.new(b"1")),
+            ]))
+            return True
+        if keyval not in (Gdk.KEY_v, Gdk.KEY_V):
+            return False
         if state & Gdk.ModifierType.SHIFT_MASK:
             clipboard.read_text_async(None, receive_text)
+        elif state & Gdk.ModifierType.ALT_MASK:
+            clipboard.read_async(["application/x-kde-cutselection"], GLib.PRIORITY_DEFAULT,
+                                 None, receive_cut_flag)
         elif not clipboard.get_formats().contain_mime_type("text/uri-list"):
             record("paste-error", "Clipboard does not offer text/uri-list")
         else:
@@ -57,11 +82,11 @@ def activate(app, report):
         return True
 
     keys = Gtk.EventControllerKey.new()
-    keys.connect("key-pressed", paste)
+    keys.connect("key-pressed", clipboard_key)
     window.add_controller(keys)
     window.present()
 
 
 app = Gtk.Application(application_id="org.mosaic.TransferReceiver")
-app.connect("activate", activate, Path(sys.argv[1]))
+app.connect("activate", activate, Path(sys.argv[1]), Path(sys.argv[2]))
 raise SystemExit(app.run(sys.argv[:1]))

@@ -58,6 +58,8 @@ pub mod settings;
 #[cfg(feature = "desktop")]
 pub mod share_picker;
 pub mod share_sources;
+#[cfg(feature = "desktop")]
+pub mod shell_style;
 pub mod temperatures;
 #[cfg(feature = "desktop")]
 pub mod toplevel;

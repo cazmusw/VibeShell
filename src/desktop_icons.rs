@@ -472,7 +472,9 @@ fn open(window: &gtk::ApplicationWindow, file: gio::File, directory: bool) {
             return;
         };
         if !directory && let Some(path) = windows_launch::executable(&file) {
-            if let Err(error) = windows_launch::launch(&path).await {
+            if let Err(error) =
+                windows_launch::launch(&path, window.upcast_ref::<gtk::Window>().downgrade()).await
+            {
                 diagnostics::event("shell", "windows_launch_failed", error.code());
                 show_error(&window, "Не удалось запустить Windows-приложение", &error);
             }

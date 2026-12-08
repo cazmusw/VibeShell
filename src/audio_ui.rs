@@ -8,6 +8,7 @@ use std::{
 
 pub struct AudioPane {
     widget: gtk::Box,
+    quick: bool,
     controls: gtk::Box,
     status: gtk::Label,
     sink: gtk::DropDown,
@@ -83,25 +84,31 @@ struct HardwareRow {
 }
 
 impl AudioPane {
-    pub fn new(embedded: bool) -> Rc<Self> {
+    pub fn new(quick: bool) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        if embedded {
-            widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            let title = gtk::Label::new(Some("Звук"));
-            title.set_xalign(0.);
-            title.add_css_class("heading");
-            widget.append(&title);
-        }
         let status = gtk::Label::new(Some("Проверяем аудиосервер…"));
         status.set_xalign(0.);
         status.set_wrap(true);
-        widget.append(&status);
+        if !quick {
+            widget.append(&status);
+        }
         let controls = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        controls.set_visible(false);
+        controls.set_visible(quick);
+        controls.set_sensitive(false);
         let devices = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let sink = Self::devices(&devices, "Выход");
         let volume = Self::volume_scale("Громкость выхода");
-        devices.append(&volume);
+        if quick {
+            volume.set_draw_value(false);
+            let level = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            level.add_css_class("quick-volume");
+            level.append(&gtk::Image::from_icon_name("audio-volume-high-symbolic"));
+            level.append(&volume);
+            controls.append(&level);
+            status.add_css_class("shell-style-muted");
+        } else {
+            devices.append(&volume);
+        }
         let sink_mute = gtk::CheckButton::with_label("Отключить звук");
         devices.append(&sink_mute);
         let balance_row = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -150,12 +157,18 @@ impl AudioPane {
         tabs.add_css_class("audio-tabs");
         tabs.set_stack(Some(&stack));
         tabs.set_halign(gtk::Align::Start);
-        controls.append(&tabs);
-        controls.append(&stack);
+        if !quick {
+            controls.append(&tabs);
+            controls.append(&stack);
+        }
         widget.append(&controls);
+        if quick {
+            widget.append(&status);
+        }
 
         let pane = Rc::new(Self {
             widget,
+            quick,
             controls,
             status,
             sink,
@@ -290,8 +303,12 @@ impl AudioPane {
         let previous = self.cancel_volume();
         let replaced = previous.is_some_and(|previous| previous != target);
         let weak = Rc::downgrade(self);
+        // The popup can be dismissed immediately after adjusting the slider.
+        let keep_alive = self.quick.then(|| self.clone());
         let timer = glib::timeout_add_local_once(Duration::from_millis(125), move || {
-            let Some(pane) = weak.upgrade() else { return };
+            let Some(pane) = keep_alive.or_else(|| weak.upgrade()) else {
+                return;
+            };
             let Some(edit) = pane.volume_timer.borrow_mut().take() else {
                 return;
             };
@@ -588,15 +605,16 @@ impl AudioPane {
 
     fn render(self: &Rc<Self>) {
         let state = self.state.borrow();
-        self.controls.set_visible(state.available);
-        self.controls.set_sensitive(!self.pending.get());
+        self.controls.set_visible(self.quick || state.available);
+        self.controls
+            .set_sensitive(state.available && !self.pending.get());
         let message = if !state.available {
             "Аудиосервер недоступен"
         } else if self.pending.get() {
             "Применяем…"
         } else if self.error.get() {
             "Не удалось изменить настройку звука"
-        } else if state.sinks.is_empty() && state.sources.is_empty() {
+        } else if state.sinks.is_empty() && (self.quick || state.sources.is_empty()) {
             "Аудиоустройства не найдены"
         } else {
             ""
@@ -627,6 +645,9 @@ impl AudioPane {
             .set_active(source.is_some_and(|device| device.muted));
         let volume = sink.and_then(|device| device.volume);
         self.volume.set_sensitive(volume.is_some());
+        if self.quick {
+            self.volume.set_draw_value(volume.is_some());
+        }
         let input_volume = source.and_then(|device| device.volume);
         self.input_volume.set_sensitive(input_volume.is_some());
         let balance = sink.and_then(|device| device.balance);
@@ -646,8 +667,10 @@ impl AudioPane {
                 self.balance.set_value(f64::from(balance.unwrap_or(100)));
             }
         }
-        self.sync_playback(&state);
-        self.sync_hardware(&state);
+        if !self.quick {
+            self.sync_playback(&state);
+            self.sync_hardware(&state);
+        }
         self.syncing.set(false);
     }
 }

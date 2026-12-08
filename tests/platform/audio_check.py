@@ -2,7 +2,9 @@
 
 import json
 from pathlib import Path
+import select
 import subprocess
+import time
 import tomllib
 
 
@@ -31,6 +33,42 @@ def start(args, env, root, children, logs, wait):
     return server
 
 
+def open_control_center(args, env, ctl, wait, tabs, key):
+    ctl("control-center")
+    wait(lambda: tomllib.loads(ctl("dialog", "state").stdout)["kind"] == "control-center")
+    command = [args.wtype, "-s", "100", "-M", "shift"]
+    command.extend(["-k", "Tab"] * tabs)
+    command.extend(["-m", "shift", "-k", key])
+    subprocess.run(command, env=env, check=True, timeout=5)
+
+
+def open_audio_page(args, env, ctl, wait):
+    open_control_center(args, env, ctl, wait, 3, "Return")
+    wait(lambda: tomllib.loads(ctl("dialog", "state").stdout)["kind"] == "audio")
+
+
+def audio_pointer(args, env, children):
+    pointer = subprocess.Popen(
+        [args.pointer, "1280", "720"], env=env,
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    children.append(pointer)
+
+    def send(command):
+        pointer.stdin.write(command + "\n")
+        pointer.stdin.flush()
+        assert select.select([pointer.stdout], [], [], 3)[0]
+        assert pointer.stdout.readline().strip() == "ok"
+
+    def click(x, y):
+        send(f"move {x} {y}")
+        time.sleep(.15)
+        send("button 272 1")
+        send("button 272 0")
+
+    return click
+
+
 def run(args, env, root, children, logs, ctl, wait, server):
     def status():
         return tomllib.loads(ctl("audio", "status").stdout)
@@ -46,7 +84,7 @@ def run(args, env, root, children, logs, ctl, wait, server):
 
     def image():
         return subprocess.check_output(
-            [args.grim, "-g", "435,260 405x260", "-"], env=env, timeout=3
+            [args.grim, "-g", "935,95 325x65", "-"], env=env, timeout=3
         )
 
     def keys(*key_names):
@@ -93,15 +131,8 @@ def run(args, env, root, children, logs, ctl, wait, server):
     assert ctl("audio", "set", str(status()["revision"]), "sink-volume",
                "mosaic_beta", "101", ok=False).returncode
 
-    pactl("set-sink-mute", "mosaic_beta", "0")
-    wait(lambda: not device("sinks", "mosaic_beta")["muted"])
-    ctl("control-center")
-    wait(lambda: tomllib.loads(ctl("dialog", "state").stdout)["kind"] == "control-center")
-    # Initial focus is on the theme. Keep appearance navigation covered by
-    # the separate control-center scenario.
-    keys(*(["Tab"] * 7), "space")
-    wait(lambda: device("sinks", "mosaic_beta")["muted"])
-    assert pactl("get-sink-mute", "mosaic_beta") == "Mute: yes"
+    open_control_center(args, env, ctl, wait, 7, "Home")  # Output volume above the six tiles.
+    wait(lambda: device("sinks", "mosaic_beta")["volume"] == 0)
     if args.grim:
         subprocess.run(
             [args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-audio.png"))],
@@ -115,18 +146,27 @@ def run(args, env, root, children, logs, ctl, wait, server):
 
     def open_devices():
         ctl("dialog", "close")
-        ctl("control-center")
-        wait(lambda: tomllib.loads(ctl("dialog", "state").stdout)["kind"] == "control-center")
+        open_audio_page(args, env, ctl, wait)
+
+    pactl("set-sink-mute", "mosaic_beta", "0")
+    wait(lambda: not device("sinks", "mosaic_beta")["muted"])
+    open_devices()
+    click = audio_pointer(args, env, children)
+    click(448, 300)  # Output mute in the full Audio panel.
+    wait(lambda: device("sinks", "mosaic_beta")["muted"])
+    assert pactl("get-sink-mute", "mosaic_beta") == "Mute: yes"
 
     before_balance = max(device("sinks", "mosaic_beta")["channels"])
     open_devices()
-    keys(*(["Tab"] * 8), "Home")
+    click(448, 353)
+    keys("Home")
     wait(lambda: device("sinks", "mosaic_beta")["balance"] == 0)
     assert device("sinks", "mosaic_beta")["channels"] == [before_balance, 0]
     assert pactl("get-default-sink") == "mosaic_beta"
 
     open_devices()
-    keys(*(["Tab"] * 10), "Home")
+    click(448, 526)
+    keys("Home")
     wait(lambda: device("sources", "mosaic_mic")["volume"] == 0)
     assert device("sources", "mosaic_mic")["muted"]
     if args.grim:
@@ -159,7 +199,8 @@ def run(args, env, root, children, logs, ctl, wait, server):
 
     result = {
         "passed": True, "default_devices": True, "volume_preserves_balance": True,
-        "input_mute": True, "gtk_output_mute": True, "external_volume": True,
+        "input_mute": True, "gtk_quick_volume": True, "gtk_output_mute": True,
+        "external_volume": True,
         "conflict_refused": True, "server_restart_recovered": True,
         "gtk_stereo_balance": True, "gtk_input_level": True,
         "balance_preserves_peak": True, "mic_level_preserves_mute": True,

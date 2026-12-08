@@ -70,6 +70,18 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         f'[Desktop Entry]\nType=Application\nName=Archive Test Opener\n'
         f'Exec="{sys.executable}" "{opener}" %f\nMimeType=text/plain;\n'
     )
+    chosen_file = root / "opened-with-idea"
+    unsupported = home / "sample unassociated.mosaic-fixture"
+    unsupported.write_bytes(b"\x00\x01\x02")
+    idea = root / "idea-opener.py"
+    idea.write_text(
+        "from pathlib import Path\nimport sys\n"
+        f"Path({str(chosen_file)!r}).write_text(sys.argv[1])\n"
+    )
+    (launchers / "idea.desktop").write_text(
+        f'[Desktop Entry]\nType=Application\nName=IntelliJ IDEA Fixture\n'
+        f'Exec="{sys.executable}" "{idea}" %f\n'
+    )
     (Path(files_env["XDG_CONFIG_HOME"]) / "mimeapps.list").write_text(
         "[Default Applications]\ntext/plain=archive-opener.desktop;\n"
     )
@@ -200,8 +212,12 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         file.write_text(file.name)
 
     received = root / "external-transfers.jsonl"
+    external_cut = transfer / "outside-cut.bin"
+    external_target = home / "empty-transfer-destination"
+    external_target.mkdir()
     receiver = subprocess.Popen(
-        [sys.executable, str(Path(__file__).with_name("file_transfer_receiver.py")), str(received)],
+        [sys.executable, str(Path(__file__).with_name("file_transfer_receiver.py")),
+         str(received), str(external_cut)],
         env=env,
     )
     children.append(receiver)
@@ -260,10 +276,39 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     send("-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl")
     expect_transfer("text", "clipboard text", 3)
     assert all(file.read_text() == file.name for file in transfer_files)
+    activate(main_window)
+    send("-k", "Escape")
+    click(446, 282)
+    control("x")
+    activate(receiver_window)
+    send("-M", "ctrl", "-M", "alt", "-k", "v", "-m", "alt", "-m", "ctrl")
+    expect_transfer("cut-flag", "1", 4)
+    external_cut.write_bytes(b"cut by a second process")
+    control("x")
+    activate(main_window)
+    open_folder(external_target)
+    control("f")
+    click(684, 414)
+    control("v")
+    moved = external_target / external_cut.name
+    wait(lambda: moved.exists() and not external_cut.exists())
+    assert moved.read_bytes() == b"cut by a second process"
+    time.sleep(.3)
+    control("w")
+    time.sleep(.3)
     ctl("window", "close", *receiver_window[:2])
     assert receiver.wait(timeout=5) == 0
     activate(main_window)
-    send("-k", "Escape")
+    control("w")
+    time.sleep(.35)
+
+    open_folder(unsupported)
+    wait(lambda: (active := active_window()) and active[2] == '"org.mosaic.Files"'
+         and active[:2] != main_window[:2])
+    send("-d", "25", "IntelliJ IDEA Fixture", "-s", "120", "-k", "Return")
+    wait(chosen_file.exists)
+    assert chosen_file.read_text() == str(unsupported)
+    wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
     control("w")
     time.sleep(.35)
 
@@ -1098,6 +1143,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
               "parent_back_forward_address": True, "independent_tabs": True, "dock_registration": True,
               "copy_and_move_between_tabs": True, "conflict_cancel_and_keep_both": True,
               "files_pasted_and_dropped_in_external_window": True, "text_copy_preserved": True,
+              "kde_cut_round_trip_and_paste_into_empty_folder": True,
+              "unassociated_files_open_with_selected_application": True,
               "sorted_selection_matches_file": True, "private_directory_error_in_journal": True,
               "shift_range_ctrl_toggle_and_group_copy": True, "group_trash_confirmed": True,
               "partial_move_resumes_without_repeating": True,

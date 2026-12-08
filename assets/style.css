@@ -31,7 +31,7 @@ window.mosaic-dock { background: transparent; --mosaic-dock-contrast: black; }
 .dock-trash image { -gtk-icon-size: 24px; -gtk-icon-shadow: var(--mosaic-dock-shadow, none); }
 .fallback-icon { background: #355c87; color: #f2f7ff; border-radius: 10px; font-weight: 600; font-size: 20px; }
 .panel-button { background: transparent; color: #f3f5fa; border: none; padding: 2px 6px; min-width: 20px; min-height: 24px; }
-.panel-button:hover { background: #36475e; }
+.panel-button:hover, .panel-button.quick-open { background: #36475e; }
 window.mosaic-window { background: #1d2430; color: #edf2fc; }
 .mosaic-window headerbar { background: #222a37; color: #edf2fc; border: none; }
 .mosaic-window button { background: #293445; color: #edf2fc; border: 1px solid #47556a; border-radius: 10px; padding: 8px; }
@@ -50,7 +50,7 @@ window.mosaic-window { background: #1d2430; color: #edf2fc; }
 .mosaic-popup button { background: #293445; color: #edf2fc; border-radius: 6px; padding: 8px; }
 window.mosaic-panel.light { --mosaic-panel-color: #f0f3f8; --mosaic-panel-contrast: white; color: #172438; }
 .light .panel-button { color: #172438; }
-.light .panel-button:hover { background: #d5e1f2; }
+.light .panel-button:hover, .light .panel-button.quick-open { background: #d5e1f2; }
 window.mosaic-dock.light { --mosaic-dock-contrast: white; }
 .light .dock-surface { --mosaic-dock-color: #e9eef7; border-color: #8394ac; }
 .light .dock-item.active { background: #cedff6; border-color: #3568a3; }
@@ -86,6 +86,93 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 .light .mosaic-popup button { background: #e0e8f4; color: #172438; }
 .mosaic-window button.session-confirm.destructive-action { background: #a83b45; color: #fff; border-color: #b94a53; }
 .mosaic-window button.session-confirm.destructive-action:hover { background: #98323b; }
+
+.shell-style {
+  --shell-surface: #1f1f21;
+  --shell-tile: #2b2b2d;
+  --shell-detail: #414144;
+  --shell-hover: #38383c;
+  --shell-border: #505055;
+  --shell-text: #f4f4f5;
+  --shell-muted: #c4c4ca;
+  --shell-active: #214f80;
+  --shell-accent: #3986d9;
+  --shell-focus: #7ab8fb;
+}
+.shell-style.light, .light .shell-style {
+  --shell-surface: #f5f5f7;
+  --shell-tile: #e7e7ec;
+  --shell-detail: #dddde5;
+  --shell-hover: #d3d5df;
+  --shell-border: #a2a3ae;
+  --shell-text: #202127;
+  --shell-muted: #515560;
+  --shell-active: #c3ddfa;
+  --shell-accent: #245c9c;
+  --shell-focus: #245c9c;
+}
+.shell-style-popup > contents {
+  color: var(--shell-text);
+  background: var(--shell-surface);
+  border: 1px solid var(--shell-border);
+  border-radius: 20px;
+  padding: 14px;
+  box-shadow: 0 7px 22px rgba(0, 0, 0, .35);
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+}
+.shell-style-popup.translucent > contents {
+  background: color-mix(in srgb, var(--shell-surface) var(--shell-popup-coverage, 88%), transparent);
+}
+.shell-style .shell-style-card {
+  color: var(--shell-text);
+  background: var(--shell-detail);
+  border-radius: 13px;
+  padding: 10px 12px;
+}
+.shell-style .shell-style-icon-button,
+.shell-style .shell-style-tile {
+  color: var(--shell-text);
+  background: var(--shell-tile);
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+.shell-style .shell-style-icon-button {
+  padding: 0;
+  min-width: 34px;
+  min-height: 34px;
+  border-radius: 99px;
+}
+.shell-style .shell-style-tile {
+  min-height: 24px;
+  border-radius: 12px;
+  padding: 6px 10px;
+  font-weight: 500;
+}
+.shell-style .shell-style-tile:hover,
+.shell-style .shell-style-icon-button:hover { background: var(--shell-hover); }
+.shell-style .shell-style-tile:checked { background: var(--shell-active); }
+.shell-style .shell-style-tile:focus-visible,
+.shell-style .shell-style-icon-button:focus-visible { outline: 2px solid var(--shell-focus); outline-offset: -2px; }
+.shell-style .shell-style-tile:disabled,
+.shell-style .shell-style-icon-button:disabled { color: var(--shell-muted); opacity: .7; }
+.shell-style .shell-style-muted { color: var(--shell-muted); font-size: .9em; }
+.quick-settings > contents { min-width: 328px; }
+.quick-settings .quick-title { font-size: 1.12em; font-weight: 700; }
+.quick-settings .quick-volume { background: var(--shell-tile); border-radius: 12px; padding: 3px 11px; }
+.quick-settings scale trough { background: var(--shell-detail); min-height: 7px; }
+.quick-settings scale highlight { background: var(--shell-accent); }
+.quick-settings scale slider { background: var(--shell-text); border: none; box-shadow: none; }
+.quick-settings dropdown > button {
+  color: var(--shell-text);
+  background: var(--shell-tile);
+  border: 1px solid var(--shell-border);
+  border-radius: 8px;
+  box-shadow: none;
+  padding: 4px 8px;
+}
+.quick-settings dropdown > button:hover { background: var(--shell-hover); }
+.quick-settings switch:checked { background: var(--shell-active); }
 
 .tray-item { padding: 1px 4px; min-height: 24px; min-width: 24px; border-radius: 6px; }
 .tray-item.attention { background: #665023; border: 1px solid #e0b255; }

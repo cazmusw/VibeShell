@@ -171,7 +171,7 @@ def run(args, env, children, ctl, wait, spawn):
     ctl("control-center", output)
     wait(lambda: showing("control-center"))
     time.sleep(.4)
-    click(530, 60)
+    click(988, 228)  # Brightness tile in the panel popover.
     wait(lambda: showing("brightness"))
     time.sleep(.4)
     screenshot("preview-brightness.png")

@@ -289,7 +289,7 @@ impl Tab {
         empty.add_css_class("files-empty");
         empty.set_wrap(true);
         empty.set_justify(gtk::Justification::Center);
-        let content = gtk::Stack::builder().vexpand(true).build();
+        let content = gtk::Stack::builder().vexpand(true).focusable(true).build();
         let details = file_scroller(&list, gtk::PolicyType::External);
         fit_table_columns(&list, &details.hadjustment());
         content.add_named(&details, Some("details"));
@@ -354,6 +354,21 @@ impl Tab {
     }
 
     fn connect(self: &Rc<Self>, list: &gtk::ColumnView, grid: &gtk::GridView) {
+        // A click in the file area also transfers focus when the folder is empty.
+        let focus_files = gtk::GestureClick::new();
+        focus_files.set_button(gdk::BUTTON_PRIMARY);
+        focus_files.set_propagation_phase(gtk::PropagationPhase::Capture);
+        focus_files.connect_pressed(|gesture, _, _, _| {
+            if let Some(view) = gesture.widget()
+                && let Some(window) = view.root().and_downcast::<gtk::Window>()
+                && GtkWindowExt::focus(&window)
+                    .is_none_or(|focus| focus != view && !focus.is_ancestor(&view))
+            {
+                view.grab_focus();
+            }
+        });
+        self.content.add_controller(focus_files);
+
         let tab = Rc::downgrade(self);
         file_drag::target(
             &self.content,
@@ -545,8 +560,12 @@ impl Tab {
 
     fn run_windows_file(self: &Rc<Self>, path: PathBuf) {
         let tab = Rc::downgrade(self);
+        let parent = self
+            .parent_window()
+            .map(|window| window.downgrade())
+            .unwrap_or_default();
         glib::spawn_future_local(async move {
-            if let Err(error) = windows_launch::launch(&path).await
+            if let Err(error) = windows_launch::launch(&path, parent).await
                 && let Some(tab) = tab.upgrade()
             {
                 tab.file_error(
@@ -1112,11 +1131,171 @@ impl Tab {
             {
                 if file.path().is_some() && error.matches(gio::IOErrorEnum::PermissionDenied) {
                     tab.offer_admin(file);
+                } else if error.matches(gio::IOErrorEnum::NotSupported) {
+                    tab.choose_file_application(file, &error);
                 } else {
                     tab.file_error("open_file_failed", tr("Не удалось открыть файл"), &error);
                 }
             }
         });
+    }
+
+    fn choose_file_application(self: &Rc<Self>, file: gio::File, no_handler: &glib::Error) {
+        let Some(parent) = self.parent_window() else {
+            return;
+        };
+        let local = file.is_native();
+        let mut apps: Vec<_> = gio::AppInfo::all()
+            .into_iter()
+            .filter(|app| {
+                app.should_show()
+                    && app.id().as_deref() != Some("org.mosaic.Files.desktop")
+                    && (local || app.supports_uris())
+            })
+            .collect();
+        apps.sort_by_cached_key(|app| app.display_name().to_lowercase());
+        if apps.is_empty() {
+            self.file_error(
+                "open_file_failed",
+                tr("Не удалось открыть файл"),
+                no_handler,
+            );
+            return;
+        }
+
+        let dialog = gtk::Window::builder()
+            .title(tr("Выбрать приложение"))
+            .default_width(420)
+            .transient_for(&parent)
+            .modal(true)
+            .destroy_with_parent(true)
+            .build();
+        dialog.set_application(parent.application().as_ref());
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        body.set_margin_top(16);
+        body.set_margin_bottom(16);
+        body.set_margin_start(16);
+        body.set_margin_end(16);
+        let name = gtk::Label::new(Some(&file.parse_name()));
+        name.set_xalign(0.0);
+        name.set_ellipsize(pango::EllipsizeMode::Middle);
+        body.append(&name);
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some(tr("Найти приложение")));
+        body.append(&search);
+        let list = gtk::ListBox::builder()
+            .activate_on_single_click(false)
+            .build();
+        let mut rows = Vec::new();
+        for app in &apps {
+            let name = app.display_name();
+            let label = gtk::Label::builder()
+                .label(name.as_str())
+                .xalign(0.0)
+                .margin_top(6)
+                .margin_bottom(6)
+                .margin_start(8)
+                .margin_end(8)
+                .build();
+            let row = gtk::ListBoxRow::builder().child(&label).build();
+            list.append(&row);
+            rows.push((name.to_lowercase(), row));
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .min_content_height(220)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .child(&list)
+            .build();
+        body.append(&scroll);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        buttons.set_halign(gtk::Align::End);
+        let cancel = gtk::Button::with_label(tr("Отмена"));
+        let open = gtk::Button::with_label(tr("Открыть"));
+        open.add_css_class("suggested-action");
+        open.set_sensitive(false);
+        let weak_open = open.downgrade();
+        list.connect_row_selected(move |_, row| {
+            if let Some(open) = weak_open.upgrade() {
+                open.set_sensitive(row.is_some());
+            }
+        });
+        buttons.append(&cancel);
+        buttons.append(&open);
+        body.append(&buttons);
+        dialog.set_child(Some(&body));
+        dialog.set_default_widget(Some(&open));
+        let weak_dialog = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(dialog) = weak_dialog.upgrade() {
+                dialog.close();
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        let weak_dialog = dialog.downgrade();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gdk::Key::Escape
+                && let Some(dialog) = weak_dialog.upgrade()
+            {
+                dialog.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        dialog.add_controller(keys);
+        let weak_dialog = dialog.downgrade();
+        let tab = Rc::downgrade(self);
+        let weak_list = list.downgrade();
+        open.connect_clicked(move |_| {
+            let (Some(dialog), Some(list)) = (weak_dialog.upgrade(), weak_list.upgrade()) else {
+                return;
+            };
+            if let Some(row) = list.selected_row()
+                && let Some(app) = apps.get(row.index() as usize)
+            {
+                let context = gtk::prelude::WidgetExt::display(&dialog).app_launch_context();
+                let result = app.launch(std::slice::from_ref(&file), Some(&context));
+                dialog.close();
+                if let Err(error) = result
+                    && let Some(tab) = tab.upgrade()
+                {
+                    tab.file_error("open_file_failed", tr("Не удалось открыть файл"), &error);
+                }
+            }
+        });
+        let weak_open = open.downgrade();
+        list.connect_row_activated(move |list, row| {
+            list.select_row(Some(row));
+            if let Some(open) = weak_open.upgrade() {
+                open.emit_clicked();
+            }
+        });
+        let weak_list = list.downgrade();
+        search.connect_changed(move |entry| {
+            if let Some(list) = weak_list.upgrade() {
+                let query = entry.text();
+                let query = query.trim().to_lowercase();
+                let mut visible = 0;
+                let mut last_match = None;
+                for (name, row) in &rows {
+                    let matches = name.contains(&query);
+                    row.set_visible(matches);
+                    if matches {
+                        visible += 1;
+                        last_match = Some(row);
+                    }
+                }
+                list.select_row(last_match.filter(|_| visible == 1));
+            }
+        });
+        let weak_open = open.downgrade();
+        search.connect_activate(move |_| {
+            if let Some(open) = weak_open.upgrade().filter(WidgetExt::is_sensitive) {
+                open.emit_clicked();
+            }
+        });
+        dialog.present();
+        search.grab_focus();
     }
 
     fn loading(&self) -> bool {
@@ -1308,7 +1487,7 @@ impl Tab {
                     browser.confirm_empty_trash();
                 }
             }
-            Command::Clip(kind) if self.copy.is_sensitive() => {
+            Command::Clip(kind) if self.can_transfer(&self.directory()) => {
                 let files = self.selected_files();
                 if let Some(sources) = files
                     .iter()
@@ -1323,11 +1502,24 @@ impl Tab {
                     self.show_error(tr("Не удалось скопировать файлы в системный буфер"), &error);
                 }
             }
-            Command::Paste if self.paste.is_sensitive() => self.transfer_batch(None),
+            Command::Paste
+                if self.can_transfer(&self.directory())
+                    && file_clipboard::has_files(&self.page.clipboard()) =>
+            {
+                self.transfer_batch(None);
+            }
             Command::Details => self.view_mode.set_selected(0),
             Command::Icons => self.view_mode.set_selected(1),
             _ => {}
         }
+    }
+
+    fn can_transfer(&self, directory: &gio::File) -> bool {
+        self.loaded.get()
+            && !self.loading()
+            && !self.mutating.get()
+            && !self.clipboard.busy.get()
+            && directory.path().is_some()
     }
 
     pub(super) fn update_controls(&self) {
@@ -1363,7 +1555,7 @@ impl Tab {
         self.rename.set_sensitive(editable && selected == 1);
         self.trash
             .set_sensitive(editable && selected != 0 && !directory.has_uri_scheme("admin"));
-        let clipboard_ready = editable && !self.clipboard.busy.get() && directory.path().is_some();
+        let clipboard_ready = self.can_transfer(&directory);
         let local_selection = clipboard_ready && selected != 0;
         self.copy.set_sensitive(local_selection);
         self.cut.set_sensitive(local_selection);
