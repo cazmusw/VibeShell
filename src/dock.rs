@@ -12,6 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const EDGE_MARGIN: i32 = 4;
+
 pub struct Item {
     pub id: String,
     pub name: String,
@@ -37,6 +39,7 @@ struct Button {
     id: String,
     custom_icon: Option<String>,
     button: gtk::Button,
+    slot: ZoomIcon,
     icon: ZoomIcon,
     indicator: Indicator,
     content: gtk::Box,
@@ -44,6 +47,7 @@ struct Button {
 }
 impl Button {
     fn set_edge(&self, edge: DockEdge) {
+        self.slot.set_edge(edge);
         self.icon.set_edge(edge);
         self.indicator.set_vertical(edge.vertical());
         self.content.set_orientation(if edge.vertical() {
@@ -51,10 +55,15 @@ impl Button {
         } else {
             gtk::Orientation::Vertical
         });
-        self.content.set_halign(if edge.vertical() {
+        self.content.set_halign(match edge {
+            DockEdge::Bottom => gtk::Align::Fill,
+            DockEdge::Left => gtk::Align::Start,
+            DockEdge::Right => gtk::Align::End,
+        });
+        self.content.set_valign(if edge.vertical() {
             gtk::Align::Center
         } else {
-            gtk::Align::Fill
+            gtk::Align::End
         });
         if edge == DockEdge::Left {
             self.content
@@ -123,7 +132,7 @@ impl Indicator {
     }
 
     fn set_vertical(&self, vertical: bool) {
-        let (width, height) = if vertical { (16, 32) } else { (32, 16) };
+        let (width, height) = if vertical { (8, 32) } else { (32, 8) };
         self.area.set_content_width(width);
         self.area.set_content_height(height);
     }
@@ -147,6 +156,10 @@ struct Inner {
     body: ZoomIcon,
     items: gtk::Box,
     divider: gtk::Separator,
+    divider_slot: ZoomIcon,
+    utilities_divider: gtk::Separator,
+    tail: gtk::Box,
+    tail_slot: ZoomIcon,
     scroll: gtk::ScrolledWindow,
     buttons: RefCell<Vec<Button>>,
     trash_button: RefCell<Option<gtk::Button>>,
@@ -181,7 +194,7 @@ impl Dock {
         window.set_layer(Layer::Top);
         window.set_keyboard_mode(KeyboardMode::None);
         window.set_anchor(Edge::Bottom, true);
-        window.set_margin(Edge::Bottom, 12);
+        window.set_margin(Edge::Bottom, EDGE_MARGIN);
         window.auto_exclusive_zone_enable();
         let trigger = gtk::ApplicationWindow::builder().application(app).build();
         trigger.add_css_class("dock-trigger");
@@ -225,7 +238,7 @@ impl Dock {
         allocation.set_can_target(false);
         surface.append(&allocation);
         let body = ZoomIcon::backdrop(&surface);
-        body.set_height_request(88);
+        body.set_height_request(80);
         body.set_margin_start(16);
         body.set_margin_end(16);
         background.append(&body);
@@ -236,6 +249,17 @@ impl Dock {
         divider.set_can_target(false);
         divider.set_valign(gtk::Align::Center);
         divider.set_size_request(1, 32);
+        let divider_slot = ZoomIcon::slot(&divider);
+        divider_slot.set_can_target(false);
+        let utilities_divider = gtk::Separator::new(gtk::Orientation::Vertical);
+        utilities_divider.add_css_class("dock-app-divider");
+        utilities_divider.set_can_target(false);
+        utilities_divider.set_valign(gtk::Align::Center);
+        utilities_divider.set_size_request(1, 42);
+        utilities_divider.set_margin_start(22);
+        utilities_divider.set_margin_end(4);
+        let tail = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let tail_slot = ZoomIcon::slot(&tail);
         items.set_margin_top(26);
         items.set_margin_bottom(8);
         items.set_margin_start(24);
@@ -263,6 +287,10 @@ impl Dock {
             body,
             items,
             divider,
+            divider_slot,
+            utilities_divider,
+            tail,
+            tail_slot,
             scroll,
             buttons: RefCell::new(Vec::new()),
             trash_button: RefCell::new(None),
@@ -344,7 +372,7 @@ impl Dock {
         click.set_button(0);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&inner);
-        click.connect_pressed(move |gesture, _, x, y| {
+        click.connect_released(move |gesture, _, x, y| {
             if let Some(i) = weak.upgrade() {
                 i.outside_click(gesture, x, y);
             }
@@ -400,6 +428,14 @@ impl Dock {
             DockEdge::Left => gtk::PositionType::Right,
             DockEdge::Right => gtk::PositionType::Left,
         }
+    }
+    pub(crate) fn preview_clearance(&self) -> i32 {
+        if !self.0.hover_enabled() {
+            return 0;
+        }
+        let config = self.0.config.borrow();
+        let growth = self.0.actual_size.get() * config.hover.zoom_percent;
+        growth.div_ceil(100) as i32
     }
     pub fn button(&self, id: &str) -> Option<gtk::Button> {
         self.0
@@ -598,7 +634,7 @@ impl Inner {
             glib::Propagation::Proceed
         });
         button.add_controller(keys);
-        self.items.append(&button);
+        self.tail.append(&button);
         *self.trash_button.borrow_mut() = Some(button);
     }
     fn install_file_drop(self: &Rc<Self>) {
@@ -688,7 +724,7 @@ impl Inner {
         ] {
             self.window.set_anchor(anchor, choice == edge);
             self.window
-                .set_margin(anchor, if choice == edge { 12 } else { 0 });
+                .set_margin(anchor, if choice == edge { EDGE_MARGIN } else { 0 });
             self.trigger.set_anchor(anchor, choice == edge);
         }
         let side = edge.vertical();
@@ -703,6 +739,9 @@ impl Inner {
             gtk::Orientation::Vertical
         };
         self.items.set_orientation(axis);
+        self.tail.set_orientation(axis);
+        self.divider_slot.set_edge(edge);
+        self.tail_slot.set_edge(edge);
         self.divider.set_orientation(cross);
         self.divider.set_halign(if side {
             gtk::Align::Center
@@ -716,6 +755,19 @@ impl Inner {
         });
         self.divider
             .set_size_request(if side { 32 } else { 1 }, if side { 1 } else { 32 });
+        self.utilities_divider.set_orientation(cross);
+        self.utilities_divider.set_halign(if side {
+            gtk::Align::Center
+        } else {
+            gtk::Align::Fill
+        });
+        self.utilities_divider.set_valign(if side {
+            gtk::Align::Fill
+        } else {
+            gtk::Align::Center
+        });
+        self.utilities_divider
+            .set_size_request(if side { 42 } else { 1 }, if side { 1 } else { 42 });
         self.background.set_orientation(cross);
         self.body.set_edge(edge);
         let direction = if side {
@@ -765,6 +817,10 @@ impl Inner {
     fn event(self: &Rc<Self>, event: Event) {
         self.model.borrow_mut().event(event, self.now());
         self.sync();
+        if matches!(event, Event::Drag(_)) {
+            self.schedule_hover();
+            self.kick();
+        }
     }
     fn sync(self: &Rc<Self>) {
         let (visible, trigger, deadline) = {
@@ -802,8 +858,10 @@ impl Inner {
         image: impl Fn(&Item, i32) -> gtk::Widget,
         before_rebuild: impl FnOnce(),
     ) {
+        let show_utilities = self.config.borrow().show_utilities || items.is_empty();
         let same = !self.icons_changed.replace(false)
             && self.layout_revision.get() > 0
+            && self.trash_button.borrow().is_some() == show_utilities
             && self
                 .buttons
                 .borrow()
@@ -818,12 +876,16 @@ impl Inner {
             while let Some(child) = self.items.first_child() {
                 self.items.remove(&child);
             }
+            while let Some(child) = self.tail.first_child() {
+                self.tail.remove(&child);
+            }
+            self.trash_button.borrow_mut().take();
             self.buttons.borrow_mut().clear();
             self.layout_revision.set(self.layout_revision.get() + 1);
             let divider = dock_model::divider_index(items.iter().map(|item| item.pinned));
             for (index, item) in items.iter().enumerate() {
                 if divider == Some(index) {
-                    self.items.append(&self.divider);
+                    self.items.append(&self.divider_slot);
                 }
                 let button = gtk::Button::new();
                 button.add_css_class("dock-item");
@@ -927,11 +989,13 @@ impl Inner {
                     }
                 });
                 button.add_controller(source);
-                self.items.append(&button);
+                let slot = ZoomIcon::slot(&button);
+                self.items.append(&slot);
                 let button = Button {
                     id: item.id.clone(),
                     custom_icon: item.custom_icon.clone(),
                     button,
+                    slot,
                     icon,
                     indicator,
                     content: col,
@@ -940,20 +1004,27 @@ impl Inner {
                 button.set_edge(self.config.borrow().edge);
                 self.buttons.borrow_mut().push(button);
             }
-            self.append_trash_button();
-            let grid = gtk::Button::with_label("▦");
-            grid.add_css_class("dock-grid");
-            grid.set_tooltip_text(Some("Приложения"));
-            grid.update_property(&[gtk::accessible::Property::Label("Приложения")]);
-            let weak = Rc::downgrade(self);
-            grid.connect_clicked(move |_| {
-                if let Some(i) = weak.upgrade() {
-                    i.emit(Action::Applications);
-                }
-            });
-            self.items.append(&grid);
+            if !items.is_empty() {
+                self.tail.append(&self.utilities_divider);
+            }
+            if show_utilities {
+                self.append_trash_button();
+                let grid = gtk::Button::with_label("▦");
+                grid.add_css_class("dock-grid");
+                grid.set_tooltip_text(Some("Приложения"));
+                grid.update_property(&[gtk::accessible::Property::Label("Приложения")]);
+                let weak = Rc::downgrade(self);
+                grid.connect_clicked(move |_| {
+                    if let Some(i) = weak.upgrade() {
+                        i.emit(Action::Applications);
+                    }
+                });
+                self.tail.append(&grid);
+            }
+            self.items.append(&self.tail_slot);
             self.resize();
         }
+        let cards_enabled = self.config.borrow().hover.cards_enabled;
         for (button, item) in self.buttons.borrow().iter().zip(&items) {
             button.pinned.set(item.pinned);
             let description = if item.windows == 0 {
@@ -961,7 +1032,10 @@ impl Inner {
             } else {
                 format!("{}\nОкон: {}", item.name, item.windows)
             };
-            button.button.set_tooltip_text(Some(&description));
+            let show_tooltip = !cards_enabled || item.windows == 0;
+            button
+                .button
+                .set_tooltip_text(show_tooltip.then_some(description.as_str()));
             button
                 .button
                 .update_property(&[gtk::accessible::Property::Label(&description)]);
@@ -1032,11 +1106,24 @@ impl Inner {
         let side = edge.vertical();
         let (width, height) = self.monitor_size.get();
         let limit = (if side { height - 32 } else { width } - 24).max(1);
-        let divider_space = if self.divider.parent().is_some() {
+        let divider_space = if self.divider_slot.parent().is_some() {
             12
         } else {
             0
         };
+        let (before, after) = if self.trash_button.borrow().is_some() {
+            (22, 4)
+        } else {
+            (13, 12)
+        };
+        self.utilities_divider
+            .set_margin_start(if side { 0 } else { before });
+        self.utilities_divider
+            .set_margin_end(if side { 0 } else { after });
+        self.utilities_divider
+            .set_margin_top(if side { before } else { 0 });
+        self.utilities_divider
+            .set_margin_bottom(if side { after } else { 0 });
         let size = dock_model::fitting_icon_size(
             self.config.borrow().icon_size,
             self.buttons.borrow().len(),
@@ -1057,12 +1144,12 @@ impl Inner {
         self.items.set_margin_end(right);
         self.items.set_margin_bottom(bottom);
         self.items
-            .set_spacing(4 + (size as i32 / 4 + 2 - 14).max(0));
+            .set_spacing(3 + (size as i32 / 4 + 2 - 14).max(0));
         self.body.set_margin_start(if side { 0 } else { x });
         self.body.set_margin_end(if side { 0 } else { x });
         self.body.set_margin_top(if side { x } else { 0 });
         self.body.set_margin_bottom(if side { x } else { 0 });
-        let thickness = size as i32 + 40;
+        let thickness = size as i32 + 28;
         let backdrop_percent = self.config.borrow().hover.background_percent;
         let backdrop_room = (thickness * backdrop_percent as i32 + 99) / 100;
         self.spacer.set_size_request(
@@ -1104,13 +1191,19 @@ impl Inner {
     fn reset_hover(&self) {
         self.hover.borrow_mut().reset();
         self.body.set_scale(1.);
+        self.body.set_backdrop_extension(0.);
+        self.divider_slot.set_offset(0.);
+        self.tail_slot.set_offset(0.);
         for b in self.buttons.borrow().iter() {
             b.icon.set_scale(1.);
+            b.slot.set_offset(0.);
+            b.slot.set_overhang(0);
         }
     }
     fn hover_enabled(&self) -> bool {
         let config = self.config.borrow();
         !self.reduced.get()
+            && !self.model.borrow().dragging()
             && config.magnification
             && (config.hover.zoom_percent > 0 || config.hover.background_percent > 0)
     }
@@ -1121,29 +1214,96 @@ impl Inner {
             self.reset_hover();
         }
     }
-    fn paint_hover(&self, frame: HoverFrame, hover: &settings::DockHover) {
-        self.body
+    fn paint_hover(
+        &self,
+        frame: HoverFrame,
+        hover: &settings::DockHover,
+        visual_percent: u32,
+    ) -> bool {
+        let mut changed = self
+            .body
             .set_scale(1. + frame.amount * f64::from(hover.background_percent) / 100.);
-        for b in self.buttons.borrow().iter() {
-            let target = frame
-                .axis
-                .and_then(|axis| {
-                    let rect = b.icon.compute_bounds(&self.root)?;
-                    let center = self.along_axis(
-                        f64::from(rect.x() + rect.width() / 2.),
-                        f64::from(rect.y() + rect.height() / 2.),
-                    );
-                    Some(dock_model::zoom_with(
-                        axis - center,
-                        f64::from(self.actual_size.get()),
-                        true,
-                        false,
-                        hover,
-                    ))
-                })
-                .unwrap_or(1.);
-            b.icon.set_scale(1. + (target - 1.) * frame.amount);
+        let buttons = self.buttons.borrow();
+        let Some(axis) = frame.axis else {
+            changed |= self.body.set_backdrop_extension(0.);
+            changed |= self.divider_slot.set_offset(0.);
+            changed |= self.tail_slot.set_offset(0.);
+            for button in buttons.iter() {
+                changed |= button.icon.set_scale(1.);
+                changed |= button.slot.set_offset(0.);
+                changed |= button.slot.set_overhang(0);
+            }
+            return changed;
+        };
+        let mut positions: Vec<_> = buttons
+            .iter()
+            .filter_map(|button| {
+                let rect = button.slot.compute_bounds(&self.root)?;
+                let center = self.along_axis(
+                    f64::from(rect.x() + rect.width() / 2.),
+                    f64::from(rect.y() + rect.height() / 2.),
+                );
+                Some((center, button))
+            })
+            .collect();
+        let reverse = positions
+            .first()
+            .zip(positions.last())
+            .is_some_and(|(first, last)| first.0 > last.0)
+            || positions.len() == 1
+                && !self.config.borrow().edge.vertical()
+                && self.items.direction() == gtk::TextDirection::Rtl;
+        if reverse {
+            positions.reverse();
         }
+        let centers: Vec<_> = positions.iter().map(|(center, _)| *center).collect();
+        let size = self.actual_size.get();
+        let visual = dock_model::visual_icon_size(size, visual_percent);
+        let lens = dock_model::dock_lens(
+            &centers,
+            axis,
+            f64::from(size),
+            f64::from(visual),
+            frame.amount,
+            hover,
+        );
+        let (extension, tail_offset) =
+            lens.first()
+                .zip(lens.last())
+                .map_or((0., 0.), |(first, last)| {
+                    let leading = f64::from(visual) * (first.scale - 1.) / 2. - first.offset;
+                    let trailing = f64::from(visual) * (last.scale - 1.) / 2. + last.offset;
+                    let tail_offset = if reverse {
+                        -(leading - 5.).max(0.)
+                    } else {
+                        (trailing - 5.).max(0.)
+                    };
+                    (leading.max(trailing) - 5., tail_offset)
+                });
+        changed |= self.tail_slot.set_offset(tail_offset.clamp(-28., 28.));
+        if self.divider_slot.parent().is_some()
+            && let Some(bounds) = self.divider_slot.compute_bounds(&self.root)
+        {
+            let center = self.along_axis(
+                f64::from(bounds.x() + bounds.width() / 2.),
+                f64::from(bounds.y() + bounds.height() / 2.),
+            );
+            let split = centers.partition_point(|value| *value < center);
+            if split > 0 && split < lens.len() {
+                let (before, after) = (lens[split - 1], lens[split]);
+                let offset = (before.offset + after.offset) / 2.
+                    + (before.scale - after.scale) * f64::from(visual) / 4.;
+                changed |= self.divider_slot.set_offset(offset);
+            }
+        }
+        changed |= self.body.set_backdrop_extension(extension);
+        for ((_, button), placement) in positions.into_iter().zip(lens) {
+            changed |= button.slot.set_offset(placement.offset);
+            changed |= button.icon.set_scale(placement.scale);
+            let overhang = (f64::from(visual) * (placement.scale - 1.)).ceil() as i32;
+            changed |= button.slot.set_overhang(overhang);
+        }
+        changed
     }
     fn kick(self: &Rc<Self>) {
         self.settle.set(2);
@@ -1166,8 +1326,9 @@ impl Inner {
                         .borrow_mut()
                         .frame(clock.frame_time(), i.pointer.get(), &config.hover);
                 let active = frame.active;
-                // Only the painted transform changes. Widgets keep their allocation.
-                i.paint_hover(frame, &config.hover);
+                if i.paint_hover(frame, &config.hover, config.icon_visual_percent) {
+                    i.settle.set(2);
+                }
                 active
             } else {
                 false
@@ -1190,7 +1351,7 @@ impl Inner {
         let Some(surface) = self.window.surface() else {
             return;
         };
-        let Some(body) = self.body.compute_bounds(&self.window) else {
+        let Some(body) = self.body.painted_bounds(&self.window) else {
             return;
         };
         let region = gtk::cairo::Region::create();
@@ -1231,7 +1392,7 @@ impl Inner {
             ));
         }
         for b in self.buttons.borrow().iter() {
-            if let Some(r) = b.icon.compute_bounds(&self.window) {
+            if let Some(r) = b.icon.painted_bounds(&self.window) {
                 let left = r.x().floor().max(0.) as i32;
                 let top = r.y().floor().max(0.) as i32;
                 let right = (r.x() + r.width()).ceil().min(self.window.width() as f32) as i32;
@@ -1268,19 +1429,17 @@ impl Inner {
             return;
         }
         let buttons = self.buttons.borrow();
-        if buttons.iter().any(|b| {
+        let native = buttons.iter().find(|b| {
             b.button
                 .compute_bounds(&self.root)
                 .is_some_and(|r| r.contains_point(&point))
-        }) {
-            return;
-        }
+        });
         let candidate = buttons.iter().find(|b| {
             b.icon
                 .painted_bounds(&self.root)
                 .is_some_and(|r| r.contains_point(&point))
         });
-        if let Some(b) = candidate {
+        if let Some(b) = candidate.filter(|b| native.is_none_or(|hit| hit.id != b.id)) {
             let action = match gesture.current_button() {
                 1 => Action::Activate(b.id.clone()),
                 3 => Action::Menu(b.id.clone(), b.button.clone()),

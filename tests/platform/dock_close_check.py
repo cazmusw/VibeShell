@@ -6,6 +6,8 @@ import select
 import subprocess
 import tomllib
 
+from dock_behavior import first_bottom_icon
+
 
 def run(args, env, children, logs, ctl, wait, windows, force=True):
     report = Path(args.report).with_name("dock-close.json")
@@ -42,8 +44,8 @@ def run(args, env, children, logs, ctl, wait, windows, force=True):
     def click_menu(tabs):
         ctl("dock", "show")
         dock = tomllib.loads(ctl("dock", "state").stdout)
-        left, top = (width - dock["width"]) // 2, height - 12 - dock["height"]
-        send(f"move {left + 52} {top + 55}")
+        x, y = first_bottom_icon(dock, width, height, 90)
+        send(f"move {x} {y}")
         send("button 273 1")
         send("button 273 0")
         subprocess.run([args.wtype, "-s", "150", *["-k", "Tab"] * tabs, "-k", "Return"],

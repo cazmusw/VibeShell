@@ -6,10 +6,13 @@ import subprocess
 import time
 import tomllib
 
+from dock_behavior import DOCK_EDGE_MARGIN, first_bottom_icon
+
 
 def indicator_marks(args, env, output, dock):
-    x = output['x'] + (output['width'] - dock['width']) // 2 + 28
-    y = output['y'] + output['height'] - 44
+    x, y = first_bottom_icon(dock, output['width'], output['height'], 90)
+    x += output['x'] - 24
+    y = output['y'] + output['height'] - 43
     shot = subprocess.check_output(
         [args.grim, '-t', 'ppm', '-s', '1', '-g', f'{x},{y} 48x26', '-'],
         env=env, timeout=5,
@@ -106,7 +109,8 @@ def run(args, env, processes, logs, ctl, wait, windows):
     def hover():
         state = tomllib.loads(ctl("dock", "state").stdout)
         send("move 12 400")
-        send(f"move {int((width - state['width']) / 2 + 52)} {height - 12 - state['height'] + 55}")
+        x, y = first_bottom_icon(state, width, height, 90)
+        send(f"move {x} {y}")
 
     hover()
     time.sleep(0.21)
@@ -150,7 +154,8 @@ def run(args, env, processes, logs, ctl, wait, windows):
     wait(lambda: len(cards()) == 2)
     state = tomllib.loads(ctl("dock", "state").stdout)
     # The final row is immediately above the bottom-anchored Dock.
-    send(f"move {int((width - state['width']) / 2 + 52)} {height - 12 - state['height'] - 20}")
+    app_center, _ = first_bottom_icon(state, width, height, 90)
+    send(f"move {app_center} {height - DOCK_EDGE_MARGIN - state['height'] - 20}")
     time.sleep(0.30)
     assert cards() == [first[1], second[1]]
     click()
@@ -167,6 +172,24 @@ def run(args, env, processes, logs, ctl, wait, windows):
     click()
     wait(lambda: group()[0][3:5] == ["true", "false"])
 
+    ctl("config", "set", "dock.magnification=true\ndock.hover.cards_hide_delay_ms=0")
+    ctl("window", "minimize", *first[:2])
+    wait(lambda: group()[0][4] == "true")
+    hover()
+    wait(lambda: cards() == [first[1]])
+    state = tomllib.loads(ctl("dock", "state").stdout)
+    app_center, icon_middle = first_bottom_icon(state, width, height, 90)
+    button_top = icon_middle - state['icon_size'] // 2 - 4
+    gap_middle = button_top - state['icon_size'] * 90 // 200
+    # Pause in the transparent space reserved for the magnified icon.
+    send(f"move {app_center} {gap_middle}")
+    time.sleep(0.13)
+    assert cards() == [first[1]], "preview closed before the pointer reached its card"
+    send(f"move {app_center} {button_top - 90}")
+    click()
+    wait(lambda: group()[0][3:5] == ["true", "false"])
+    wait(lambda: not cards())
+
     send("move 12 400")
     pointer.stdin.write("quit\n")
     pointer.stdin.flush()
@@ -174,6 +197,7 @@ def run(args, env, processes, logs, ctl, wait, windows):
     result = {"passed": True, "ordered_cards": True, "ordered_activation": True,
               "repeat_minimizes": True, "direct_card_selection": True, "live_state_update": True, "pointer_leave_dismisses_cards": True,
               "configurable_card_delays": True, "cards_setting_can_disable_hover": True,
+              "pointer_reaches_magnified_preview_with_no_close_delay": True,
               "window_images": False}
     (Path(args.report).parent / "cards.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)

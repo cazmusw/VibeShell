@@ -153,6 +153,7 @@ pub struct Dock {
     pub preferred_output: String,
     pub current_output_only: bool,
     pub all_outputs: bool,
+    pub show_utilities: bool,
     pub magnification: bool,
     pub hover: DockHover,
     pub auto_hide: bool,
@@ -163,14 +164,15 @@ pub struct Dock {
 impl Default for Dock {
     fn default() -> Self {
         Self {
-            transparency_percent: 0,
+            transparency_percent: 22,
             edge: DockEdge::Bottom,
-            icon_size: 48,
+            icon_size: 52,
             icon_visual_percent: 100,
             icon_filter: IconFilter::Linear,
             preferred_output: String::new(),
             current_output_only: false,
             all_outputs: false,
+            show_utilities: false,
             magnification: true,
             hover: DockHover::default(),
             auto_hide: false,
@@ -207,9 +209,9 @@ pub struct DockHover {
 impl Default for DockHover {
     fn default() -> Self {
         Self {
-            zoom_percent: 45,
-            radius_percent: 65,
-            background_percent: 12,
+            zoom_percent: 90,
+            radius_percent: 77,
+            background_percent: 0,
             grow_ms: 200,
             shrink_ms: 200,
             easing: HoverEasing::EaseOut,
@@ -283,7 +285,7 @@ fn validate(s: &Settings) -> io::Result<()> {
         return Err(io::Error::other("dock value out of range"));
     }
     let hover = &s.dock.hover;
-    if hover.zoom_percent > 70
+    if hover.zoom_percent > 100
         || !(25..=200).contains(&hover.radius_percent)
         || hover.background_percent > 25
         || hover.grow_ms > 1_000

@@ -10,6 +10,17 @@ import tomllib
 import zlib
 
 
+DARK_DOCK_FILL = '081537'
+DOCK_EDGE_MARGIN = 4
+
+
+def first_bottom_icon(dock, width, height, zoom_percent):
+    size = dock['icon_size']
+    left = (width - dock['width']) // 2
+    zoom_room = (size * zoom_percent + 199) // 200
+    return left + zoom_room + 16 + size // 2, height - DOCK_EDGE_MARGIN - 20 - size // 2
+
+
 def check_transparency(args, env, ctl, wait):
     output = tomllib.loads(ctl('outputs').stdout)['outputs'][0]
     width, height = output['width'], output['height']
@@ -29,16 +40,18 @@ def check_transparency(args, env, ctl, wait):
         return pixels
 
     panel_fill = (width // 2, 8, 1, 1)
-    dock_fill = (width // 2, height - 90, 1, 1)
+    dock_top = height - DOCK_EDGE_MARGIN - state()['icon_size'] - 28
+    dock_fill = (width // 2, dock_top + 2, 1, 1)
+    dock_rim = (width // 2, dock_top, 1, 1)
     backdrop = (width // 2, 400, 1, 1)
 
     def check_half_transparent(region, opaque, wall):
         tint = wait(lambda: pixel if (pixel := capture(*region)) not in (wall, opaque) else None)
         assert all(min(a, b) <= c <= max(a, b) for a, b, c in zip(wall, opaque, tint))
 
-    for theme, foreground, panel_color, dock_color in (
-        ('dark', 'f3f5fa', '171b24', '222936'),
-        ('light', '172438', 'f0f3f8', 'e9eef7'),
+    for theme, foreground, panel_color, dock_color, rim_color in (
+        ('dark', 'f3f5fa', '171b24', DARK_DOCK_FILL, '485c88'),
+        ('light', '172438', 'f0f3f8', 'e2edf9', '7d94b4'),
     ):
         wall = bytes.fromhex(foreground)
         wallpaper = subprocess.Popen([args.swaybg, '-c', f'#{foreground}'], env=env)
@@ -47,6 +60,7 @@ def check_transparency(args, env, ctl, wait):
             patch(f"theme.mode='{theme}'\npanel.transparency_percent=0\ndock.transparency_percent=0")
             expected = bytes.fromhex(panel_color), bytes.fromhex(dock_color)
             wait(lambda: (capture(*panel_fill), capture(*dock_fill)) == expected)
+            assert capture(*dock_rim) == bytes.fromhex(rim_color)
             baseline = state()
             patch('panel.transparency_percent=50')
             check_half_transparent(panel_fill, expected[0], wall)
@@ -64,6 +78,7 @@ def check_transparency(args, env, ctl, wait):
             assert capture(*panel_fill) == wall
             patch('dock.transparency_percent=100')
             wait(lambda: capture(*dock_fill) == wall)
+            assert capture(*dock_rim) == wall
             assert capture(*panel_fill) == wall
             dock_right = (width + baseline['width']) // 2
             launcher_icon = capture(dock_right - 58, height - 75, 32, 35)
@@ -125,7 +140,7 @@ def check_icon_rendering(args, env, ctl, wait, config_file):
         return sum(data[i:i+3] in (magenta, green) for i in range(0, len(data), 3))
 
     base = state()
-    dock = ((width - base['width']) // 2, height - 12 - base['height'],
+    dock = ((width - base['width']) // 2, height - DOCK_EDGE_MARGIN - base['height'],
             base['width'], base['height'])
     nearest = wait(lambda: count if (count := source_pixels(pixels(dock))) > 500 else None)
     patch("dock.icon_filter='linear'")
@@ -137,7 +152,7 @@ def check_icon_rendering(args, env, ctl, wait, config_file):
     for key in ('width', 'height', 'exclusive_zone', 'layout_revision'):
         assert state()[key] == base[key]
 
-    trash = ((width + base['width']) // 2 - 106, height - 12 - base['height'] // 2 - 18, 36, 36)
+    trash = ((width + base['width']) // 2 - 119, height - DOCK_EDGE_MARGIN - 56, 36, 36)
     normal = pixels(trash)
     patch("theme.symbolic_icon_weight='bold'")
     wait(lambda: pixels(trash) != normal)
@@ -175,9 +190,14 @@ def run(args, env, children, logs, ctl, wait, fixture, windows, config_file):
     assert config()['theme']['mode']=='light'
     config_file.unlink();config_file.write_text(managed.read_text());ctl('reload')
     result['typed_patch_conflict_last_good_readonly']=True
-    patch("pins=['mosaic-a.desktop','mosaic-b.desktop']\ntheme.mode='dark'\ndock.auto_hide=false\ndock.icon_size=48\ngeneral.reduced_motion=false\ndock.magnification=true")
+    patch("pins=['mosaic-a.desktop','mosaic-b.desktop']\ntheme.mode='dark'\ndock.auto_hide=false\n"
+          "dock.icon_size=48\ndock.transparency_percent=0\ngeneral.reduced_motion=false\ndock.magnification=true")
     w=fixture();assert w
     time.sleep(.25)
+    compact_width = state()['width']
+    patch('dock.show_utilities=true')
+    wait(lambda: state()['width'] > compact_width)
+    result['utilities_are_optional']=True
     assert state()['width']>=280, 'Dock clips its short list after adding pins'
     mixed_width = state()['width']
     mixed_revision = state()['layout_revision']
@@ -205,22 +225,22 @@ def run(args, env, children, logs, ctl, wait, fixture, windows, config_file):
     def move(x,y):input(f'move {int(x)} {int(y)}')
     def button(code,down):input(f'button {code} {int(down)}')
     def first():
-        s=state();return (width-s['width'])/2+52,height-12-s['height']+55
+        return first_bottom_icon(state(), width, height, config()['dock']['hover']['zoom_percent'])
     def backdrop_top(dock):
-        top = height - 12 - dock['height']
-        pixel_count = min(50, dock['height'])
+        top = height - DOCK_EDGE_MARGIN - dock['height']
+        pixel_count = min(75, dock['height'])
         shot = subprocess.check_output(
             [args.grim, '-t', 'ppm', '-s', '1', '-g',
              f'{width // 2},{top} 1x{pixel_count}', '-'], env=env, timeout=5)
         magic, size, maximum, pixels = shot.split(b'\n', 3)
         assert (magic, size, maximum) == (b'P6', f'1 {pixel_count}'.encode(), b'255')
         return next(row for row in range(pixel_count)
-                    if pixels[3 * row:3 * row + 3] == bytes.fromhex('222936'))
+                    if pixels[3 * row:3 * row + 3] == bytes.fromhex(DARK_DOCK_FILL))
     try:
         time.sleep(.25)
         x,y=first();move(x,y)
-        wait(lambda:state()['max_scale']>1.15)
-        assert state()['max_scale']<=1.45001
+        wait(lambda:state()['max_scale']>1.55)
+        assert state()['max_scale']<=1.90001
         time.sleep(.35);idle=state();assert not idle['animation_active']
         if args.grim:subprocess.run([args.grim,'-o','HEADLESS-1',str(Path(args.report).parent/'preview-zoom.png')],env=env,check=True,timeout=5)
         time.sleep(.3);assert state()['frames']==idle['frames']
@@ -306,9 +326,12 @@ def run(args, env, children, logs, ctl, wait, fixture, windows, config_file):
         result['unpin_persisted']=True
         w=fixture();ctl('window','activate',*w[:2]);wait(lambda:(f:=fixture()) and f[3]=='true')
         ctl('window','fullscreen',*w[:2]);wait(lambda:not state()['visible'])
-        ctl('dock','show');wait(lambda:state()['visible'])
+        assert ctl('dock','show',ok=False).returncode != 0
+        assert not state()['visible']
         ctl('window','unfullscreen',*w[:2])
-        result['fullscreen_and_explicit_reveal']=True
+        wait(lambda:state()['visible'])
+        ctl('dock','show')
+        result['fullscreen_blocks_explicit_reveal_until_exit']=True
         patch("theme.mode='light'\ngeneral.reduced_motion=true")
         ctl('settings');wait(lambda:tomllib.loads(ctl('dialog','state').stdout)['mapped'])
         if args.grim:

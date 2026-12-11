@@ -22,6 +22,7 @@ def run(args,env,ctl,wait,fixture):
         rows=[line.split('\t') for line in ctl('window-outputs').stdout.splitlines()]
         row=next((r for r in rows if r[:2]==w[:2]),None)
         return row[2:] if row else []
+    patch('dock.show_utilities=true')
     wait(lambda:len(panels())==2)
     assert selected()==['HEADLESS-1']
     all_=topology();assert {o['connector'] for o in all_}=={'HEADLESS-1','HEADLESS-2'}

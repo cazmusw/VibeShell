@@ -160,7 +160,7 @@ struct WindowCard {
     key: (u64, u32),
     button: gtk::Button,
     title: gtk::Label,
-    status: gtk::Label,
+    status: Cell<&'static str>,
     preview: CardPreview,
 }
 struct CardPreview {
@@ -170,7 +170,7 @@ struct CardPreview {
     last_attempt: Cell<Option<Instant>>,
 }
 impl CardPreview {
-    fn new(fallback: &gtk::Box, capture_available: bool) -> Self {
+    fn new(fallback: &gtk::Box, capture_available: bool, height: i32) -> Self {
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::Contain)
             .can_shrink(true)
@@ -179,7 +179,7 @@ impl CardPreview {
         stack.add_named(fallback, Some("fallback"));
         if capture_available {
             let canvas = gtk::Overlay::new();
-            canvas.set_size_request(224, 92);
+            canvas.set_size_request(248, height);
             canvas.add_css_class("dock-window-preview");
             canvas.add_overlay(&picture);
             stack.add_named(&canvas, Some("frame"));
@@ -224,7 +224,7 @@ impl WindowCard {
         } else {
             &window.title
         });
-        self.status.set_text(if window.minimized {
+        self.status.set(if window.minimized {
             "Свёрнуто"
         } else if window.active {
             "Активно"
@@ -234,7 +234,7 @@ impl WindowCard {
         self.describe();
     }
     fn describe(&self) {
-        let mut description = format!("{}. {}.", self.title.text(), self.status.text());
+        let mut description = format!("{}. {}.", self.title.text(), self.status.get());
         if self.preview.identifier.borrow().is_some() {
             description.push_str(" Миниатюра окна.");
         }
@@ -250,6 +250,7 @@ struct Preferences {
     preferred: gtk::Entry,
     current_output_only: gtk::Switch,
     all_outputs: gtk::Switch,
+    show_utilities: gtk::Switch,
     auto_hide: gtk::Switch,
     magnification: gtk::Switch,
     hover_values: [gtk::SpinButton; HOVER_VALUES.len()],
@@ -272,7 +273,7 @@ const HOVER_VALUES: [(&str, &str, f64, f64, f64); 7] = [
         "Увеличение значков, %",
         "dock.hover.zoom_percent",
         0.,
-        70.,
+        100.,
         5.,
     ),
     (
@@ -1230,12 +1231,16 @@ impl View {
         self.sync_appearance_style(&s);
         let reduced = self.reduced_motion();
         for dock in self.docks() {
+            let previous_clearance = dock.dock.preview_clearance();
             if s.dock.edge != dock.dock.edge() {
                 dock.close_cards();
                 dock.close_popup();
             }
             dock.dock
                 .configure(&s.dock, reduced, !self.path.is_symlink());
+            if dock.dock.preview_clearance() != previous_clearance {
+                dock.close_cards();
+            }
         }
         for w in self.app.windows() {
             if self.light() {
@@ -1331,6 +1336,7 @@ impl View {
         p.preferred.set_text(&s.dock.preferred_output);
         p.current_output_only.set_active(s.dock.current_output_only);
         p.all_outputs.set_active(s.dock.all_outputs);
+        p.show_utilities.set_active(s.dock.show_utilities);
         p.auto_hide.set_active(s.dock.auto_hide);
         p.magnification.set_active(s.dock.magnification);
         let hover = &s.dock.hover;
@@ -1583,6 +1589,9 @@ impl View {
         if !self.settings.borrow().dock.hover.cards_enabled {
             return;
         }
+        let Some(anchor) = button.parent() else {
+            return;
+        };
         let mut windows: Vec<_> = self
             .dock_windows(dock, &self.windows.borrow())
             .filter(|w| self.key(w) == id)
@@ -1594,6 +1603,7 @@ impl View {
         windows.sort_by_key(|w| (w.epoch, w.id));
         let popover = gtk::Popover::builder()
             .autohide(false)
+            .has_arrow(false)
             .position(dock.dock.popup_position())
             .build();
         popover.add_css_class("mosaic-popup");
@@ -1601,27 +1611,23 @@ impl View {
         if self.light() {
             popover.add_css_class("light");
         }
-        popover.set_parent(button);
+        // The slot stays put while its button grows. Keep the preview still
+        // as the pointer moves between the enlarged icon and the preview.
+        popover.set_parent(&anchor);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let app = self.app_entry(id);
         let capture_available = self.tracker.borrow().preview_available();
+        let preview_height = if windows.len() == 1 { 144 } else { 106 };
         let mut rows = Vec::with_capacity(windows.len());
         for window in &windows {
             let card = gtk::Button::new();
             card.add_css_class("dock-window-card");
             let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
-            let titlebar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            titlebar.add_css_class("dock-window-titlebar");
             let title = label("");
-            title.set_xalign(0.);
-            title.set_hexpand(true);
-            title.set_max_width_chars(17);
+            title.add_css_class("dock-window-caption");
+            title.set_xalign(0.5);
+            title.set_max_width_chars(32);
             title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            titlebar.append(&title);
-            let status = label("");
-            status.add_css_class("dim-label");
-            titlebar.append(&status);
-            frame.append(&titlebar);
             let contents = gtk::Box::new(gtk::Orientation::Vertical, 5);
             contents.add_css_class("dock-window-content");
             let fallback_icon = image(
@@ -1634,8 +1640,9 @@ impl View {
             fallback_icon.set_vexpand(true);
             fallback_icon.set_valign(gtk::Align::Center);
             contents.append(&fallback_icon);
-            let preview = CardPreview::new(&contents, capture_available);
+            let preview = CardPreview::new(&contents, capture_available, preview_height);
             frame.append(&preview.stack);
+            frame.append(&title);
             card.set_child(Some(&frame));
             let weak = Rc::downgrade(self);
             let owner = Rc::downgrade(dock);
@@ -1644,7 +1651,7 @@ impl View {
                 key,
                 button: card.clone(),
                 title,
-                status,
+                status: Cell::new(""),
                 preview,
             };
             row.update(window);
@@ -1664,13 +1671,23 @@ impl View {
         }
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .min_content_width(230)
-            .width_request(260)
-            .max_content_height(270)
+            .min_content_width(268)
+            .max_content_height(300)
             .propagate_natural_height(true)
             .child(&list)
             .build();
-        popover.set_child(Some(&scroll));
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        panel.add_css_class("dock-cards-panel");
+        // Keep the gap inside the popover so the pointer can reach a card
+        // without leaving both the Dock button and the popover.
+        let clearance = dock.dock.preview_clearance();
+        match dock.dock.edge() {
+            DockEdge::Bottom => panel.set_margin_bottom(clearance),
+            DockEdge::Left => panel.set_margin_start(clearance),
+            DockEdge::Right => panel.set_margin_end(clearance),
+        }
+        panel.append(&scroll);
+        popover.set_child(Some(&panel));
         let motion = gtk::EventControllerMotion::new();
         let weak = Rc::downgrade(dock);
         motion.connect_enter(move |_, _, _| {
@@ -3069,6 +3086,11 @@ impl View {
         ));
         let all_outputs = gtk::Switch::new();
         controls.append(&Self::settings_row("Dock на каждом мониторе", &all_outputs));
+        let show_utilities = gtk::Switch::new();
+        controls.append(&Self::settings_row(
+            "Показывать Корзину и каталог приложений",
+            &show_utilities,
+        ));
         controls.append(&Self::settings_row(
             "Автоматически скрывать Dock",
             &auto_hide,
@@ -3187,6 +3209,7 @@ impl View {
             (&auto_hide, "dock.auto_hide"),
             (&current_output_only, "dock.current_output_only"),
             (&all_outputs, "dock.all_outputs"),
+            (&show_utilities, "dock.show_utilities"),
             (&magnification, "dock.magnification"),
             (&hover_cards, "dock.hover.cards_enabled"),
             (&minimize, "dock.minimize_on_click"),
@@ -3229,6 +3252,7 @@ impl View {
             preferred,
             current_output_only,
             all_outputs,
+            show_utilities,
             auto_hide,
             magnification,
             hover_values,

@@ -10,6 +10,7 @@ import tomllib
 
 
 def run(args, env, children, ctl, wait, root, uri_marker):
+    ctl('config', 'set', 'dock.show_utilities=true')
     if args.confirm_trash_delete:
         # GVfs may aggregate trash from mounted volumes. Run destructive
         # interaction only as a dedicated Nix build user.

@@ -49,6 +49,9 @@ impl AutoHide {
     fn held(&self) -> bool {
         self.menu || self.drag || self.keyboard
     }
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag
+    }
     fn clear(&mut self) {
         self.deadline = None;
         self.pending = None;
@@ -148,6 +151,49 @@ pub fn zoom_with(
     let strength = f64::from(hover.zoom_percent) / 100.;
     let radius = f64::from(hover.radius_percent.clamp(25, 200)) / 100.;
     1. + strength * (-0.5 * (distance / (size * radius)).powi(2)).exp()
+}
+
+#[derive(Clone, Copy)]
+pub struct LensSlot {
+    pub scale: f64,
+    pub offset: f64,
+}
+
+/// Positions are measured along the Dock in screen order. Only the extra
+/// magnification is reduced when two neighbouring icons would touch.
+pub fn dock_lens(
+    centers: &[f64],
+    cursor: f64,
+    slot_size: f64,
+    visual_size: f64,
+    amount: f64,
+    hover: &crate::settings::DockHover,
+) -> Vec<LensSlot> {
+    let strength = f64::from(hover.zoom_percent) / 100. * amount;
+    let desired: Vec<_> = centers
+        .iter()
+        .map(|&center| {
+            let distance = center - cursor;
+            let spread = (distance / (slot_size * 0.7)).tanh();
+            LensSlot {
+                scale: 1. + (zoom_with(distance, slot_size, true, false, hover) - 1.) * amount,
+                offset: slot_size * spread * strength * 0.46,
+            }
+        })
+        .collect();
+    let mut frame = desired.clone();
+    for (index, (positions, pair)) in centers.windows(2).zip(desired.windows(2)).enumerate() {
+        let distance = (positions[1] + pair[1].offset) - (positions[0] + pair[0].offset);
+        let extra = (pair[0].scale + pair[1].scale - 2.) * visual_size / 2.;
+        let available = (distance - visual_size - 2.).max(0.);
+        if extra > available {
+            let ratio = available / extra;
+            for (slot, target) in frame[index..=index + 1].iter_mut().zip(pair) {
+                slot.scale = slot.scale.min(1. + (target.scale - 1.) * ratio);
+            }
+        }
+    }
+    frame
 }
 
 pub fn ease(curve: crate::settings::HoverEasing, progress: f64) -> f64 {
@@ -285,7 +331,7 @@ pub fn fitting_icon_size(requested: u32, count: usize, width: u32) -> u32 {
         .rev()
         .find(|size| {
             let slot = u64::from(size + 14_u32.max(size / 4 + 2));
-            (count as u64).saturating_mul(slot).saturating_add(112) <= u64::from(width)
+            (count as u64).saturating_mul(slot).saturating_add(140) <= u64::from(width)
         })
         .unwrap_or(32)
 }

@@ -10,24 +10,33 @@ window.mosaic-panel > box {
 }
 window.mosaic-dock { background: transparent; --mosaic-dock-contrast: black; }
 .dock-surface {
-  --mosaic-dock-color: #222936;
+  --mosaic-dock-color: #081537;
+  --mosaic-dock-rim: #485c88;
   background: color-mix(in srgb, var(--mosaic-dock-color) var(--mosaic-dock-coverage, 100%), transparent);
-  border: 1px solid #536076;
+  border: 1px solid color-mix(in srgb, var(--mosaic-dock-rim) var(--mosaic-dock-coverage, 100%), transparent);
   border-radius: 18px;
-  padding: 8px;
+  padding: 0;
 }
 .mosaic-dock .dock-item, .mosaic-dock .dock-grid {
   text-shadow: var(--mosaic-dock-shadow, none);
   -gtk-icon-shadow: var(--mosaic-dock-shadow, none);
 }
-.dock-item { background: transparent; border: 1px solid transparent; padding: 4px; min-width: 48px; }
-.dock-item.active { border-color: #80b8ff; background: #36475e; }
+.dock-item { background: transparent; border: 1px solid transparent; border-radius: 13px; padding: 3px; min-width: 48px; }
+.dock-icon { color: #273148; }
+.dock-icon image { color: #dce8f9; }
+.light .dock-icon { color: #cedbef; }
+.light .dock-icon image { color: #203958; }
+.dock-item.active .dock-icon { color: #32425e; }
+.light .dock-item.active .dock-icon { color: #bbd2ef; }
+.dock-item.active { outline: 1px solid rgba(166, 199, 248, .42); outline-offset: -2px; }
+.light .dock-item.active { outline-color: rgba(54, 105, 173, .64); }
 .dock-window-indicator { color: #bddaff; }
 .light .dock-window-indicator { color: #275895; }
-.dock-app-divider { background-color: #8997ad; opacity: .65; }
-.light .dock-app-divider { background-color: #536781; }
-.dock-item:hover, .dock-grid:hover { background: #3d495b; }
-.dock-grid { background: transparent; color: #f0f4ff; border: none; font-size: 30px; min-width: 40px; padding: 8px; }
+.dock-app-divider { background-color: rgba(174, 193, 221, .45); }
+.light .dock-app-divider { background-color: rgba(49, 73, 110, .40); }
+.dock-item:hover, .dock-grid:hover { background: rgba(124, 167, 229, .24); }
+.dock-grid { background: transparent; color: #f0f4ff; border: none; border-radius: 13px; font-size: 30px; min-width: 40px; padding: 8px; }
+.dock-item:focus-visible, .dock-grid:focus-visible { outline: 2px solid #a6caff; outline-offset: -2px; }
 .dock-trash image { -gtk-icon-size: 24px; -gtk-icon-shadow: var(--mosaic-dock-shadow, none); }
 .fallback-icon { background: #355c87; color: #f2f7ff; border-radius: 10px; font-weight: 600; font-size: 20px; }
 .panel-button { background: transparent; color: #f3f5fa; border: none; padding: 2px 6px; min-width: 20px; min-height: 24px; }
@@ -42,8 +51,6 @@ window.mosaic-window { background: #1d2430; color: #edf2fc; }
 .mosaic-window list, .mosaic-window row { background: transparent; color: #edf2fc; }
 .mosaic-window searchentry { background: #111924; color: #edf2fc; border: 1px solid #718bad; border-radius: 10px; }
 .mosaic-window row { margin-bottom: 4px; }
-/* Dock layout reserves zoom space outside the visible backplate. */
-.dock-surface { padding: 0; }
 .dock-trigger, .dock-scroll { background: transparent; border: none; padding: 0; min-height: 0; }
 .dock-scroll viewport { background: transparent; }
 .mosaic-popup contents { background: #222936; color: #edf2fc; border: 1px solid #536076; border-radius: 10px; padding: 6px; }
@@ -52,9 +59,9 @@ window.mosaic-panel.light { --mosaic-panel-color: #f0f3f8; --mosaic-panel-contra
 .light .panel-button { color: #172438; }
 .light .panel-button:hover, .light .panel-button.quick-open { background: #d5e1f2; }
 window.mosaic-dock.light { --mosaic-dock-contrast: white; }
-.light .dock-surface { --mosaic-dock-color: #e9eef7; border-color: #8394ac; }
-.light .dock-item.active { background: #cedff6; border-color: #3568a3; }
-.light .dock-item:hover, .light .dock-grid:hover { background: #d4dfef; }
+.light .dock-surface { --mosaic-dock-color: #e2edf9; --mosaic-dock-rim: #7d94b4; }
+.light .dock-item:hover, .light .dock-grid:hover { background: rgba(54, 105, 173, .20); }
+.light .dock-item:focus-visible, .light .dock-grid:focus-visible { outline-color: #245c9c; }
 .light .dock-grid { color: #172438; }
 .light .fallback-icon { background: #3568a3; color: #ffffff; }
 window.mosaic-window.light { background: #eef2f8; color: #172438; }
@@ -178,15 +185,52 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 .tray-item.attention { background: #665023; border: 1px solid #e0b255; }
 .light .tray-item.attention { background: #fff0c8; }
 
-.mosaic-popup.dock-cards.light contents { background: #eef2f8; color: #172438; border-color: #8394ac; }
-.mosaic-popup.dock-cards.light button { background: #e0e8f4; color: #172438; border-color: #8394ac; }
-.mosaic-popup.dock-cards .dock-window-card { padding: 0; border-radius: 7px; }
-.dock-window-titlebar { padding: 5px 8px; border-bottom: 1px solid #546479; }
-.dock-window-content { min-height: 76px; padding: 8px 10px; background: #18212d; }
-.dock-window-preview { background: #18212d; }
-.dock-cards.light .dock-window-titlebar { border-bottom-color: #a6b9d3; }
-.dock-cards.light .dock-window-content { background: #f7f9fc; }
-.dock-cards.light .dock-window-preview { background: #f7f9fc; }
+.dock-cards {
+  --dock-card-surface: #1d2738;
+  --dock-card-edge: #455670;
+  --dock-card-fill: #29374d;
+  --dock-card-preview: #141d2c;
+  --dock-card-text: #f1f5fc;
+  --dock-card-focus: #a6caff;
+}
+.dock-cards.light {
+  --dock-card-surface: #e9f0fa;
+  --dock-card-edge: #869ab7;
+  --dock-card-fill: #f5f8fd;
+  --dock-card-preview: #dbe5f3;
+  --dock-card-text: #182740;
+  --dock-card-focus: #245c9c;
+}
+.mosaic-popup.dock-cards > contents {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  text-shadow: none;
+  -gtk-icon-shadow: none;
+}
+.dock-cards-panel {
+  background: var(--dock-card-surface);
+  color: var(--dock-card-text);
+  border: 1px solid var(--dock-card-edge);
+  border-radius: 14px;
+  padding: 6px;
+}
+.mosaic-popup.dock-cards .dock-window-card {
+  background: var(--dock-card-fill);
+  color: var(--dock-card-text);
+  border: 1px solid transparent;
+  border-radius: 10px;
+  padding: 3px;
+}
+.mosaic-popup.dock-cards .dock-window-card:hover { border-color: var(--dock-card-focus); }
+.mosaic-popup.dock-cards .dock-window-card:focus-visible {
+  outline: 2px solid var(--dock-card-focus);
+  outline-offset: -2px;
+}
+.dock-window-caption { font-weight: 500; padding: 6px 6px 4px; }
+.dock-window-content, .dock-window-preview { background: var(--dock-card-preview); border-radius: 7px; }
+.dock-window-content { min-height: 76px; padding: 8px 10px; }
 
 .panel-clock > button { background: transparent; color: #f3f5fa; border: none; padding: 2px 6px; min-height: 24px; }
 .panel-clock > button:hover, .panel-clock > button:checked { background: #36475e; }

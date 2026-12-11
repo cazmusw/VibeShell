@@ -115,14 +115,38 @@ fn disable_autohide_cancels_old_timer() {
 }
 #[test]
 fn magnification_is_symmetric_bounded_and_reduced_motion_is_static() {
-    assert_eq!(zoom(0., 48., true, false), 1.45);
+    assert_eq!(zoom(0., 52., true, false), 1.9);
     assert_eq!(zoom(-30., 48., true, false), zoom(30., 48., true, false));
     assert!(zoom(60., 48., true, false) < zoom(30., 48., true, false));
     for d in [-1000., 0., 1000.] {
         assert_eq!(zoom(d, 48., true, true), 1.);
         assert_eq!(zoom(d, 48., false, false), 1.);
-        assert!((1.0..=1.45).contains(&zoom(d, 48., true, false)));
+        assert!((1.0..=1.9).contains(&zoom(d, 48., true, false)));
     }
+}
+
+#[test]
+fn lens_spreads_neighbours_without_overlapping_at_any_pointer_position() {
+    use mosaic_shell_tools::settings::DockHover;
+    let centers = [-128., -64., 0., 64., 128.];
+    let hover = DockHover::default();
+    for cursor in -160..=160 {
+        let frame = dock_lens(&centers, f64::from(cursor), 52., 52., 1., &hover);
+        for (pair, positions) in frame.windows(2).zip(centers.windows(2)) {
+            let distance = positions[1] + pair[1].offset - positions[0] - pair[0].offset;
+            assert!(distance + 0.001 >= 26. * (pair[0].scale + pair[1].scale) + 2.);
+        }
+    }
+    let frame = dock_lens(&centers, 0., 52., 52., 1., &hover);
+    assert!(frame[2].scale > 1.8);
+    assert_eq!(frame[2].offset, 0.);
+    assert!(frame[1].offset < -10.);
+    assert_eq!(frame[1].offset, -frame[3].offset);
+    let rest = dock_lens(&centers, 0., 52., 52., 0., &hover);
+    assert!(
+        rest.iter()
+            .all(|slot| slot.offset == 0. && slot.scale == 1.)
+    );
 }
 #[test]
 fn overflow_stops_shrinking_at_minimum_and_preserves_requested_size() {

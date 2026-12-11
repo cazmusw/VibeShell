@@ -18,6 +18,7 @@ def run(args, env, processes, ctl, wait):
     output = tomllib.loads(ctl("outputs").stdout)["outputs"][0]
     width, height = output["width"], output["height"]
     middle = (height + output["panel_height"]) // 2
+    patch("dock.show_utilities=true")
     original = state()
     pointer = subprocess.Popen([args.pointer, str(width), str(height)], env=env,
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

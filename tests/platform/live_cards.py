@@ -5,6 +5,8 @@ import select
 import subprocess
 import tomllib
 
+from dock_behavior import first_bottom_icon
+
 
 def run(args, env, root, children, logs, ctl, wait, windows):
     report = Path(args.report).parent
@@ -44,7 +46,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         dock = tomllib.loads(ctl("dock", "state").stdout)
         assert dock["width"] > 0 and dock["height"] > 0
         send("move 12 400")
-        send(f"move {(1280 - dock['width']) // 2 + 52} {720 - 12 - dock['height'] + 55}")
+        x, y = first_bottom_icon(dock, 1280, 720, 90)
+        send(f"move {x} {y}")
 
     def count(colors):
         ppm = subprocess.check_output([args.grim, "-t", "ppm", "-o", "HEADLESS-1", "-"], env=env, timeout=5)
