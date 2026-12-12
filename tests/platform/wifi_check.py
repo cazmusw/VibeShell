@@ -52,7 +52,8 @@ def run(args, env, children, ctl, wait, spawn):
         send("button 272 1")
         send("button 272 0")
 
-    click(988, 183)  # Network tile in the panel popover.
+    time.sleep(.4)  # Let GTK map the popover and bind the virtual pointer.
+    click(1040, 65)  # Network tile in the panel popover.
     wait(lambda: dialog()["kind"] == "wifi" and dialog()["mapped"])
     fixture = spawn(args.wifi_fixture)
     wait(lambda: status()["available"])
@@ -155,7 +156,7 @@ def run(args, env, children, ctl, wait, spawn):
          "/org/freedesktop/NetworkManager", "org.mosaic.WifiFixture", "EnableAgent"],
         env=env, check=True, timeout=4,
     )
-    click(798, 505)
+    click(798, 491)  # Stay above the Ethernet expander.
     wait(lambda: any(network["connected"] and network["name"] == "Needs Agent"
                      for network in status()["adapters"][0]["networks"]))
     assert "activation_failure" not in status()["adapters"][0]

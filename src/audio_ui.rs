@@ -100,6 +100,7 @@ impl AudioPane {
         let volume = Self::volume_scale("Громкость выхода");
         if quick {
             volume.set_draw_value(false);
+            volume.set_value_pos(gtk::PositionType::Right);
             let level = gtk::Box::new(gtk::Orientation::Horizontal, 10);
             level.add_css_class("quick-volume");
             level.append(&gtk::Image::from_icon_name("audio-volume-high-symbolic"));

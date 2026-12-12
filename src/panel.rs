@@ -34,11 +34,15 @@ impl Panel {
         window.auto_exclusive_zone_enable();
         window.set_default_height(32);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let menu = gtk::Button::with_label("◈ Mosaic");
+        let menu = gtk::Button::with_label("◇");
+        menu.set_tooltip_text(Some("Mosaic"));
+        menu.update_property(&[gtk::accessible::Property::Label("Mosaic")]);
+        menu.add_css_class("panel-menu");
         menu.add_css_class("panel-button");
         let action = activate.clone();
         menu.connect_clicked(move |_| action(PanelItem::Menu));
         let active = gtk::Label::new(Some("Рабочий стол"));
+        active.add_css_class("panel-active");
         active.set_max_width_chars(24);
         active.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let status = gtk::Label::new(None);
@@ -47,14 +51,26 @@ impl Panel {
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         let tray = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        let button = gtk::Button::with_label("⚙");
+        let button = gtk::Button::from_icon_name("emblem-system-symbolic");
         button.add_css_class("panel-button");
         button.set_tooltip_text(Some("Настройки Mosaic"));
         button.update_property(&[gtk::accessible::Property::Label("Настройки Mosaic")]);
         let action = activate.clone();
         button.connect_clicked(move |_| action(PanelItem::Settings));
         let clock = calendar_button(&window);
-        let quick = gtk::Button::with_label("☷");
+        let quick = gtk::Button::new();
+        let switches = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        switches.set_valign(gtk::Align::Center);
+        switches.set_halign(gtk::Align::Center);
+        for align in [gtk::Align::End, gtk::Align::Start] {
+            let track = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            track.add_css_class("panel-toggle-track");
+            let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            dot.set_halign(align);
+            track.append(&dot);
+            switches.append(&track);
+        }
+        quick.set_child(Some(&switches));
         quick.add_css_class("panel-button");
         quick.set_tooltip_text(Some("Центр управления"));
         quick.update_property(&[gtk::accessible::Property::Label("Центр управления")]);

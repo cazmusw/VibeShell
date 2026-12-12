@@ -53,18 +53,44 @@ impl View {
             panel.close_calendar();
         }
 
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let error = label("");
         error.set_wrap(true);
         error.set_xalign(0.0);
         error.set_visible(false);
-        content.append(&self.quick_header(&monitor, &error));
+        let (tiles, quiet) = self.quick_tiles(&monitor, &error);
+        content.append(&tiles);
+
+        let brightness = crate::brightness_ui::BrightnessPane::new();
+        brightness.widget.add_css_class("quick-brightness");
+        brightness.widget.set_margin_top(0);
+        brightness.widget.set_margin_bottom(0);
+        brightness.widget.set_margin_start(0);
+        brightness.widget.set_margin_end(0);
+        let display = self.quick_section(&monitor, "Дисплей", |view, monitor| {
+            view.show_brightness(Some(monitor), "");
+        });
+        display.append(&brightness.widget);
+        content.append(&display);
 
         let audio = crate::audio_ui::AudioPane::new(true);
-        content.append(audio.widget());
+        let sound = self.quick_section(&monitor, "Звук", |view, monitor| {
+            view.show_audio(monitor)
+        });
+        sound.append(audio.widget());
+        content.append(&sound);
 
-        let (tiles, quiet) = self.quick_tiles(&monitor);
-        content.append(&tiles);
+        let media = crate::media_ui::MediaPane::compact();
+        let player = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        shell_style::card(&player);
+        player.add_css_class("quick-player");
+        let open = shell_style::icon_button("audio-x-generic-symbolic", "Медиа");
+        self.connect_quick_action(&open, &monitor, |view, monitor| view.show_media(monitor));
+        player.append(&open);
+        media.widget.set_hexpand(true);
+        media.widget.set_valign(gtk::Align::Center);
+        player.append(&media.widget);
+        content.append(&player);
 
         let managed_note = label("Настройки управляются декларативной конфигурацией.");
         managed_note.add_css_class("shell-style-muted");
@@ -103,6 +129,7 @@ impl View {
 
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.set_homogeneous(true);
+        actions.add_css_class("quick-actions");
         let notifications = gtk::Button::new();
         shell_style::tile(
             &notifications,
@@ -114,7 +141,7 @@ impl View {
         });
         actions.append(&notifications);
         let settings = gtk::Button::new();
-        shell_style::tile(&settings, "emblem-system-symbolic", "Все настройки");
+        shell_style::tile(&settings, "emblem-system-symbolic", "Настройки");
         self.connect_quick_action(&settings, &monitor, |view, monitor| {
             view.settings(Some(monitor));
         });
@@ -188,41 +215,62 @@ impl View {
             managed_note,
             error,
             _audio: audio,
+            _brightness: brightness,
+            _media: media,
         }));
         self.sync_preferences();
         popup.popup();
         focus.grab_focus();
     }
 
-    fn quick_header(self: &Rc<Self>, monitor: &gdk::Monitor, error: &gtk::Label) -> gtk::Box {
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let copy = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        copy.set_hexpand(true);
-        let title = label("Центр управления");
-        title.add_css_class("quick-title");
-        title.set_xalign(0.0);
-        copy.append(&title);
-        let battery = label("");
-        battery.add_css_class("shell-style-muted");
-        battery.set_xalign(0.0);
-        copy.append(&battery);
-        header.append(&copy);
-        let weak = battery.downgrade();
-        glib::spawn_future_local(async move {
-            let snapshot = crate::power_ui::read_snapshot().await;
-            let Some(battery) = weak.upgrade() else {
-                return;
-            };
-            let summary = if let Some(state) = snapshot.battery {
-                format!("Батарея {}%", state.percent)
-            } else if snapshot.on_battery == Some(false) {
-                "Внешнее питание".into()
-            } else {
-                "Батарея недоступна".into()
-            };
-            battery.set_text(&summary);
-        });
+    fn quick_section(
+        self: &Rc<Self>,
+        monitor: &gdk::Monitor,
+        title: &str,
+        action: fn(&Rc<View>, &gdk::Monitor),
+    ) -> gtk::Box {
+        let section = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        shell_style::card(&section);
+        let button = gtk::Button::with_label(title);
+        button.add_css_class("quick-title");
+        button.set_halign(gtk::Align::Start);
+        self.connect_quick_action(&button, monitor, action);
+        section.append(&button);
+        section
+    }
 
+    fn quick_tiles(
+        self: &Rc<Self>,
+        monitor: &gdk::Monitor,
+        error: &gtk::Label,
+    ) -> (gtk::Grid, gtk::ToggleButton) {
+        let grid = gtk::Grid::builder()
+            .column_homogeneous(true)
+            .column_spacing(8)
+            .row_spacing(8)
+            .build();
+        let radios = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        radios.set_homogeneous(true);
+        shell_style::card(&radios);
+        radios.add_css_class("quick-radios");
+        let wifi = gtk::Button::new();
+        shell_style::tile(&wifi, "network-wireless-symbolic", "Wi-Fi");
+        self.connect_quick_action(&wifi, monitor, |view, monitor| {
+            view.show_wifi(Some(monitor), "")
+        });
+        radios.append(&wifi);
+        let bluetooth = gtk::Button::new();
+        shell_style::tile(&bluetooth, "bluetooth-symbolic", "Bluetooth");
+        self.connect_quick_action(&bluetooth, monitor, |view, monitor| {
+            view.show_bluetooth(Some(monitor), "")
+        });
+        radios.append(&bluetooth);
+        grid.attach(&radios, 0, 0, 1, 2);
+
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        header.set_homogeneous(true);
+        header.add_css_class("quick-session");
+        shell_style::card(&header);
         let temperatures =
             shell_style::icon_button("preferences-system-devices-symbolic", "Температуры");
         self.connect_quick_action(&temperatures, monitor, |view, monitor| {
@@ -253,56 +301,34 @@ impl View {
             view.show_power(Some(monitor), "");
         });
         header.append(&power);
-        header
-    }
+        grid.attach(&header, 1, 1, 1, 1);
+        let weak = power.downgrade();
+        glib::spawn_future_local(async move {
+            let snapshot = crate::power_ui::read_snapshot().await;
+            let Some(power) = weak.upgrade() else {
+                return;
+            };
+            let summary = if let Some(state) = snapshot.battery {
+                format!("Батарея {}%", state.percent)
+            } else if snapshot.on_battery == Some(false) {
+                "Внешнее питание".into()
+            } else {
+                "Батарея недоступна".into()
+            };
+            power.set_tooltip_text(Some(&format!("Питание и сеанс · {summary}")));
+        });
 
-    fn quick_tiles(self: &Rc<Self>, monitor: &gdk::Monitor) -> (gtk::Grid, gtk::ToggleButton) {
-        let grid = gtk::Grid::builder()
-            .column_homogeneous(true)
-            .column_spacing(8)
-            .row_spacing(8)
-            .build();
-        type Destination = fn(&Rc<View>, &gdk::Monitor);
-        let shortcuts: [(_, _, Destination); 5] = [
-            ("network-wireless-symbolic", "Сеть", |view, monitor| {
-                view.show_wifi(Some(monitor), "");
-            }),
-            ("bluetooth-symbolic", "Bluetooth", |view, monitor| {
-                view.show_bluetooth(Some(monitor), "");
-            }),
-            (
-                "display-brightness-symbolic",
-                "Яркость",
-                |view, monitor| {
-                    view.show_brightness(Some(monitor), "");
-                },
-            ),
-            ("audio-volume-high-symbolic", "Звук", |view, monitor| {
-                view.show_audio(monitor);
-            }),
-            (
-                "media-playback-start-symbolic",
-                "Медиа",
-                |view, monitor| {
-                    view.show_media(monitor);
-                },
-            ),
-        ];
-        for (index, (icon, title, action)) in [0, 1, 2, 3, 5].into_iter().zip(shortcuts) {
-            let button = gtk::Button::new();
-            shell_style::tile(&button, icon, title);
-            self.connect_quick_action(&button, monitor, action);
-            grid.attach(&button, index % 2, index / 2, 1, 1);
-        }
         let quiet = gtk::ToggleButton::new();
-        shell_style::tile(&quiet, "notifications-disabled-symbolic", "Не беспокоить");
+        shell_style::tile(&quiet, "weather-clear-night-symbolic", "Фокус");
         let weak = Rc::downgrade(self);
         quiet.connect_toggled(move |button| {
             if let Some(view) = weak.upgrade() {
                 view.change(&format!("general.do_not_disturb={}", button.is_active()));
             }
         });
-        grid.attach(&quiet, 0, 2, 1, 1);
+        quiet.set_tooltip_text(Some("Не беспокоить"));
+        quiet.add_css_class("quick-focus");
+        grid.attach(&quiet, 1, 0, 1, 1);
         (grid, quiet)
     }
 

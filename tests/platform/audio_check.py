@@ -84,7 +84,7 @@ def run(args, env, root, children, logs, ctl, wait, server):
 
     def image():
         return subprocess.check_output(
-            [args.grim, "-g", "935,95 325x65", "-"], env=env, timeout=3
+            [args.grim, "-g", "980,205 285x70", "-"], env=env, timeout=3
         )
 
     def keys(*key_names):
@@ -131,7 +131,7 @@ def run(args, env, root, children, logs, ctl, wait, server):
     assert ctl("audio", "set", str(status()["revision"]), "sink-volume",
                "mosaic_beta", "101", ok=False).returncode
 
-    open_control_center(args, env, ctl, wait, 7, "Home")  # Output volume above the six tiles.
+    open_control_center(args, env, ctl, wait, 2, "Home")  # Output volume precedes the media shortcut.
     wait(lambda: device("sinks", "mosaic_beta")["volume"] == 0)
     if args.grim:
         subprocess.run(

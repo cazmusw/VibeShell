@@ -422,6 +422,8 @@ struct QuickAppearance {
     managed_note: gtk::Label,
     error: gtk::Label,
     _audio: Rc<crate::audio_ui::AudioPane>,
+    _brightness: Rc<crate::brightness_ui::BrightnessPane>,
+    _media: Rc<crate::media_ui::MediaPane>,
 }
 struct NotificationPreferences {
     quiet: gtk::CheckButton,

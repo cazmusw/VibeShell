@@ -76,7 +76,7 @@ def run(args, env, children, ctl, wait, spawn):
         send("button 272 0")
 
     time.sleep(.4)
-    click(1175, 183)  # Bluetooth tile in the panel popover.
+    click(1040, 108)  # Bluetooth tile in the panel popover.
     wait(lambda: dialog()["kind"] == "bluetooth" and dialog()["mapped"])
     fixture = spawn(args.bluetooth_fixture)
     wait(lambda: status()["available"])

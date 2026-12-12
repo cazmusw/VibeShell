@@ -40,7 +40,11 @@ window.mosaic-dock { background: transparent; --mosaic-dock-contrast: black; }
 .dock-trash image { -gtk-icon-size: 24px; -gtk-icon-shadow: var(--mosaic-dock-shadow, none); }
 .fallback-icon { background: #355c87; color: #f2f7ff; border-radius: 10px; font-weight: 600; font-size: 20px; }
 .panel-button { background: transparent; color: #f3f5fa; border: none; padding: 2px 6px; min-width: 20px; min-height: 24px; }
-.panel-button:hover, .panel-button.quick-open { background: #36475e; }
+.panel-button:hover, .panel-button.quick-open { background: alpha(currentColor, .18); }
+.panel-menu { font-size: 17px; font-weight: 700; }
+.panel-active { font-weight: 700; font-size: 13px; }
+.panel-toggle-track { min-width: 15px; padding: 1px; border-radius: 6px; background: currentColor; }
+.panel-toggle-track > box { min-width: 4px; min-height: 4px; border-radius: 50%; background: var(--mosaic-panel-color); }
 window.mosaic-window { background: #1d2430; color: #edf2fc; }
 .mosaic-window headerbar { background: #222a37; color: #edf2fc; border: none; }
 .mosaic-window button { background: #293445; color: #edf2fc; border: 1px solid #47556a; border-radius: 10px; padding: 8px; }
@@ -164,12 +168,54 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 .shell-style .shell-style-tile:disabled,
 .shell-style .shell-style-icon-button:disabled { color: var(--shell-muted); opacity: .7; }
 .shell-style .shell-style-muted { color: var(--shell-muted); font-size: .9em; }
-.quick-settings > contents { min-width: 328px; }
-.quick-settings .quick-title { font-size: 1.12em; font-weight: 700; }
-.quick-settings .quick-volume { background: var(--shell-tile); border-radius: 12px; padding: 3px 11px; }
-.quick-settings scale trough { background: var(--shell-detail); min-height: 7px; }
-.quick-settings scale highlight { background: var(--shell-accent); }
-.quick-settings scale slider { background: var(--shell-text); border: none; box-shadow: none; }
+.quick-settings {
+  font-size: 13px;
+  --shell-surface: #15181d;
+  --shell-tile: #1c1f24;
+  --shell-detail: #404349;
+  --shell-border: #44474d;
+  --shell-muted: #b7bbc3;
+}
+.quick-settings > contents { min-width: 288px; padding: 8px; border-radius: 16px; }
+.quick-settings .shell-style-card, .quick-settings .quick-focus {
+  background: var(--shell-tile);
+  border: 1px solid var(--shell-border);
+  border-radius: 11px;
+  padding: 7px 9px;
+}
+.quick-settings .quick-radios, .quick-settings .quick-session { padding: 4px; }
+.quick-settings .shell-style-tile { font-weight: 600; padding: 5px 7px; border-radius: 8px; }
+.quick-settings .quick-radios image, .quick-settings .quick-focus image {
+  padding: 6px;
+  border-radius: 50%;
+  background: alpha(currentColor, .12);
+}
+.quick-settings .quick-focus:checked image { color: white; background: #2265db; }
+.quick-settings .quick-title, .quick-settings .quick-player button {
+  background: transparent;
+  color: var(--shell-text);
+  border: none;
+  box-shadow: none;
+  padding: 0 3px;
+  min-height: 18px;
+  font-weight: 700;
+}
+.quick-settings .quick-title:hover, .quick-settings .quick-player button:hover { background: var(--shell-hover); }
+.quick-settings .quick-player button { min-height: 32px; min-width: 26px; }
+.quick-settings .quick-volume { padding: 0 4px; }
+.quick-settings .quick-volume scale value { min-width: 34px; color: var(--shell-text); }
+.quick-settings scale { padding: 3px 9px; }
+.quick-settings scale trough { background: var(--shell-detail); min-height: 18px; border: none; border-radius: 12px; }
+.quick-settings .quick-actions button { font-size: 12px; font-weight: 500; padding: 5px 4px; }
+.quick-settings .quick-brightness > label { color: var(--shell-muted); font-size: .9em; }
+.quick-settings scale highlight { margin: 0; background: var(--shell-text); border: none; border-radius: 12px 0 0 12px; }
+.quick-settings scale slider {
+  background: var(--shell-text);
+  min-height: 18px;
+  min-width: 18px;
+  border: none;
+  box-shadow: 0 0 2px alpha(var(--shell-surface), .55);
+}
 .quick-settings dropdown > button {
   color: var(--shell-text);
   background: var(--shell-tile);

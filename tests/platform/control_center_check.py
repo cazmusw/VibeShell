@@ -71,6 +71,10 @@ def run(args, env, processes, ctl, wait, config_file):
             [args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-center.png"))],
             env=env, check=True, timeout=5,
         )
+    click(1180, 60)
+    wait(lambda: settings()["general"]["do_not_disturb"])
+    click(1180, 60)
+    wait(lambda: not settings()["general"]["do_not_disturb"])
     click(580, 320)
     wait(lambda: not dialog()["mapped"])
     ctl("control-center", "HEADLESS-1")
@@ -292,6 +296,32 @@ def run(args, env, processes, ctl, wait, config_file):
     keys("Escape")
     wait(lambda: not dialog()["mapped"])
 
+    # In the compact player the last two controls before Theme are Play and Next.
+    player, events = start_player("mosaic_compact", "Compact Fixture")
+    ctl("control-center")
+    wait(lambda: showing("control-center"))
+    time.sleep(.4)
+    if args.grim:
+        subprocess.run(
+            [args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-compact.png"))],
+            env=env, check=True, timeout=5,
+        )
+
+    subprocess.run(
+        [args.wtype, "-s", "100", "-M", "shift", "-k", "Tab", "-k", "Tab",
+         "-m", "shift", "-k", "Return"],
+        env=env, check=True, timeout=5,
+    )
+    expect_methods(events, "Play")
+    time.sleep(.25)
+    keys("Tab", "Return")
+    expect_methods(events, "Play", "Next")
+    assert showing("control-center")
+    keys("Escape")
+    wait(lambda: not dialog()["mapped"])
+    player.terminate()
+    player.wait(timeout=5)
+
     set_panel(base_order, base_hidden)
     open_first("launcher")
 
@@ -300,7 +330,7 @@ def run(args, env, processes, ctl, wait, config_file):
     assert pointer.wait(timeout=3) == 0
 
     result = {
-        "passed": True, "panel_button_opens": True, "repeat_toggles": True,
+        "passed": True, "compact_transport": True, "focus_toggle": True, "panel_button_opens": True, "repeat_toggles": True,
         "outside_click_closes": True, "anchored_below_trigger": bool(args.grim),
         "keyboard_settings_persist": True, "keyboard_notifications_entry": True,
         "external_config_sync": True,
