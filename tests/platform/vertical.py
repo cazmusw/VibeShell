@@ -261,7 +261,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             ctl('dialog','close')
             wait(lambda:not dialog()['mapped'])
         if a.launcher_check:
-            launcher_check.run(ctl, wait, fixture, root)
+            launcher_check.run(ctl, wait, fixture, root, a.wtype, env)
             w = wait(fixture)
         else:
             ctl('launch','mosaic-stage-0-probe.desktop');w=wait(fixture)

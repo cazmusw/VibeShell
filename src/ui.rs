@@ -32,6 +32,37 @@ struct AppEntry {
     name: String,
     desktop_file: Option<PathBuf>,
 }
+struct AppCatalog {
+    entries: Vec<Rc<AppEntry>>,
+    models: Vec<Desktop>,
+}
+impl AppCatalog {
+    fn load() -> Self {
+        let mut entries: Vec<_> = gio::AppInfo::all()
+            .into_iter()
+            .filter(|a| a.should_show())
+            .filter_map(|info| {
+                let id = info.id()?.to_string();
+                let desktop = gio_unix::DesktopAppInfo::new(&id);
+                let wm_class = desktop
+                    .as_ref()
+                    .and_then(|d| d.startup_wm_class())
+                    .map(|s| s.to_string());
+                let desktop_file = desktop.and_then(|d| d.filename());
+                let name = info.display_name().to_string();
+                Some(Rc::new(AppEntry {
+                    info,
+                    model: Desktop { id, wm_class },
+                    name,
+                    desktop_file,
+                }))
+            })
+            .collect();
+        entries.sort_by_cached_key(|a| a.name.to_lowercase());
+        let models = entries.iter().map(|a| a.model.clone()).collect();
+        Self { entries, models }
+    }
+}
 struct View {
     app: gtk::Application,
     session_socket: Option<PathBuf>,
@@ -47,8 +78,7 @@ struct View {
     primary_dock: RefCell<Rc<DockView>>,
     extra_docks: RefCell<Vec<Rc<DockView>>>,
 
-    apps: Vec<AppEntry>,
-    models: Vec<Desktop>,
+    apps: RefCell<AppCatalog>,
     windows: RefCell<Vec<Window>>,
     settings: RefCell<Settings>,
     path: PathBuf,
@@ -928,17 +958,19 @@ impl View {
         out
     }
 
-    fn app_entry(&self, id: &str) -> Option<&AppEntry> {
-        self.apps
+    fn app_entry(&self, id: &str) -> Option<Rc<AppEntry>> {
+        let apps = self.apps.borrow();
+        apps.entries
             .iter()
             .find(|entry| entry.model.id == id)
             .or_else(|| {
-                let id = desktop::match_app(id, &self.models)?;
-                self.apps.iter().find(|entry| entry.model.id == id)
+                let id = desktop::match_app(id, &apps.models)?;
+                apps.entries.iter().find(|entry| entry.model.id == id)
             })
+            .cloned()
     }
     fn key(&self, w: &Window) -> String {
-        desktop::match_app(&w.app_id, &self.models)
+        desktop::match_app(&w.app_id, &self.apps.borrow().models)
             .map(|id| {
                 self.settings
                     .borrow()
@@ -996,7 +1028,8 @@ impl View {
                 self.fail("");
                 let id = entry.model.id.as_str();
                 let has_window = self.windows.borrow().iter().any(|window| {
-                    desktop::match_app(&window.app_id, &self.models).as_deref() == Some(id)
+                    desktop::match_app(&window.app_id, &self.apps.borrow().models).as_deref()
+                        == Some(id)
                 });
                 if !has_window {
                     self.track_launch(id);
@@ -1122,6 +1155,8 @@ impl View {
         let path = read_desktop_drop(drop).await?;
         let candidates: Vec<_> = self
             .apps
+            .borrow()
+            .entries
             .iter()
             .filter_map(|app| {
                 let file = app.desktop_file.as_ref()?;
@@ -1631,9 +1666,9 @@ impl View {
             let contents = gtk::Box::new(gtk::Orientation::Vertical, 5);
             contents.add_css_class("dock-window-content");
             let fallback_icon = image(
-                app.map(|app| &app.info),
+                app.as_ref().map(|app| &app.info),
                 id,
-                app.map_or(&window.title, |app| &app.name),
+                app.as_ref().map_or(&window.title, |app| &app.name),
                 28,
                 false,
             );
@@ -1730,11 +1765,10 @@ impl View {
         }
     }
 
-    fn dock_icon_key<'a>(&'a self, id: &'a str) -> Option<&'a str> {
-        let key = self
-            .app_entry(id)
-            .map_or(id, |entry| entry.model.id.as_str());
-        crate::dock_icons::valid_key(key).then_some(key)
+    fn dock_icon_key(&self, id: &str) -> Option<String> {
+        let app = self.app_entry(id);
+        let key = app.as_ref().map_or(id, |entry| &entry.model.id);
+        crate::dock_icons::valid_key(key).then(|| key.to_owned())
     }
 
     fn choose_dock_icon(self: &Rc<Self>, parent: gtk::ApplicationWindow, key: String) {
@@ -1987,7 +2021,7 @@ impl View {
                 content.append(&button);
             }
         }
-        if let Some(key) = self.dock_icon_key(id).map(str::to_owned) {
+        if let Some(key) = self.dock_icon_key(id) {
             let custom = self.settings.borrow().dock_icons.contains_key(&key);
             content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             let item = gtk::Button::with_label("Выбрать значок…");
@@ -2099,7 +2133,7 @@ impl View {
                     .copied()
                     .filter(|w| self.key(w) == id)
                     .collect();
-                let name = entry.map(|a| a.name.as_str()).unwrap_or_else(|| {
+                let name = entry.as_ref().map(|a| a.name.as_str()).unwrap_or_else(|| {
                     if id == "window:org.mosaic.Shell.Ui" {
                         "Mosaic"
                     } else if let Some(window) =
@@ -2115,14 +2149,14 @@ impl View {
                     pinned: pins.contains(&id),
                     custom_icon: self
                         .dock_icon_key(&id)
-                        .and_then(|key| settings.dock_icons.get(key))
+                        .and_then(|key| settings.dock_icons.get(&key))
                         .cloned(),
                     windows: group.len(),
                     active: group.iter().any(|w| w.active),
                     pending: self
                         .pending
                         .borrow()
-                        .contains(entry.map_or(&id, |app| &app.model.id)),
+                        .contains(entry.as_ref().map_or(&id, |app| &app.model.id)),
                     id,
                 }
             })
@@ -2138,7 +2172,7 @@ impl View {
                     return pixbuf_image(pixels);
                 }
                 image(
-                    self.app_entry(&item.id).map(|app| &app.info),
+                    self.app_entry(&item.id).as_ref().map(|app| &app.info),
                     &item.id,
                     &item.name,
                     size,
@@ -2190,15 +2224,16 @@ impl View {
                 .find(|w| w.active && w.on_output(&connector, only))
             {
                 let key = self.key(w);
-                panel
-                    .active
-                    .set_text(self.app_entry(&key).map(|a| a.name.as_str()).unwrap_or(
-                        if w.app_id == "org.mosaic.Shell.Ui" {
+                panel.active.set_text(
+                    self.app_entry(&key)
+                        .as_ref()
+                        .map(|a| a.name.as_str())
+                        .unwrap_or(if w.app_id == "org.mosaic.Shell.Ui" {
                             "Mosaic"
                         } else {
                             &w.app_id
-                        },
-                    ));
+                        }),
+                );
             } else {
                 panel.active.set_text("Рабочий стол");
             }
@@ -2438,6 +2473,7 @@ impl View {
         else {
             return;
         };
+        self.apps.replace(AppCatalog::load());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.set_margin_top(16);
         content.set_margin_bottom(16);
@@ -2449,7 +2485,7 @@ impl View {
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::None);
         let mut rows = Vec::new();
-        for entry in &self.apps {
+        for entry in &self.apps.borrow().entries {
             let b = gtk::Button::new();
             b.add_css_class("catalog-button");
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -2482,12 +2518,24 @@ impl View {
             }
             item.set_child(Some(&actions));
             list.append(&item);
-            rows.push((entry.name.to_lowercase(), item));
+            rows.push((entry.name.to_lowercase(), item, b));
         }
-        search.connect_search_changed(move |entry| {
+        let rows = Rc::new(rows);
+        search.connect_search_changed({
+            let rows = rows.clone();
+            move |entry| {
+                let query = entry.text().to_lowercase();
+                for (name, row, _) in rows.iter() {
+                    row.set_visible(name.contains(&query));
+                }
+            }
+        });
+        search.connect_activate(move |entry| {
             let query = entry.text().to_lowercase();
-            for (name, row) in &rows {
-                row.set_visible(name.contains(&query));
+            if !query.is_empty()
+                && let Some((_, _, button)) = rows.iter().find(|(name, _, _)| name.contains(&query))
+            {
+                button.emit_clicked();
             }
         });
         let scroll = gtk::ScrolledWindow::builder()
@@ -3309,27 +3357,6 @@ pub fn run(
             Some("Неверная конфигурация; используются встроенные значения"),
         ),
     };
-    let mut apps: Vec<_> = gio::AppInfo::all()
-        .into_iter()
-        .filter(|a| a.should_show())
-        .filter_map(|info| {
-            let id = info.id()?.to_string();
-            let desktop = gio_unix::DesktopAppInfo::new(&id);
-            let wm = desktop
-                .as_ref()
-                .and_then(|d| d.startup_wm_class())
-                .map(|s| s.to_string());
-            let desktop_file = desktop.and_then(|d| d.filename());
-            let name = info.display_name().to_string();
-            Some(AppEntry {
-                info,
-                model: Desktop { id, wm_class: wm },
-                name,
-                desktop_file,
-            })
-        })
-        .collect();
-    apps.sort_by_key(|a| a.name.to_lowercase());
     let view = Rc::new_cyclic(|owner: &std::rc::Weak<View>| View {
         app: app.clone(),
         session_socket,
@@ -3353,8 +3380,7 @@ pub fn run(
         status_text: RefCell::new(error.unwrap_or("").into()),
         primary_dock: RefCell::new(DockView::new(app)),
         extra_docks: RefCell::new(Vec::new()),
-        models: apps.iter().map(|a| a.model.clone()).collect(),
-        apps,
+        apps: RefCell::new(AppCatalog::load()),
         windows: RefCell::new(Vec::new()),
         settings: RefCell::new(settings),
         path,
@@ -3424,7 +3450,7 @@ pub fn run(
             }
             let opened: HashSet<_> = desktop::newly_observed_windows(&v.windows.borrow(), &windows)
                 .into_iter()
-                .filter_map(|w| desktop::match_app(&w.app_id, &v.models))
+                .filter_map(|w| desktop::match_app(&w.app_id, &v.apps.borrow().models))
                 .collect();
             v.pending.borrow_mut().acknowledge(&opened);
             if let Ok(mut shared) = v.shared.lock() {

@@ -133,6 +133,7 @@
           --grim ${pkgs.grim}/bin/grim \
           --screenshot $out/preview.png \
           --launcher-check \
+          --wtype ${pkgs.wtype}/bin/wtype \
           --report $out/vertical.json
       '';
       menuChecks = lib.genAttrs [ "100" "125" "150" "200" ] (scale:

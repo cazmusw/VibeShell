@@ -1,5 +1,7 @@
 """Exercise slow, background, repeated and failed launches in a private session."""
 
+import subprocess
+import sys
 import time
 
 
@@ -25,7 +27,7 @@ def prepare(apps, root, python, probe):
     )
 
 
-def run(ctl, wait, fixture, root):
+def run(ctl, wait, fixture, root, wtype, env):
     def logs():
         return ctl("logs").stdout
 
@@ -47,3 +49,18 @@ def run(ctl, wait, fixture, root):
     assert logs().count(unobserved) == 2, logs()
     assert old_warning not in logs()
     (root / "started").write_text("allow-relaunch")
+
+    # Wine writes nested launchers after VibeShell has already started.
+    wine_apps = root / "share/applications/wine/Programs"
+    wine_apps.mkdir(parents=True)
+    marker = root / "wine-app-launched"
+    script = root / "wine-launch.py"
+    script.write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
+    (wine_apps / "Wine App.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Wine App\n"
+        f'Exec="{sys.executable}" "{script}"\n'
+    )
+    ctl("launcher")
+    wait(lambda: "launcher" in ctl("dialog", "state").stdout)
+    subprocess.run([wtype, "Wine App", "-k", "Return"], env=env, check=True, timeout=5)
+    wait(marker.is_file)
