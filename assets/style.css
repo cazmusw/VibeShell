@@ -12,7 +12,7 @@ window.mosaic-dock { background: transparent; --mosaic-dock-contrast: black; }
 .dock-surface {
   --mosaic-dock-color: #081537;
   --mosaic-dock-rim: #485c88;
-  background: color-mix(in srgb, var(--mosaic-dock-color) var(--mosaic-dock-coverage, 100%), transparent);
+  background: color-mix(in srgb, var(--mosaic-dock-custom-color, var(--mosaic-dock-color)) var(--mosaic-dock-coverage, 100%), transparent);
   border: 1px solid color-mix(in srgb, var(--mosaic-dock-rim) var(--mosaic-dock-coverage, 100%), transparent);
   border-radius: 18px;
   padding: 0;

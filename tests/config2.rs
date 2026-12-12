@@ -133,12 +133,34 @@ fn surface_transparency_defaults_and_persists_independently() {
 }
 
 #[test]
+fn dock_color_is_optional_and_accepts_only_rgb_hex() {
+    let old =
+        toml::from_str::<Settings>("schema_version=2\nrevision=0\npins=[]\n[dock]\n").unwrap();
+    let changed = patched(&old, "dock.background_color='#234aB0'").unwrap();
+    let dir = dir();
+    let path = dir.join("config.toml");
+    save(&path, &changed).unwrap();
+    let loaded = load(&path).unwrap();
+    let document = toml::Value::try_from(&loaded).unwrap();
+    assert_eq!(
+        document["dock"]["background_color"].as_str(),
+        Some("#234aB0")
+    );
+    assert_eq!(patched(&changed, "dock.background_color=''").unwrap(), old);
+    for invalid in ["red", "#234", "#234ab0cc", "#234abg", "#234ab0;"] {
+        assert!(patched(&old, &format!("dock.background_color='{invalid}'")).is_err());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn dock_hover_keeps_legacy_defaults_and_validates_tuning() {
     let old = toml::from_str::<Settings>(
         "schema_version=2\nrevision=2\npins=[]\n[dock]\nmagnification=true",
     )
     .unwrap();
     assert_eq!(old.dock.hover, DockHover::default());
+    assert_eq!(old.dock.hover.cards_show_delay_ms, 0);
     let tuned = patched(&old,
         "dock.hover.zoom_percent=100\ndock.hover.radius_percent=175\ndock.hover.background_percent=25\ndock.hover.grow_ms=0\ndock.hover.shrink_ms=400\ndock.hover.easing='linear'\ndock.hover.cards_enabled=false"
     ).unwrap();

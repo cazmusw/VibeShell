@@ -67,7 +67,7 @@ struct View {
     app: gtk::Application,
     session_socket: Option<PathBuf>,
     appearance_css: gtk::CssProvider,
-    appearance_style: Cell<(u32, u32, SymbolicIconWeight)>,
+    appearance_style: Cell<(u32, u32, SymbolicIconWeight, String)>,
     trash: Rc<crate::trash::Trash>,
     tray: Rc<crate::tray_ui::Tray>,
     notifications: Rc<crate::notifications::Notifications>,
@@ -294,6 +294,8 @@ struct Preferences {
     hide_delay: gtk::SpinButton,
     panel_transparency: gtk::SpinButton,
     dock_transparency: gtk::SpinButton,
+    dock_color: gtk::ColorDialogButton,
+    reset_dock_color: gtk::Button,
     panel: LayoutEditor,
     error: gtk::Label,
 }
@@ -1292,8 +1294,9 @@ impl View {
             settings.panel.transparency_percent,
             settings.dock.transparency_percent,
             settings.theme.symbolic_icon_weight,
+            settings.dock.background_color.clone(),
         );
-        if self.appearance_style.replace(values) == values {
+        if self.appearance_style.replace(values.clone()) == values {
             return;
         }
         let mut css = String::new();
@@ -1331,6 +1334,12 @@ impl View {
             let coverage = 100 - values.0.min(20);
             css.push_str(&format!(
                 "window.mosaic-panel {{ --shell-popup-coverage: {coverage}%; }}\n"
+            ));
+        }
+        if !values.3.is_empty() {
+            css.push_str(&format!(
+                "window.mosaic-dock {{ --mosaic-dock-custom-color: {}; }}\n",
+                values.3,
             ));
         }
         self.appearance_css.load_from_string(&css);
@@ -1408,6 +1417,17 @@ impl View {
             .set_value(f64::from(s.panel.transparency_percent));
         p.dock_transparency
             .set_value(f64::from(s.dock.transparency_percent));
+        let default_dock_color = if self.light() { "#e2edf9" } else { "#081537" };
+        let custom_dock_color = &s.dock.background_color;
+        if let Ok(color) = gdk::RGBA::parse(if custom_dock_color.is_empty() {
+            default_dock_color
+        } else {
+            custom_dock_color
+        }) {
+            p.dock_color.set_rgba(&color);
+        }
+        p.reset_dock_color
+            .set_sensitive(!custom_dock_color.is_empty());
         p.panel.sync(&s.panel);
     }
     fn edit_panel(self: &Rc<Self>, edit: LayoutEdit) {
@@ -1550,8 +1570,9 @@ impl View {
         let popup = popup.downgrade();
         let scroll = scroll.downgrade();
         glib::spawn_future_local(async move {
+            let mut interval = Duration::ZERO;
             loop {
-                glib::timeout_future(Duration::from_millis(120)).await;
+                glib::timeout_future(interval).await;
                 let (Some(view), Some(dock), Some(popup), Some(scroll)) = (
                     view.upgrade(),
                     dock.upgrade(),
@@ -1560,6 +1581,7 @@ impl View {
                 ) else {
                     break;
                 };
+                interval = Duration::from_millis(if scroll.height() > 0 { 120 } else { 16 });
                 let candidate =
                     {
                         let open = dock.cards.borrow();
@@ -1592,6 +1614,7 @@ impl View {
                 let Some((key, identifier)) = candidate else {
                     continue;
                 };
+                interval = Duration::ZERO;
                 view.preview_busy.set(true);
                 let requested = identifier.clone();
                 let result =
@@ -3095,6 +3118,32 @@ impl View {
 
         let controls = gtk::Box::new(gtk::Orientation::Vertical, 14);
         controls.set_sensitive(!managed);
+        let color_dialog = gtk::ColorDialog::builder()
+            .title("Цвет фона Dock")
+            .with_alpha(false)
+            .build();
+        let dock_color = gtk::ColorDialogButton::new(Some(color_dialog));
+        dock_color.update_property(&[gtk::accessible::Property::Label("Цвет фона Dock")]);
+        let reset_dock_color = gtk::Button::with_label("Цвет темы");
+        let color_controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        color_controls.append(&dock_color);
+        color_controls.append(&reset_dock_color);
+        controls.append(&Self::settings_row("Цвет фона", &color_controls));
+        let weak = Rc::downgrade(self);
+        dock_color.connect_rgba_notify(move |picker| {
+            if let Some(view) = weak.upgrade() {
+                let color = picker.rgba();
+                let [r, g, b] = [color.red(), color.green(), color.blue()]
+                    .map(|component| (component * 255.).round() as u8);
+                view.change(&format!("dock.background_color='#{r:02x}{g:02x}{b:02x}'"));
+            }
+        });
+        let weak = Rc::downgrade(self);
+        reset_dock_color.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.change("dock.background_color=''");
+            }
+        });
         let dock_transparency = gtk::SpinButton::with_range(0., 100., 1.);
         controls.append(&Self::settings_row(
             "Прозрачность фона, %",
@@ -3314,6 +3363,8 @@ impl View {
             hide_delay,
             panel_transparency,
             dock_transparency,
+            dock_color,
+            reset_dock_color,
             panel,
             error,
         });

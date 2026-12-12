@@ -82,7 +82,6 @@ def run(args, env, processes, logs, ctl, wait, windows):
     wait(lambda: all(row[4] == "true" for row in group()))
     ctl("config", "set",
         "dock.magnification=false\n"
-        "dock.hover.cards_show_delay_ms=700\n"
         "dock.hover.cards_hide_delay_ms=450")
 
     width = int(2560 / args.scale) if args.scale != 1 else 1280
@@ -112,6 +111,11 @@ def run(args, env, processes, logs, ctl, wait, windows):
         x, y = first_bottom_icon(state, width, height, 90)
         send(f"move {x} {y}")
 
+    hover()
+    wait(lambda: cards() == [first[1], second[1]], seconds=0.35)
+    ctl("config", "set", "dock.hover.cards_show_delay_ms=700")
+    send("move 12 400")
+    wait(lambda: not cards())
     hover()
     time.sleep(0.21)
     assert not cards(), "window cards appeared before the configured hover delay"

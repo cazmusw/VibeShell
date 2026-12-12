@@ -157,7 +157,6 @@ struct Inner {
     items: gtk::Box,
     divider: gtk::Separator,
     divider_slot: ZoomIcon,
-    utilities_divider: gtk::Separator,
     tail: gtk::Box,
     tail_slot: ZoomIcon,
     scroll: gtk::ScrolledWindow,
@@ -251,13 +250,6 @@ impl Dock {
         divider.set_size_request(1, 32);
         let divider_slot = ZoomIcon::slot(&divider);
         divider_slot.set_can_target(false);
-        let utilities_divider = gtk::Separator::new(gtk::Orientation::Vertical);
-        utilities_divider.add_css_class("dock-app-divider");
-        utilities_divider.set_can_target(false);
-        utilities_divider.set_valign(gtk::Align::Center);
-        utilities_divider.set_size_request(1, 42);
-        utilities_divider.set_margin_start(22);
-        utilities_divider.set_margin_end(4);
         let tail = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let tail_slot = ZoomIcon::slot(&tail);
         items.set_margin_top(26);
@@ -288,7 +280,6 @@ impl Dock {
             items,
             divider,
             divider_slot,
-            utilities_divider,
             tail,
             tail_slot,
             scroll,
@@ -755,19 +746,6 @@ impl Inner {
         });
         self.divider
             .set_size_request(if side { 32 } else { 1 }, if side { 1 } else { 32 });
-        self.utilities_divider.set_orientation(cross);
-        self.utilities_divider.set_halign(if side {
-            gtk::Align::Center
-        } else {
-            gtk::Align::Fill
-        });
-        self.utilities_divider.set_valign(if side {
-            gtk::Align::Fill
-        } else {
-            gtk::Align::Center
-        });
-        self.utilities_divider
-            .set_size_request(if side { 42 } else { 1 }, if side { 1 } else { 42 });
         self.background.set_orientation(cross);
         self.body.set_edge(edge);
         let direction = if side {
@@ -1004,9 +982,6 @@ impl Inner {
                 button.set_edge(self.config.borrow().edge);
                 self.buttons.borrow_mut().push(button);
             }
-            if !items.is_empty() {
-                self.tail.append(&self.utilities_divider);
-            }
             if show_utilities {
                 self.append_trash_button();
                 let grid = gtk::Button::with_label("▦");
@@ -1020,8 +995,8 @@ impl Inner {
                     }
                 });
                 self.tail.append(&grid);
+                self.items.append(&self.tail_slot);
             }
-            self.items.append(&self.tail_slot);
             self.resize();
         }
         let cards_enabled = self.config.borrow().hover.cards_enabled;
@@ -1111,19 +1086,6 @@ impl Inner {
         } else {
             0
         };
-        let (before, after) = if self.trash_button.borrow().is_some() {
-            (22, 4)
-        } else {
-            (13, 12)
-        };
-        self.utilities_divider
-            .set_margin_start(if side { 0 } else { before });
-        self.utilities_divider
-            .set_margin_end(if side { 0 } else { after });
-        self.utilities_divider
-            .set_margin_top(if side { before } else { 0 });
-        self.utilities_divider
-            .set_margin_bottom(if side { after } else { 0 });
         let size = dock_model::fitting_icon_size(
             self.config.borrow().icon_size,
             self.buttons.borrow().len(),

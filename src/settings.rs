@@ -146,6 +146,8 @@ pub enum IconFilter {
 #[serde(deny_unknown_fields, default)]
 pub struct Dock {
     pub transparency_percent: u32,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub background_color: String,
     pub edge: DockEdge,
     pub icon_size: u32,
     pub icon_visual_percent: u32,
@@ -165,6 +167,7 @@ impl Default for Dock {
     fn default() -> Self {
         Self {
             transparency_percent: 22,
+            background_color: String::new(),
             edge: DockEdge::Bottom,
             icon_size: 52,
             icon_visual_percent: 100,
@@ -216,7 +219,7 @@ impl Default for DockHover {
             shrink_ms: 200,
             easing: HoverEasing::EaseOut,
             cards_enabled: true,
-            cards_show_delay_ms: 450,
+            cards_show_delay_ms: 0,
             cards_hide_delay_ms: 240,
         }
     }
@@ -276,6 +279,12 @@ fn validate(s: &Settings) -> io::Result<()> {
         return Err(io::Error::other(
             "background transparency must be between 0 and 100",
         ));
+    }
+    let color = s.dock.background_color.as_bytes();
+    if !color.is_empty()
+        && !(color.len() == 7 && color[0] == b'#' && color[1..].iter().all(u8::is_ascii_hexdigit))
+    {
+        return Err(io::Error::other("Dock color must be empty or #RRGGBB"));
     }
     if !(32..=80).contains(&s.dock.icon_size)
         || !(50..=100).contains(&s.dock.icon_visual_percent)

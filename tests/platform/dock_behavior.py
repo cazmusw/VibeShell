@@ -62,6 +62,14 @@ def check_transparency(args, env, ctl, wait):
             wait(lambda: (capture(*panel_fill), capture(*dock_fill)) == expected)
             assert capture(*dock_rim) == bytes.fromhex(rim_color)
             baseline = state()
+            custom_fill = bytes.fromhex('354e9a')
+            patch("dock.background_color='#354e9a'")
+            wait(lambda: capture(*dock_fill) == custom_fill)
+            assert capture(*panel_fill) == expected[0]
+            patch('dock.transparency_percent=50')
+            check_half_transparent(dock_fill, custom_fill, wall)
+            patch("dock.background_color=''\ndock.transparency_percent=0")
+            wait(lambda: capture(*dock_fill) == expected[1])
             patch('panel.transparency_percent=50')
             check_half_transparent(panel_fill, expected[0], wall)
             assert capture(*dock_fill) == expected[1]
@@ -93,7 +101,7 @@ def check_transparency(args, env, ctl, wait):
             wallpaper.terminate()
             wallpaper.wait(timeout=3)
     patch("theme.mode='dark'\npanel.transparency_percent=0\ndock.transparency_percent=0")
-    result = {'passed': True, 'independent_background_transparency': True,
+    result = {'passed': True, 'independent_background_transparency': True, 'custom_dock_color': True,
               'foreground_contrast_in_both_themes': True}
     (Path(args.report).parent / 'surface-transparency.json').write_text(json.dumps(result) + '\n')
     print(json.dumps(result), flush=True)
