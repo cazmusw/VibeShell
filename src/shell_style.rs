@@ -47,3 +47,16 @@ pub fn tile(button: &impl IsA<gtk::Button>, icon: &str, title: &str) {
     button.set_child(Some(&content));
     button.update_property(&[gtk::accessible::Property::Label(title)]);
 }
+
+pub fn radio_header(title: &str, switch: &gtk::Switch) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let name = gtk::Label::new(Some(title));
+    name.set_hexpand(true);
+    name.set_xalign(0.);
+    name.add_css_class("heading");
+    row.append(&name);
+    switch.set_sensitive(false);
+    switch.update_property(&[gtk::accessible::Property::Label(title)]);
+    row.append(switch);
+    row
+}

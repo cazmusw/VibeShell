@@ -141,11 +141,18 @@ def run(args, env, processes, ctl, wait, config_file):
 
     def open_first(kind, screenshot=None):
         time.sleep(.22)
+        if args.grim:
+            below_icon = region("34,46 82x28")
+            middle = region("620,340 40x40")
         click(16, 16)
         try:
             wait(lambda: showing(kind))
         except TimeoutError as error:
             raise AssertionError(f"Expected {kind} from first panel item, got {dialog()}") from error
+        if kind in ("wifi", "bluetooth", "power", "audio", "temperatures") and args.grim:
+            wait(lambda: region("34,46 82x28") != below_icon)
+            assert region("620,340 40x40") == middle, "Indicator menu should stay below its button"
+            screenshot = f"preview-{kind}-menu.png"
         if screenshot and args.grim:
             subprocess.run(
                 [args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name(screenshot))],
@@ -160,6 +167,7 @@ def run(args, env, processes, ctl, wait, config_file):
         "brightness": "brightness",
         "audio": "audio",
         "power": "power",
+        "temperatures": "temperatures",
         "media": "media",
         "appearance": "settings",
         "dock": "settings",

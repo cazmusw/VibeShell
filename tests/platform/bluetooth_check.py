@@ -271,11 +271,31 @@ def run(args, env, children, ctl, wait, spawn):
     subprocess.run([args.wtype, "-s", "100", "-k", "Escape"], env=env, check=True, timeout=5)
     wait(lambda: not dialog()["mapped"])
 
+    # Use the first panel button on the private output, then toggle the fixture radio.
+    order = tomllib.loads(ctl("config", "get").stdout)["panel"]["order"]
+    ctl("config", "set", f"panel.order={json.dumps(['bluetooth', *order])}")
+    time.sleep(.3)
+    click(16, 16)
+    wait(lambda: dialog()["mapped"] and dialog()["kind"] == "bluetooth")
+    time.sleep(.45)
+    screenshot("preview-bluetooth-panel.png")
+    assert primary()["powered"]
+    click(272, 54)
+    wait(lambda: not primary()["powered"])
+    # The menu resizes when the radio is off. Re-enter the switch on its new surface.
+    send("move 120 55")
+    time.sleep(.5)
+    click(285, 55)
+    wait(lambda: primary()["powered"])
+    ctl("dialog", "close")
+    wait(lambda: not dialog()["mapped"])
+    ctl("config", "set", f"panel.order={json.dumps(order)}")
+
     pointer.stdin.write("quit\n")
     pointer.stdin.flush()
     assert pointer.wait(timeout=3) == 0
     result = {
-        "passed": True, "opens_from_control_center": True, "opens_from_cli": True,
+        "passed": True, "panel_radio_toggle": True, "opens_from_control_center": True, "opens_from_cli": True,
         "adapter_inventory": True, "zero_battery": True, "gtk_adapter_power": True,
         "gtk_start_and_stop": True, "search_discovers_devices": True,
         "classic_search_discovers_speaker": True,

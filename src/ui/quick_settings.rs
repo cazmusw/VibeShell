@@ -369,7 +369,7 @@ fn restore_chooser_focus(chooser: &gtk::DropDown) {
     });
 }
 
-fn set_quick_trigger(popup: &gtk::Popover, open: bool) {
+pub(super) fn set_quick_trigger(popup: &gtk::Popover, open: bool) {
     let Some(button) = popup.parent().and_downcast::<gtk::Button>() else {
         return;
     };

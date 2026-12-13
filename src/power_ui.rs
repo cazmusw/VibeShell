@@ -24,7 +24,19 @@ pub struct PowerPane {
 
 impl PowerPane {
     pub fn new() -> Rc<Self> {
+        Self::build(false)
+    }
+
+    pub fn menu() -> Rc<Self> {
+        Self::build(true)
+    }
+
+    fn build(compact: bool) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        if compact {
+            widget.add_css_class("profile-menu");
+            widget.set_spacing(4);
+        }
         widget.set_margin_top(16);
         widget.set_margin_bottom(16);
         widget.set_margin_start(20);
@@ -36,12 +48,24 @@ impl PowerPane {
         let heading = label("Профиль питания");
         heading.add_css_class("heading");
         heading.set_margin_top(8);
-        widget.append(&heading);
+        if compact {
+            widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        } else {
+            widget.append(&heading);
+        }
         let profile_status = label("");
         widget.append(&profile_status);
         let profiles =
             [Profile::PowerSaver, Profile::Balanced, Profile::Performance].map(|profile| {
                 let button = gtk::Button::with_label(profile.title());
+                if compact {
+                    let icon = match profile {
+                        Profile::PowerSaver => "battery-good-symbolic",
+                        Profile::Balanced => "video-display-symbolic",
+                        Profile::Performance => "applications-games-symbolic",
+                    };
+                    crate::shell_style::tile(&button, icon, profile.title());
+                }
                 button.set_visible(false);
                 widget.append(&button);
                 (profile, button)
@@ -193,9 +217,22 @@ impl PowerPane {
             Some(profile) if profile.degraded => "Производительность ограничена системой",
             Some(_) => "",
         });
+        let compact = self.widget.has_css_class("profile-menu");
+        if compact {
+            self.notice.set_visible(!self.notice.text().is_empty());
+            self.profile_status
+                .set_visible(!self.profile_status.text().is_empty());
+            self.line_power
+                .set_visible(!self.line_power.text().is_empty());
+        }
         for (profile, button) in &self.profiles {
             let visible = mode.is_some_and(|mode| mode.offered.contains(profile));
             let active = mode.is_some_and(|mode| mode.active == *profile);
+            if active {
+                button.add_css_class("current-profile");
+            } else {
+                button.remove_css_class("current-profile");
+            }
             button.set_visible(visible);
             button.set_sensitive(visible && !active && !self.writing.get());
             let title = if active {
@@ -203,7 +240,11 @@ impl PowerPane {
             } else {
                 profile.title().into()
             };
-            button.set_label(&title);
+            if compact {
+                button.update_property(&[gtk::accessible::Property::Label(&title)]);
+            } else {
+                button.set_label(&title);
+            }
         }
     }
 }

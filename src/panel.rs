@@ -9,6 +9,7 @@ pub struct Panel {
     pub active: gtk::Label,
     pub status: gtk::Label,
     pub tray: gtk::Box,
+    temperatures: gtk::Label,
     quick: gtk::Button,
     clock: gtk::MenuButton,
     row: gtk::Box,
@@ -90,10 +91,27 @@ impl Panel {
             (PanelItem::Settings, button.upcast()),
         ];
         let icons = gtk::IconTheme::for_display(&monitor.display());
+        let temperatures = gtk::Label::new(Some("—"));
+        temperatures.add_css_class("temperature-digits");
         items.extend(PanelItem::SHORTCUTS.map(|item| {
             let (title, icon) = shortcut(item).unwrap();
             let button = if item == PanelItem::Temperatures {
-                gtk::Button::with_label("Темп. —")
+                let button = gtk::Button::new();
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+                let gauge = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                gauge.set_valign(gtk::Align::Center);
+                gauge.add_css_class("thermometer");
+                let stem = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                stem.set_halign(gtk::Align::Center);
+                stem.add_css_class("stem");
+                gauge.append(&stem);
+                let bulb = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                bulb.add_css_class("bulb");
+                gauge.append(&bulb);
+                content.append(&gauge);
+                content.append(&temperatures);
+                button.set_child(Some(&content));
+                button
             } else if icons.has_icon(icon) {
                 let button = gtk::Button::from_icon_name(icon);
                 button.add_css_class("mosaic-symbolic");
@@ -119,6 +137,7 @@ impl Panel {
             active,
             status,
             tray,
+            temperatures,
             quick,
             clock,
             row,
@@ -127,6 +146,12 @@ impl Panel {
     }
     pub fn close_calendar(&self) {
         self.clock.popdown();
+    }
+    pub fn anchor(&self, item: PanelItem) -> Option<gtk::Widget> {
+        self.items
+            .iter()
+            .find(|(key, widget)| *key == item && widget.is_mapped())
+            .map(|(_, widget)| widget.clone())
     }
     pub fn quick_anchor(&self) -> gtk::Widget {
         if self.quick.is_mapped() {
@@ -153,14 +178,17 @@ impl Panel {
             .unwrap_or_default()
     }
 
-    pub fn set_temperature_summary(&self, text: &str) {
+    pub fn set_temperature_summary(&self, digits: &str, text: &str) {
         if let Some((_, widget)) = self
             .items
             .iter()
             .find(|(item, _)| *item == PanelItem::Temperatures)
             && let Some(button) = widget.downcast_ref::<gtk::Button>()
         {
-            button.set_label(text);
+            self.temperatures.set_text(digits);
+            if !button.has_css_class("quick-open") {
+                button.set_tooltip_text(Some(text));
+            }
             button.update_property(&[gtk::accessible::Property::Label(&format!(
                 "Температуры: {text}"
             ))]);

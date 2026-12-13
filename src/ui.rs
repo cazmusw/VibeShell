@@ -25,6 +25,7 @@ use std::{
 };
 
 mod quick_settings;
+mod status_popup;
 
 struct AppEntry {
     info: gio::AppInfo,
@@ -88,6 +89,8 @@ struct View {
     pending: RefCell<Launches>,
     preferences: RefCell<Option<Preferences>>,
     quick_appearance: RefCell<Option<QuickAppearance>>,
+    status_popup: RefCell<Option<status_popup::StatusPopup>>,
+    cpu_history: RefCell<std::collections::VecDeque<Option<i32>>>,
     wifi_pane: RefCell<Option<Rc<crate::network_ui::WifiPane>>>,
     bluetooth_pane: RefCell<Option<Rc<crate::bluetooth_ui::BluetoothPane>>>,
     brightness_pane: RefCell<Option<Rc<crate::brightness_ui::BrightnessPane>>>,
@@ -779,6 +782,7 @@ impl View {
             .any(|p| !monitors.contains(&p.monitor));
         if removed {
             self.tray.menus.close();
+            self.close_status_popup();
             if self
                 .quick_appearance
                 .borrow()
@@ -821,12 +825,14 @@ impl View {
                     PanelItem::Menu => view.launcher(Some(&source), ""),
                     PanelItem::Settings => view.settings(Some(&source)),
                     PanelItem::Clock => view.toggle_control_center(Some(&source), ""),
-                    PanelItem::Wifi => view.show_wifi(Some(&source), ""),
-                    PanelItem::Bluetooth => view.show_bluetooth(Some(&source), ""),
+                    PanelItem::Wifi => view.status_menu(&source, item, DialogKind::Wifi),
+                    PanelItem::Bluetooth => view.status_menu(&source, item, DialogKind::Bluetooth),
                     PanelItem::Brightness => view.show_brightness(Some(&source), ""),
-                    PanelItem::Temperatures => view.show_temperatures(Some(&source), ""),
-                    PanelItem::Power => view.show_power(Some(&source), ""),
-                    PanelItem::Audio => view.show_audio(&source),
+                    PanelItem::Temperatures => {
+                        view.status_menu(&source, item, DialogKind::Temperatures)
+                    }
+                    PanelItem::Power => view.status_menu(&source, item, DialogKind::Power),
+                    PanelItem::Audio => view.status_menu(&source, item, DialogKind::Audio),
                     PanelItem::Media => view.show_media(&source),
                     PanelItem::Notifications => view.show_notifications(Some(&source), ""),
                     PanelItem::Appearance => {
@@ -854,6 +860,14 @@ impl View {
         }
         {
             let settings = self.settings.borrow();
+            if self
+                .status_popup
+                .borrow()
+                .as_ref()
+                .is_some_and(|m| !settings.panel.is_visible(m.item))
+            {
+                self.close_status_popup();
+            }
             for panel in self.panels.borrow().iter() {
                 panel.configure(&settings.panel);
             }
@@ -2310,6 +2324,7 @@ impl View {
         })
     }
     fn close_dialog(&self) {
+        self.close_status_popup();
         self.close_quick_settings();
         let window = self.dialog.borrow().as_ref().map(|d| d.window.clone());
         if let Some(window) = window {
@@ -2317,6 +2332,18 @@ impl View {
         }
     }
     fn dialog_info(&self) -> DialogInfo {
+        if let Some(menu) = self
+            .status_popup
+            .borrow()
+            .as_ref()
+            .filter(|m| m.popup.is_mapped())
+        {
+            return DialogInfo {
+                kind: menu.kind.name().into(),
+                connector: menu.monitor.connector().unwrap_or_default().into(),
+                mapped: true,
+            };
+        }
         if let Some(quick) = self
             .quick_appearance
             .borrow()
@@ -2885,6 +2912,7 @@ impl View {
                 timer.remove();
             }
             self.temperature_snapshot.borrow_mut().take();
+            self.cpu_history.borrow_mut().clear();
             return;
         }
         if self.temperature_timer.borrow().is_some() {
@@ -2916,7 +2944,14 @@ impl View {
                 return;
             }
             let snapshot = result.unwrap_or_default();
-            if view.temperature_snapshot.borrow().as_ref() != Some(&snapshot) {
+            view.record_cpu(snapshot.hottest(SensorKind::Cpu));
+            if view.temperature_snapshot.borrow().as_ref() != Some(&snapshot)
+                || view
+                    .temperature_pane
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|rows| rows.has_css_class("temperature-menu"))
+            {
                 *view.temperature_snapshot.borrow_mut() = Some(snapshot);
                 view.render_temperatures();
             }
@@ -2925,20 +2960,23 @@ impl View {
 
     fn render_temperature_summary(&self) {
         let snapshot = self.temperature_snapshot.borrow();
-        let parts = [SensorKind::Cpu, SensorKind::Gpu]
-            .into_iter()
-            .filter_map(|kind| {
-                let value = snapshot.as_ref()?.hottest(kind)?;
-                Some(format!("{} {:.0}°", kind.title(), f64::from(value) / 1000.))
-            })
-            .collect::<Vec<_>>();
-        let text = if parts.is_empty() {
-            "Темп. —".into()
-        } else {
-            parts.join(" · ")
-        };
+        let mut lines = Vec::new();
+        let mut descriptions = Vec::new();
+        for kind in [SensorKind::Cpu, SensorKind::Gpu] {
+            if let Some(value) = snapshot.as_ref().and_then(|sample| sample.hottest(kind)) {
+                let digits = format!("{:.0}°", f64::from(value) / 1000.);
+                descriptions.push(format!("{} {digits}", kind.title()));
+                lines.push(digits);
+            }
+        }
+        if lines.is_empty() {
+            lines.push("—".into());
+            descriptions.push("Нет данных".into());
+        }
+        let digits = lines.join("\n");
+        let text = descriptions.join(" · ");
         for panel in self.panels.borrow().iter() {
-            panel.set_temperature_summary(&text);
+            panel.set_temperature_summary(&digits, &text);
         }
     }
 
@@ -2973,10 +3011,19 @@ impl View {
                 continue;
             }
             let group = label(kind.title());
-            group.set_xalign(0.);
+            group.set_xalign(if rows.has_css_class("temperature-menu") {
+                0.5
+            } else {
+                0.
+            });
             group.add_css_class("heading");
-            group.set_margin_top(8);
-            rows.append(&group);
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            card.add_css_class("temperature-group");
+            rows.append(&card);
+            card.append(&group);
+            if kind == SensorKind::Cpu && rows.has_css_class("temperature-menu") {
+                self.append_cpu_graph(&card);
+            }
             for sensor in sensors {
                 let text = match sensor.reading {
                     Reading::Value { milli_celsius } => {
@@ -2995,7 +3042,8 @@ impl View {
                 row.append(&name);
                 row.append(&value);
                 row.set_tooltip_text(Some(&sensor.id));
-                rows.append(&row);
+                value.add_css_class("reading");
+                card.append(&row);
             }
         }
     }
@@ -3446,6 +3494,8 @@ pub fn run(
         pending: RefCell::new(Launches::default()),
         preferences: RefCell::new(None),
         quick_appearance: RefCell::new(None),
+        status_popup: RefCell::new(None),
+        cpu_history: RefCell::new(std::collections::VecDeque::new()),
         wifi_pane: RefCell::new(None),
         bluetooth_pane: RefCell::new(None),
         brightness_pane: RefCell::new(None),

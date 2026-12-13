@@ -227,6 +227,16 @@ enum FixtureError {
 struct Activation(Shared);
 #[zbus::interface(name = "org.freedesktop.NetworkManager")]
 impl Activation {
+    #[zbus(property)]
+    fn wireless_enabled(&self) -> bool {
+        self.0.lock().unwrap().enabled
+    }
+
+    #[zbus(property)]
+    fn set_wireless_enabled(&self, enabled: bool) {
+        self.0.lock().unwrap().enabled = enabled;
+    }
+
     fn activate_connection(
         &self,
         profile: ObjectPath<'_>,

@@ -295,11 +295,31 @@ def run(args, env, children, ctl, wait, spawn):
     screenshot("preview-wifi-forgotten.png")
     ctl("dialog", "close")
 
+    # Use the first panel button on the private output, then toggle the fixture radio.
+    order = tomllib.loads(ctl("config", "get").stdout)["panel"]["order"]
+    ctl("config", "set", f"panel.order={json.dumps(['wifi', *order])}")
+    time.sleep(.3)
+    click(16, 16)
+    wait(lambda: dialog()["mapped"] and dialog()["kind"] == "wifi")
+    time.sleep(.45)
+    screenshot("preview-wifi-panel.png")
+    assert status()["enabled"]
+    click(272, 54)
+    wait(lambda: not status()["enabled"])
+    # The menu resizes when the radio is off. Re-enter the switch on its new surface.
+    send("move 120 55")
+    time.sleep(.5)
+    click(285, 55)
+    wait(lambda: status()["enabled"])
+    ctl("dialog", "close")
+    wait(lambda: not dialog()["mapped"])
+    ctl("config", "set", f"panel.order={json.dumps(order)}")
+
     pointer.stdin.write("quit\n")
     pointer.stdin.flush()
     assert pointer.wait(timeout=3) == 0
     result = {
-        "passed": True, "opens_from_control_center": True,
+        "passed": True, "panel_radio_toggle": True, "opens_from_control_center": True,
         "adapter_inventory": True, "connection_and_deduplication": True,
         "gtk_scan": True, "scan_uses_backend_baseline": True,
         "scan_cooldown": True, "unmanaged_and_disabled_refused": True,

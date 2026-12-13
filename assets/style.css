@@ -202,14 +202,14 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 }
 .quick-settings .quick-title:hover, .quick-settings .quick-player button:hover { background: var(--shell-hover); }
 .quick-settings .quick-player button { min-height: 32px; min-width: 26px; }
-.quick-settings .quick-volume { padding: 0 4px; }
-.quick-settings .quick-volume scale value { min-width: 34px; color: var(--shell-text); }
-.quick-settings scale { padding: 3px 9px; }
-.quick-settings scale trough { background: var(--shell-detail); min-height: 18px; border: none; border-radius: 12px; }
+.quick-settings .quick-volume, .status-menu .quick-volume { padding: 0 4px; }
+.quick-settings .quick-volume scale value, .status-menu .quick-volume scale value { min-width: 34px; color: var(--shell-text); }
+.quick-settings scale, .status-menu scale { padding: 3px 9px; }
+.quick-settings scale trough, .status-menu scale trough { background: var(--shell-detail); min-height: 18px; border: none; border-radius: 12px; }
 .quick-settings .quick-actions button { font-size: 12px; font-weight: 500; padding: 5px 4px; }
 .quick-settings .quick-brightness > label { color: var(--shell-muted); font-size: .9em; }
-.quick-settings scale highlight { margin: 0; background: var(--shell-text); border: none; border-radius: 12px 0 0 12px; }
-.quick-settings scale slider {
+.quick-settings scale highlight, .status-menu scale highlight { margin: 0; background: var(--shell-text); border: none; border-radius: 12px 0 0 12px; }
+.quick-settings scale slider, .status-menu scale slider {
   background: var(--shell-text);
   min-height: 18px;
   min-width: 18px;
@@ -396,3 +396,42 @@ window.mosaic-desktop { background: transparent; }
 .mosaic-desktop .desktop-tile label { text-shadow: 1px 1px 3px #000, 0 0 4px #000; }
 .desktop-context > contents { padding: 4px; }
 .desktop-context button { min-height: 28px; padding: 2px 9px; }
+
+.status-menu > contents { padding: 10px 12px; }
+.status-menu separator { background: var(--shell-border); min-height: 1px; }
+.status-menu button {
+  background: transparent;
+  color: var(--shell-text);
+  border: none;
+  border-radius: 6px;
+  min-height: 26px;
+  padding: 2px 6px;
+  box-shadow: none;
+}
+.status-menu button:hover { background: var(--shell-hover); }
+.status-menu button.current-profile { opacity: 1; color: var(--shell-text); }
+.status-menu .profile-menu button image, .status-menu .device-icon {
+  padding: 5px;
+  border-radius: 50%;
+  background: alpha(currentColor, .12);
+}
+.status-menu button.current-profile image, .status-menu .device-icon.connected { background: #2161cf; color: white; }
+.status-menu .profile-menu button { padding: 1px 0; font-weight: 400; }
+.status-menu switch:checked { background: #2161cf; }
+.status-menu dropdown > button { background: var(--shell-tile); border: 1px solid var(--shell-border); }
+.status-menu list, .status-menu list row { background: transparent; color: var(--shell-text); }
+.status-menu list row:hover { background: var(--shell-hover); border-radius: 5px; }
+.status-menu .settings-link { font-weight: 400; padding: 0 2px; }
+.status-menu .temperature-group {
+  border-radius: 9px;
+  border: 1px solid var(--shell-border);
+  padding: 8px 12px;
+  background: var(--shell-tile);
+}
+.temperature-menu .reading { font-weight: 700; }
+.temperature-menu .temperature-bar { background: #2366de; border-radius: 3px 3px 0 0; }
+
+.panel-button .temperature-digits { font-size: 10px; font-weight: 700; }
+.thermometer .stem { min-width: 4px; min-height: 12px; border: 1px solid currentColor; border-radius: 4px 4px 0 0; }
+.thermometer .bulb { min-width: 10px; min-height: 10px; margin-top: -3px; border-radius: 50%; background: currentColor; }
+.status-menu .profile-menu button.current-profile:disabled label { opacity: 1; color: var(--shell-text); }

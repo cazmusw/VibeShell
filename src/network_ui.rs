@@ -78,6 +78,9 @@ struct ProfileOffer {
 }
 
 pub struct WifiPane {
+    radio: Option<gtk::Switch>,
+    switching: Cell<bool>,
+    results_scroll: gtk::ScrolledWindow,
     widget: gtk::Box,
     status: gtk::Label,
     adapters: gtk::DropDown,
@@ -99,6 +102,14 @@ pub struct WifiPane {
 
 impl WifiPane {
     pub fn new() -> Rc<Self> {
+        Self::build(false)
+    }
+
+    pub fn menu() -> Rc<Self> {
+        Self::build(true)
+    }
+
+    fn build(compact: bool) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
         widget.set_margin_top(16);
         widget.set_margin_bottom(16);
@@ -109,6 +120,13 @@ impl WifiPane {
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
         stack.add_named(&networks, Some("networks"));
+        let radio = compact.then(gtk::Switch::new);
+        if let Some(toggle) = &radio {
+            widget.append(&crate::shell_style::radio_header(
+                "Беспроводная сеть",
+                toggle,
+            ));
+        }
         widget.append(&stack);
         let adapters = gtk::DropDown::from_strings(&[]);
         adapters.set_hexpand(true);
@@ -117,7 +135,9 @@ impl WifiPane {
         scan.set_sensitive(false);
         let profiles_button = gtk::Button::with_label("Профили");
         row.append(&adapters);
-        row.append(&profiles_button);
+        if !compact {
+            row.append(&profiles_button);
+        }
         row.append(&scan);
         networks.append(&row);
 
@@ -145,6 +165,10 @@ impl WifiPane {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&results)
             .build();
+        if compact {
+            scroll.set_max_content_height(245);
+            scroll.set_propagate_natural_height(true);
+        }
         networks.append(&scroll);
 
         let ethernet = gtk::Label::new(Some("Загрузка…"));
@@ -158,25 +182,32 @@ impl WifiPane {
             .build();
         let ethernet_section = gtk::Expander::new(Some("Ethernet"));
         ethernet_section.set_child(Some(&ethernet_scroll));
-        networks.append(&ethernet_section);
+        if !compact {
+            networks.append(&ethernet_section);
+        }
 
-        let profiles = profiles::ProfilePane::new();
-        stack.add_named(&profiles.widget, Some("profiles"));
-        let weak_stack = stack.downgrade();
-        profiles.back.connect_clicked(move |_| {
-            if let Some(stack) = weak_stack.upgrade() {
-                stack.set_visible_child_name("networks");
-            }
-        });
-        let weak_stack = stack.downgrade();
-        profiles_button.connect_clicked(move |_| {
-            if let Some(stack) = weak_stack.upgrade() {
-                stack.set_visible_child_name("profiles");
-                profiles.load(None);
-            }
-        });
+        if !compact {
+            let profiles = profiles::ProfilePane::new();
+            stack.add_named(&profiles.widget, Some("profiles"));
+            let weak_stack = stack.downgrade();
+            profiles.back.connect_clicked(move |_| {
+                if let Some(stack) = weak_stack.upgrade() {
+                    stack.set_visible_child_name("networks");
+                }
+            });
+            let weak_stack = stack.downgrade();
+            profiles_button.connect_clicked(move |_| {
+                if let Some(stack) = weak_stack.upgrade() {
+                    stack.set_visible_child_name("profiles");
+                    profiles.load(None);
+                }
+            });
+        }
 
         let pane = Rc::new(Self {
+            radio,
+            switching: Cell::new(false),
+            results_scroll: scroll,
             widget,
             status,
             adapters,
@@ -195,6 +226,14 @@ impl WifiPane {
             refreshing: Cell::new(false),
             syncing: Cell::new(false),
         });
+        if let Some(toggle) = &pane.radio {
+            let weak = Rc::downgrade(&pane);
+            toggle.connect_active_notify(move |toggle| {
+                if let Some(pane) = weak.upgrade().filter(|p| !p.syncing.get()) {
+                    pane.set_wireless(toggle.is_active());
+                }
+            });
+        }
         pane.adapters.set_sensitive(false);
         let weak = Rc::downgrade(&pane);
         pane.adapters.connect_selected_notify(move |_| {
@@ -253,6 +292,41 @@ impl WifiPane {
 
     fn selected<'a>(&self, snapshot: &'a WifiSnapshot) -> Option<&'a WifiAdapter> {
         snapshot.adapters.get(self.adapters.selected() as usize)
+    }
+
+    fn set_wireless(self: &Rc<Self>, enabled: bool) {
+        if self.switching.replace(true) {
+            return;
+        }
+        self.message.borrow_mut().clear();
+        self.render_status();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = async {
+                let bus = gio::bus_get_future(gio::BusType::System).await?;
+                let nm = "org.freedesktop.NetworkManager";
+                bus.call_future(
+                    Some(nm),
+                    "/org/freedesktop/NetworkManager",
+                    "org.freedesktop.DBus.Properties",
+                    "Set",
+                    Some(&(nm, "WirelessEnabled", enabled.to_variant()).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NO_AUTO_START,
+                    5000,
+                )
+                .await
+            }
+            .await;
+            if let Some(pane) = weak.upgrade() {
+                pane.switching.set(false);
+                if result.is_err() {
+                    *pane.message.borrow_mut() = "Не удалось переключить Wi-Fi".into();
+                    pane.render_status();
+                }
+                pane.refresh();
+            }
+        });
     }
 
     fn refresh(self: &Rc<Self>) {
@@ -403,7 +477,9 @@ impl WifiPane {
             };
             let detail = gtk::Label::new(Some(detail));
             detail.add_css_class("dim-label");
-            row.append(&detail);
+            if self.radio.is_none() {
+                row.append(&detail);
+            }
             let signal = gtk::Label::new(Some(&format!("{}%", network.strength)));
             signal.set_width_chars(4);
             signal.set_xalign(1.);
@@ -414,7 +490,16 @@ impl WifiPane {
                 } else {
                     "Подключить"
                 };
-                let button = gtk::Button::with_label(action);
+                let button = if self.radio.is_some() {
+                    let icon = if network.connected {
+                        "object-select-symbolic"
+                    } else {
+                        "go-next-symbolic"
+                    };
+                    crate::shell_style::icon_button(icon, action)
+                } else {
+                    gtk::Button::with_label(action)
+                };
                 let accessible_name = format!("{action} — {}", network.name);
                 button.update_property(&[gtk::accessible::Property::Label(&accessible_name)]);
                 let weak = Rc::downgrade(self);
@@ -442,7 +527,28 @@ impl WifiPane {
         let adapter = self.selected(snapshot);
         let pending = self.pending.borrow();
         let message = self.message.borrow();
-        let usable = snapshot.enabled
+        if let Some(toggle) = &self.radio {
+            self.syncing.set(true);
+            if !self.switching.get() {
+                toggle.set_active(snapshot.enabled);
+            }
+            toggle.set_sensitive(
+                snapshot.available
+                    && snapshot.hardware_enabled
+                    && !snapshot.adapters.is_empty()
+                    && pending.is_none()
+                    && !self.switching.get(),
+            );
+            self.syncing.set(false);
+            self.adapters
+                .set_visible(snapshot.enabled && snapshot.adapters.len() > 1);
+            self.scan
+                .set_visible(snapshot.enabled && !snapshot.adapters.is_empty());
+            self.results_scroll
+                .set_visible(snapshot.enabled && adapter.is_some_and(|a| !a.networks.is_empty()));
+        }
+        let usable = !self.switching.get()
+            && snapshot.enabled
             && snapshot.hardware_enabled
             && adapter.is_some_and(|adapter| adapter.managed);
         self.adapters
@@ -460,7 +566,8 @@ impl WifiPane {
         }
         self.offer_box.set_visible(active_offer.is_some());
         self.scan.set_sensitive(
-            snapshot.enabled
+            !self.switching.get()
+                && snapshot.enabled
                 && snapshot.hardware_enabled
                 && adapter.is_some_and(|adapter| adapter.managed)
                 && pending.is_none(),
@@ -471,6 +578,10 @@ impl WifiPane {
             "Адаптеры Wi-Fi не найдены"
         } else if !snapshot.hardware_enabled {
             "Wi-Fi отключён аппаратно"
+        } else if self.switching.get() {
+            "Переключение Wi-Fi…"
+        } else if !snapshot.enabled && !message.is_empty() {
+            message.as_str()
         } else if !snapshot.enabled {
             "Wi-Fi выключен"
         } else if adapter.is_some_and(|adapter| !adapter.managed) {

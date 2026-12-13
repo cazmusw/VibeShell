@@ -85,6 +85,14 @@ struct HardwareRow {
 
 impl AudioPane {
     pub fn new(quick: bool) -> Rc<Self> {
+        Self::build(quick, false)
+    }
+
+    pub fn menu() -> Rc<Self> {
+        Self::build(true, true)
+    }
+
+    fn build(quick: bool, menu: bool) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let status = gtk::Label::new(Some("Проверяем аудиосервер…"));
         status.set_xalign(0.);
@@ -96,7 +104,7 @@ impl AudioPane {
         controls.set_visible(quick);
         controls.set_sensitive(false);
         let devices = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let sink = Self::devices(&devices, "Выход");
+        let sink = Self::devices(if menu { &controls } else { &devices }, "Выход");
         let volume = Self::volume_scale("Громкость выхода");
         if quick {
             volume.set_draw_value(false);
@@ -105,13 +113,17 @@ impl AudioPane {
             level.add_css_class("quick-volume");
             level.append(&gtk::Image::from_icon_name("audio-volume-high-symbolic"));
             level.append(&volume);
-            controls.append(&level);
+            controls.prepend(&level);
             status.add_css_class("shell-style-muted");
         } else {
             devices.append(&volume);
         }
         let sink_mute = gtk::CheckButton::with_label("Отключить звук");
-        devices.append(&sink_mute);
+        if menu {
+            controls.append(&sink_mute);
+        } else {
+            devices.append(&sink_mute);
+        }
         let balance_row = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let balance_label = gtk::Label::new(Some("Баланс выхода"));
         balance_label.set_xalign(0.);

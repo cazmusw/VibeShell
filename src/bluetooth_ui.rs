@@ -51,6 +51,8 @@ impl DeviceAction {
 }
 
 pub struct BluetoothPane {
+    radio: Option<gtk::Switch>,
+    device_scroll: gtk::ScrolledWindow,
     pub widget: gtk::Box,
     adapters: gtk::DropDown,
     power: gtk::Button,
@@ -72,6 +74,14 @@ pub struct BluetoothPane {
 
 impl BluetoothPane {
     pub fn new() -> Rc<Self> {
+        Self::build(false)
+    }
+
+    pub fn menu() -> Rc<Self> {
+        Self::build(true)
+    }
+
+    fn build(compact: bool) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
         widget.set_margin_top(16);
         widget.set_margin_bottom(16);
@@ -88,7 +98,12 @@ impl BluetoothPane {
             "Классический поиск Bluetooth. Включите режим сопряжения колонки.",
         ));
         controls.append(&adapters);
-        controls.append(&power);
+        let radio = compact.then(gtk::Switch::new);
+        if let Some(toggle) = &radio {
+            widget.append(&crate::shell_style::radio_header("Bluetooth", toggle));
+        } else {
+            controls.append(&power);
+        }
         controls.append(&search);
         widget.append(&controls);
         let status = gtk::Label::new(Some("Проверка BlueZ…"));
@@ -99,14 +114,17 @@ impl BluetoothPane {
         inline.set_visible(false);
         widget.append(&inline);
         let devices = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        widget.append(
-            &gtk::ScrolledWindow::builder()
-                .child(&devices)
-                .vexpand(true)
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .build(),
-        );
+        let device_scroll = gtk::ScrolledWindow::builder()
+            .child(&devices)
+            .propagate_natural_height(compact)
+            .max_content_height(if compact { 255 } else { -1 })
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        widget.append(&device_scroll);
         let pane = Rc::new(Self {
+            radio,
+            device_scroll,
             widget,
             adapters,
             power,
@@ -125,6 +143,14 @@ impl BluetoothPane {
             removal: RefCell::new(None),
             pairing: RefCell::new(None),
         });
+        if let Some(toggle) = &pane.radio {
+            let weak = Rc::downgrade(&pane);
+            toggle.connect_active_notify(move |_| {
+                if let Some(pane) = weak.upgrade().filter(|p| !p.syncing.get()) {
+                    pane.action("SetBluetoothPower");
+                }
+            });
+        }
         pane.adapters.set_sensitive(false);
         pane.power.set_sensitive(false);
         pane.search.set_sensitive(false);
@@ -263,6 +289,19 @@ impl BluetoothPane {
         let controls_enabled = !pending && self.removal.borrow().is_none();
         self.adapters
             .set_sensitive(snapshot.adapters.len() > 1 && controls_enabled);
+        if let Some(toggle) = &self.radio {
+            self.syncing.set(true);
+            toggle.set_sensitive(adapter.is_some() && controls_enabled);
+            if !pending {
+                toggle.set_active(adapter.is_some_and(|adapter| adapter.powered));
+            }
+            self.syncing.set(false);
+            self.adapters.set_visible(snapshot.adapters.len() > 1);
+            self.search
+                .set_visible(adapter.is_some_and(|adapter| adapter.powered));
+            self.device_scroll
+                .set_visible(adapter.is_some_and(|a| a.powered && !a.devices.is_empty()));
+        }
         self.power
             .set_sensitive(adapter.is_some() && controls_enabled);
         self.search
@@ -318,6 +357,9 @@ impl BluetoothPane {
         } else {
             "Устройства Bluetooth"
         });
+        if self.radio.is_some() && !adapter.powered {
+            return;
+        }
         for device in &adapter.devices {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let labels = gtk::Box::new(gtk::Orientation::Vertical, 3);
@@ -336,7 +378,7 @@ impl BluetoothPane {
             if let Some(battery) = device.battery {
                 details.push_str(&format!(" · Заряд {battery}%"));
             }
-            if !device.address.is_empty() && device.name != device.address {
+            if self.radio.is_none() && !device.address.is_empty() && device.name != device.address {
                 details.push_str(&format!(" · {}", device.address));
             }
             let detail = gtk::Label::new(Some(&details));
@@ -346,6 +388,15 @@ impl BluetoothPane {
             detail.add_css_class("dim-label");
             labels.append(&name);
             labels.append(&detail);
+            if self.radio.is_some() {
+                let icon = gtk::Image::from_icon_name("bluetooth-symbolic");
+                icon.add_css_class("device-icon");
+                if device.connected {
+                    icon.add_css_class("connected");
+                }
+                icon.set_valign(gtk::Align::Center);
+                row.append(&icon);
+            }
             row.append(&labels);
             let target = DeviceTarget {
                 owner: snapshot.owner.clone(),
@@ -366,7 +417,7 @@ impl BluetoothPane {
                 && adapter.powered
                 && (action != DeviceAction::Pair || snapshot.pairing_enabled);
             actions.append(&self.device_button(&target, action, can_use_action));
-            if action != DeviceAction::Pair {
+            if self.radio.is_none() && action != DeviceAction::Pair {
                 actions.append(&self.device_button(&target, DeviceAction::Remove, enabled));
             }
             row.append(&actions);
