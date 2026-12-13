@@ -152,12 +152,13 @@ impl Manager {
             return;
         }
         let popup = gtk::Popover::new();
-        popup.add_css_class("mosaic-popup");
+        crate::shell_style::panel_popup(&popup);
         popup.set_position(gtk::PositionType::Bottom);
         popup.set_autohide(true);
         popup.set_focusable(true);
         popup.set_parent(anchor);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        body.add_css_class("tray-commands");
         let height = gtk::prelude::WidgetExt::display(&panel)
             .monitor_at_surface(&panel.surface().expect("mapped panel surface"))
             .map(|m| (m.geometry().height() - 48).clamp(80, 640))
@@ -447,6 +448,9 @@ impl Manager {
             button.set_tooltip_text(Some(&row.label));
             button.update_property(&[gtk::accessible::Property::Label(&row.label)]);
             let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let indicator = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+            indicator.set_width_request(18);
+            content.append(&indicator);
             if !row.toggle_type.is_empty() {
                 let mark = if row.toggle_state == 1 {
                     if row.toggle_type == "radio" {
@@ -459,7 +463,7 @@ impl Manager {
                 } else {
                     "−"
                 };
-                content.append(&gtk::Label::new(Some(mark)));
+                indicator.append(&gtk::Label::new(Some(mark)));
                 button.update_state(&[gtk::accessible::State::Checked(match row.toggle_state {
                     1 => gtk::AccessibleTristate::True,
                     0 => gtk::AccessibleTristate::False,
@@ -471,7 +475,7 @@ impl Manager {
             {
                 let image = gtk::Image::from_icon_name(&row.icon_name);
                 image.set_pixel_size(16);
-                content.append(&image);
+                indicator.append(&image);
             }
             let label = gtk::Label::new(Some(&row.label));
             label.set_xalign(0.);
@@ -480,7 +484,7 @@ impl Manager {
             label.set_max_width_chars(36);
             content.append(&label);
             if row.submenu {
-                content.append(&gtk::Label::new(Some("›")));
+                content.append(&gtk::Image::from_icon_name("pan-end-symbolic"));
             }
             button.set_child(Some(&content));
             let weak = Rc::downgrade(self);

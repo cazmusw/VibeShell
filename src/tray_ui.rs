@@ -9,6 +9,12 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
+// Keep the bottom row whole at the default text size, including 2 px gaps.
+fn list_height(monitor: &gdk::Monitor) -> i32 {
+    let rows = ((monitor.geometry().height() - 64) / 32).clamp(3, 13);
+    rows * 32 - 2
+}
+
 struct Target {
     container: glib::WeakRef<gtk::Box>,
     inline: glib::WeakRef<gtk::Box>,
@@ -77,6 +83,7 @@ pub struct Tray {
     items: RefCell<Vec<TrayItem>>,
     revision: Cell<u64>,
     generation: Cell<u64>,
+    compact: Cell<bool>,
     available: Cell<bool>,
     pending: Cell<bool>,
     again: Cell<bool>,
@@ -92,6 +99,7 @@ impl Tray {
             items: RefCell::new(Vec::new()),
             revision: Cell::new(0),
             generation: Cell::new(0),
+            compact: Cell::new(true),
             available: Cell::new(false),
             pending: Cell::new(false),
             again: Cell::new(false),
@@ -182,7 +190,7 @@ impl Tray {
         let hidden = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let scroll = gtk::ScrolledWindow::builder()
             .width_request(220)
-            .max_content_height((monitor.geometry().height() - 64).clamp(96, 360))
+            .max_content_height(list_height(monitor))
             .propagate_natural_height(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&hidden)
@@ -192,9 +200,10 @@ impl Tray {
             .autohide(true)
             .child(&scroll)
             .build();
-        popup.add_css_class("mosaic-popup");
+        crate::shell_style::panel_popup(&popup);
+        hidden.add_css_class("tray-list");
         let more = gtk::MenuButton::builder()
-            .icon_name("view-more-symbolic")
+            .icon_name("pan-up-symbolic")
             .tooltip_text("Ещё значки")
             .popover(&popup)
             .visible(false)
@@ -240,7 +249,7 @@ impl Tray {
         let scroll = scroll.downgrade();
         let handler = monitor.connect_geometry_notify(move |monitor| {
             if let Some(scroll) = scroll.upgrade() {
-                scroll.set_max_content_height((monitor.geometry().height() - 64).clamp(96, 360));
+                scroll.set_max_content_height(list_height(monitor));
                 if let Some(tray) = weak.upgrade() {
                     tray.render();
                 }
@@ -332,6 +341,7 @@ impl Tray {
         let label = gtk::Label::new(None);
         label.set_xalign(0.);
         label.set_max_width_chars(22);
+        label.set_single_line_mode(true);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         label.set_hexpand(true);
         label.set_visible(false);
@@ -416,6 +426,13 @@ impl Tray {
             tooltip: String::new(),
         }
     }
+    pub fn set_compact(self: &Rc<Self>, compact: bool) {
+        if self.compact.replace(compact) != compact {
+            self.close_popovers();
+            self.render();
+        }
+    }
+
     fn render(self: &Rc<Self>) {
         let items: Vec<_> = self
             .items
@@ -476,14 +493,17 @@ impl Tray {
                     r.button.remove_css_class("attention");
                 }
                 r.tooltip = item.tooltip.clone();
-                r.label.set_text(if item.title.is_empty() {
+                let title = if !item.title.trim().is_empty() {
+                    &item.title
+                } else if !item.tooltip.trim().is_empty() {
                     &item.tooltip
                 } else {
-                    &item.title
-                });
+                    &item.key
+                };
+                r.label.set_text(title);
                 r.button.set_tooltip_text(Some(&item.tooltip));
                 r.button
-                    .update_property(&[gtk::accessible::Property::Label(&item.title)]);
+                    .update_property(&[gtk::accessible::Property::Label(title)]);
                 r.has_icon = false;
                 if let Some(display) = gdk::Display::default()
                     && !item.icon_name.is_empty()
@@ -529,6 +549,16 @@ impl Tray {
                     })
                     .count()
             };
+            let visible = if self.compact.get() {
+                visible.min(2)
+            } else {
+                visible
+            };
+            if rendered[visible..].iter().any(|row| row.attention) {
+                more.add_css_class("attention");
+            } else {
+                more.remove_css_class("attention");
+            }
             let mut after_inline: Option<gtk::Button> = None;
             let mut after_hidden: Option<gtk::Button> = None;
             for (index, row) in rendered.iter().enumerate() {

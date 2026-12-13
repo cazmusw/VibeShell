@@ -69,6 +69,7 @@ impl PanelItem {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Panel {
+    pub compact_tray: bool,
     pub transparency_percent: u32,
     pub order: Vec<PanelItem>,
     pub hidden: Vec<PanelItem>,
@@ -84,6 +85,7 @@ impl Default for Panel {
     fn default() -> Self {
         Self {
             transparency_percent: 0,
+            compact_tray: true,
             order: PanelItem::BUILT_IN.to_vec(),
             hidden: Vec::new(),
         }

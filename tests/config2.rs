@@ -226,6 +226,10 @@ fn panel_order_and_visibility_are_optional_and_persisted() {
     fs::write(&p, "schema_version=2\nrevision=0\npins=['a.desktop']").unwrap();
     let base = load(&p).unwrap();
     let serialized = toml::Value::try_from(&base).unwrap();
+    assert!(base.panel.compact_tray);
+    let expanded = patched(&base, "panel.compact_tray=false").unwrap();
+    assert!(!expanded.panel.compact_tray);
+    assert!(patched(&base, "panel.compact_tray=2").is_err());
     let output = serialized["panel"]["order"].as_array().unwrap();
     let ids: Vec<_> = output.iter().map(|item| item.as_str().unwrap()).collect();
     assert_eq!(

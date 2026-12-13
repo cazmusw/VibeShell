@@ -67,7 +67,31 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|arg| arg == "--many-items") {
         paths.extend((0..16).map(|index| format!("/Tray{index:02}")));
     }
+    // Distinct rows make ordering, long labels and missing icons visible in overflow checks.
+    let samples = [
+        ("Инструменты", "applications-utilities"),
+        ("Система", "applications-system"),
+        ("Почта", "mail-unread"),
+        ("Музыка", "audio-x-generic"),
+        ("Календарь", "x-office-calendar"),
+        ("Игры", "applications-games"),
+        ("Файлы", "folder"),
+        ("Настройки", "preferences-system"),
+        ("Загрузки", "folder-download"),
+        ("Видео", "video-x-generic"),
+        ("Сеть", "network-wireless"),
+        ("Bluetooth", "bluetooth"),
+        ("Фото", "applications-graphics"),
+        ("Синхронизация документов и фотографий", "view-refresh"),
+        ("Помощь", "system-help"),
+        ("Резервная копия", "missing-fixture-icon"),
+    ];
     for path in &paths {
+        let sample = path
+            .strip_prefix("/Tray")
+            .and_then(|index| index.parse::<usize>().ok())
+            .and_then(|index| samples.get(index))
+            .copied();
         let info = gio::DBusNodeInfo::for_xml(ITEM)?
             .lookup_interface("org.kde.StatusNotifierItem")
             .unwrap();
@@ -89,9 +113,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         })
                         .unwrap()
                         .to_variant(),
-                        "Title" => s.title.to_variant(),
+                        "Title" => sample
+                            .map_or(s.title.as_str(), |(name, _)| name)
+                            .to_variant(),
                         "Status" => s.status.to_variant(),
-                        "IconName" => "missing-fixture-icon".to_variant(),
+                        "IconName" => sample
+                            .map_or_else(
+                                || "missing-fixture-icon".to_owned(),
+                                |(_, icon)| format!("{icon}-symbolic"),
+                            )
+                            .to_variant(),
                         "IconPixmap" => {
                             vec![(2i32, 1i32, vec![255u8, 255, 0, 0, 128, 0, 255, 0])].to_variant()
                         }

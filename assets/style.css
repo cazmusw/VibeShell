@@ -168,7 +168,7 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 .shell-style .shell-style-tile:disabled,
 .shell-style .shell-style-icon-button:disabled { color: var(--shell-muted); opacity: .7; }
 .shell-style .shell-style-muted { color: var(--shell-muted); font-size: .9em; }
-.quick-settings {
+.quick-settings, .panel-popup {
   font-size: 13px;
   --shell-surface: #15181d;
   --shell-tile: #1c1f24;
@@ -282,9 +282,42 @@ window.mosaic-window.light { background: #eef2f8; color: #172438; }
 .panel-clock > button:hover, .panel-clock > button:checked { background: #36475e; }
 .light .panel-clock > button { color: #172438; }
 .light .panel-clock > button:hover, .light .panel-clock > button:checked { background: #d5e1f2; }
-.panel-calendar calendar { color: #edf2fc; background: transparent; border: none; }
-.light .panel-calendar calendar { color: #172438; }
-
+.panel-popup > contents {
+  padding: 5px;
+  border-radius: 7px;
+  box-shadow: 0 5px 14px rgba(0, 0, 0, .32);
+}
+.panel-popup .tray-list > button,
+.panel-popup .tray-commands > button,
+.panel-calendar button {
+  min-height: 28px;
+  padding: 1px 8px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--shell-text);
+  box-shadow: none;
+  font-weight: 400;
+}
+.panel-popup .tray-list > button:hover,
+.panel-popup .tray-commands > button:hover,
+.panel-calendar button:hover { background: var(--shell-hover); }
+.panel-popup button:focus-visible { outline: 2px solid var(--shell-focus); outline-offset: -2px; }
+.panel-popup .tray-list > button > box > image {
+  background: alpha(currentColor, .10);
+  border-radius: 50%;
+  padding: 3px;
+}
+.panel-popup .tray-list > button.attention > box > image { background: #a86415; color: white; }
+.panel-popup .tray-commands > button:disabled { color: var(--shell-muted); opacity: .65; }
+.panel-popup .tray-commands > separator { background: var(--shell-border); margin: 3px 7px; }
+.panel-calendar calendar { color: var(--shell-text); background: transparent; border: none; }
+.panel-calendar calendar > header { border-bottom: 1px solid var(--shell-border); }
+.panel-calendar calendar day-number:selected { background: #2265db; color: white; border-radius: 50%; }
+.panel-calendar > contents > box > button { background: var(--shell-tile); font-weight: 600; }
+.panel-tray-more > button:checked image { transform: rotate(180deg); }
+.panel-tray-more.attention > button { color: #ffb44d; }
+.light .panel-tray-more.attention > button { color: #934600; }
 .panel-tray-more > button { background: transparent; color: #f3f5fa; border: none; padding: 2px 6px; min-height: 24px; }
 .panel-tray-more > button:hover, .panel-tray-more > button:checked { background: #36475e; }
 .light .panel-tray-more > button { color: #172438; }

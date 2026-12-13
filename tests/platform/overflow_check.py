@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import select
 import subprocess
+import time
 import tomllib
 
 
@@ -50,8 +51,11 @@ def run(args, env, processes, logs, ctl, wait):
     def overflow():
         return next((item for item in state()["overflow"] if item["hidden_count"]), None)
 
-    more = wait(overflow)
-    assert 0 < more["hidden_count"] < 16
+    def compact_overflow():
+        more = overflow()
+        return more if more and more["hidden_count"] == 14 and len(inline_items()) == 2 else None
+
+    more = wait(compact_overflow)
     check_compact_panel()
 
     plog = (directory / "overflow-pointer.log").open("w+")
@@ -87,9 +91,11 @@ def run(args, env, processes, logs, ctl, wait):
         return hidden and hidden["hovered"]
 
     move_to(more)
+    time.sleep(.15)  # Let GTK bind the new virtual pointer before pressing.
     press(272)
     wait(lambda: overflow()["open"])
     wait(hover_hidden)
+    assert 28 <= hidden_button()["height"] <= 34
     subprocess.run([args.grim, "-o", "HEADLESS-1", str(directory / "preview-overflow.png")],
                    env=env, check=True, timeout=5)
     press(272)
@@ -115,7 +121,9 @@ def run(args, env, processes, logs, ctl, wait):
              and panel["scale"] == scale)
 
     resize(1280, 720)
-    wait(lambda: not overflow() and len(state()["buttons"]) == 16)
+    wait(compact_overflow)
+    ctl("config", "set", "panel.compact_tray=false")
+    wait(lambda: not overflow() and len(inline_items()) == 16)
 
     def mapped_items():
         return {b["key"]: b for b in state().get("buttons", []) if b["mapped"]}
@@ -147,7 +155,7 @@ def run(args, env, processes, logs, ctl, wait):
     pointer.stdin.write("quit\n")
     pointer.stdin.flush()
     pointer.wait(timeout=3)
-    result = {"passed": True, "overflow_at_640px": True, "panel_height_preserved": True,
+    result = {"passed": True, "compact_tray_toggle": True, "overflow_at_640px": True, "panel_height_preserved": True,
               "compact_buttons": True, "trailing_control_widths": trailing_widths,
               "real_hidden_item_activation": True, "hidden_dbusmenu": True, "responds_to_resize": True,
               "owner_loss_clears_overflow": True, "panel_reordered_and_restored": True,

@@ -185,6 +185,7 @@ fn shortcut(item: PanelItem) -> Option<(&'static str, &'static str)> {
 }
 
 pub enum LayoutEdit {
+    CompactTray(bool),
     Move(PanelItem, isize),
     Visible(PanelItem, bool),
     Reset,
@@ -194,6 +195,7 @@ pub struct LayoutEditor {
     widget: gtk::Box,
     list: gtk::Box,
     rows: Vec<LayoutRow>,
+    compact: gtk::CheckButton,
 }
 
 struct LayoutRow {
@@ -212,6 +214,10 @@ impl LayoutEditor {
         title.set_xalign(0.);
         title.add_css_class("heading");
         widget.append(&title);
+        let compact = gtk::CheckButton::with_label("Показывать в трее только два значка");
+        let change = edit.clone();
+        compact.connect_toggled(move |toggle| change(LayoutEdit::CompactTray(toggle.is_active())));
+        widget.append(&compact);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
         widget.append(&list);
         let rows = PanelItem::BUILT_IN
@@ -280,7 +286,12 @@ impl LayoutEditor {
         reset.set_halign(gtk::Align::Start);
         reset.connect_clicked(move |_| edit(LayoutEdit::Reset));
         widget.append(&reset);
-        Self { widget, list, rows }
+        Self {
+            widget,
+            list,
+            rows,
+            compact,
+        }
     }
 
     pub fn widget(&self) -> &gtk::Box {
@@ -288,6 +299,7 @@ impl LayoutEditor {
     }
 
     pub fn sync(&self, layout: &settings::Panel) {
+        self.compact.set_active(layout.compact_tray);
         let mut previous = None;
         let unpinned = PanelItem::SHORTCUTS
             .iter()
@@ -342,7 +354,7 @@ fn calendar_button(window: &gtk::ApplicationWindow) -> gtk::MenuButton {
         .autohide(true)
         .child(&content)
         .build();
-    popup.add_css_class("mosaic-popup");
+    crate::shell_style::panel_popup(&popup);
     popup.add_css_class("panel-calendar");
 
     let grid = calendar.downgrade();

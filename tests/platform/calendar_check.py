@@ -34,7 +34,7 @@ def run(args, env, processes, logs, ctl, wait):
         )
 
     before = image()
-    month_region = "990,94 288x164"
+    month_region = "998,94 274x144"
     before_month = image(month_region)
     click(1213, 16)
     opened = wait(lambda: (pixels if (pixels := image()) != before else None))
@@ -43,14 +43,14 @@ def run(args, env, processes, logs, ctl, wait):
         env=env, check=True, timeout=5,
     )
     current_month = image(month_region)
-    click(1014, 70)
+    click(1016, 53)
     send("move 1186 16")
     wait(lambda: image(month_region) != current_month)
-    click(1133, 287)
+    click(1133, 260)
     send("move 1186 16")
     wait(lambda: image(month_region) == current_month)
 
-    click(1014, 70)
+    click(1016, 53)
     send("move 1186 16")
     wait(lambda: image(month_region) != current_month)
     subprocess.run([args.wtype, "-s", "100", "-k", "Escape"], env=env, check=True, timeout=5)

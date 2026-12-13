@@ -1348,6 +1348,7 @@ impl View {
     }
     fn sync_preferences(&self) {
         let s = self.settings.borrow();
+        self.tray.set_compact(s.panel.compact_tray);
         self.syncing.set(true);
         if let Some(quick) = self.quick_appearance.borrow().as_ref() {
             let managed = self.path.is_symlink();
@@ -1438,6 +1439,7 @@ impl View {
         }
         let mut panel = self.settings.borrow().panel.clone();
         match edit {
+            LayoutEdit::CompactTray(compact) => panel.compact_tray = compact,
             LayoutEdit::Move(item, direction) => {
                 let Some(index) = panel.order.iter().position(|id| *id == item) else {
                     return;
@@ -1467,6 +1469,7 @@ impl View {
                 let defaults = settings::Panel::default();
                 panel.order = defaults.order;
                 panel.hidden = defaults.hidden;
+                panel.compact_tray = defaults.compact_tray;
             }
         }
         self.change(&format!("[panel]\n{}", toml::to_string(&panel).unwrap()));

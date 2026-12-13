@@ -16,6 +16,12 @@ pub fn popup(popup: &gtk::Popover, translucent: bool) {
     }
 }
 
+pub fn panel_popup(menu: &gtk::Popover) {
+    popup(menu, false);
+    menu.set_has_arrow(false);
+    menu.add_css_class("panel-popup");
+}
+
 pub fn card(widget: &impl IsA<gtk::Widget>) {
     widget.add_css_class("shell-style-card");
 }
