@@ -86,10 +86,6 @@ fn error_dialog(parent: &gtk::Window, error: Error) {
             "archive_invalid",
             tr("Архив повреждён или не является ZIP."),
         ),
-        Error::Limit => (
-            "archive_limit_exceeded",
-            tr("Превышен допустимый размер или число объектов."),
-        ),
         Error::NoSpace => (
             "archive_no_space",
             tr("Недостаточно свободного места для операции с архивом."),
@@ -650,10 +646,6 @@ fn viewer(
         };
         let entry = entry.borrow::<Member>();
         if entry.directory {
-            return;
-        }
-        if copies.borrow().len() >= 16 {
-            error_dialog(&window, Error::Limit);
             return;
         }
         let path = open_archive.clone();

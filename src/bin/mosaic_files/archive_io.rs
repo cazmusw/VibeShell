@@ -1,22 +1,19 @@
 use rustix::fs::{CWD, Mode, OFlags, RenameFlags, open, renameat_with, statvfs};
 use std::{
-    collections::HashSet,
     fs::{self, File, OpenOptions},
-    io::{self, BufReader, Read, Write},
+    io::{self, BufReader, Read, Seek, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 use tempfile::{NamedTempFile, TempDir};
 use zip::{
-    CompressionMethod, ZipReadOptions, ZipWriter,
-    read::{Config, ZipFileEntry},
+    CompressionMethod, ZipArchive, ZipReadOptions, ZipWriter,
+    read::{ExtractOptions, SymlinkExtractAction, ZipFileEntry},
     result::ZipError,
-    unstable::read::ZipIterable,
     write::SimpleFileOptions,
 };
 
-const MAX_MEMBERS: usize = 4096;
 const STAGING_PREFIX: &str = ".mosaic-archive-";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -26,7 +23,6 @@ pub enum Error {
     Changed,
     Io,
     Invalid,
-    Limit,
     NoSpace,
     UnsafePath,
     Unsupported,
@@ -58,6 +54,8 @@ pub struct Member {
     pub directory: bool,
     pub size: u64,
     pub compressed: u64,
+    index: usize,
+    crc32: u32,
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
@@ -82,76 +80,68 @@ fn regular_file(path: &Path) -> Result<File, Error> {
     Ok(file)
 }
 
-fn relative_member(name: &str) -> Result<&Path, Error> {
-    if name.is_empty()
-        || name.len() > 1024
-        || name.contains(['\\', '\0'])
-        || name.split('/').count() > 48
-        || name.split('/').any(|part| matches!(part, "" | "." | ".."))
-        || name.as_bytes().get(1) == Some(&b':')
+// Keep cancellation responsive during library reads, including ZIP extraction.
+// Interrupted is retried by io::copy, so use a non-retryable error on cancellation.
+struct Cancellable<'a, R>(R, &'a AtomicBool);
+
+impl<R: Read> Read for Cancellable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(io::Error::other("cancelled"));
+        }
+        self.0.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for Cancellable<'_, R> {
+    fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+type Archive<'a> = ZipArchive<Cancellable<'a, BufReader<File>>>;
+
+fn open_zip<'a>(path: &Path, cancel: &'a AtomicBool) -> Result<Archive<'a>, Error> {
+    check_cancel(cancel)?;
+    let result = ZipArchive::new(Cancellable(BufReader::new(regular_file(path)?), cancel));
+    check_cancel(cancel)?;
+    let zip = result?;
+    if zip.has_duplicate_names() {
+        return Err(Error::Conflict);
+    }
+    Ok(zip)
+}
+
+fn member(index: usize, entry: ZipFileEntry<'_>) -> Result<Member, Error> {
+    let directory = entry.is_dir();
+    let kind = entry.unix_mode().unwrap_or(0) & 0o170000;
+    if entry.is_symlink()
+        || !matches!(
+            (directory, kind),
+            (_, 0) | (true, 0o040000) | (false, 0o100000)
+        )
     {
         return Err(Error::UnsafePath);
     }
-    Ok(Path::new(name))
-}
-
-fn visit(
-    path: &Path,
-    cancel: &AtomicBool,
-    mut member: impl FnMut(Member, ZipFileEntry<'_>, &mut BufReader<File>) -> Result<(), Error>,
-) -> Result<(), Error> {
-    check_cancel(cancel)?;
-    let file = regular_file(path)?;
-    let mut zip = ZipIterable::try_new(BufReader::new(file), Config::default())?
-        .enforce_header_consistency(true);
-    if zip.len() > MAX_MEMBERS {
-        return Err(Error::Limit);
+    let path = entry.enclosed_name().ok_or(Error::UnsafePath)?;
+    // Reject aliases instead of silently unpacking different names to the same file.
+    let name = entry.name()?;
+    let original = if directory {
+        name.strip_suffix('/').unwrap_or(&name)
+    } else {
+        &name
+    };
+    if path.file_name().is_none() || path.as_os_str() != std::ffi::OsStr::new(original) {
+        return Err(Error::UnsafePath);
     }
-    let mut names = HashSet::new();
-    let entries = zip.files()?;
-    while let Some(entry) = entries.next() {
-        check_cancel(cancel)?;
-        let entry = entry?;
-        let directory = entry.is_dir();
-        let file_type = entry.unix_mode().unwrap_or(0) & 0o170000;
-        if !matches!(
-            (directory, file_type),
-            (_, 0) | (true, 0o040000) | (false, 0o100000)
-        ) || entry.is_symlink()
-        {
-            return Err(Error::UnsafePath);
-        }
-        if entry.encrypted()
-            || !matches!(
-                entry.compression(),
-                CompressionMethod::Stored | CompressionMethod::Deflated
-            )
-        {
-            return Err(Error::Unsupported);
-        }
-        let name = entry.name()?;
-        let name = if directory {
-            name.strip_suffix('/').unwrap_or(&name)
-        } else {
-            &name
-        };
-        let path = relative_member(name)?.to_owned();
-        if !names.insert(path.clone()) {
-            return Err(Error::Conflict);
-        }
-        let size = entry.size();
-        member(
-            Member {
-                path,
-                directory,
-                size,
-                compressed: entry.compressed_size(),
-            },
-            entry,
-            entries.reader_mut(),
-        )?;
-    }
-    Ok(())
+    Ok(Member {
+        path,
+        directory,
+        size: entry.size(),
+        compressed: entry.compressed_size(),
+        index,
+        crc32: entry.crc32(),
+    })
 }
 
 fn available_bytes(path: &Path) -> Result<u64, Error> {
@@ -160,12 +150,13 @@ fn available_bytes(path: &Path) -> Result<u64, Error> {
 }
 
 pub fn list(path: &Path, cancel: &AtomicBool) -> Result<Vec<Member>, Error> {
-    let mut members = Vec::new();
-    visit(path, cancel, |member, _, _| {
-        members.push(member);
-        Ok(())
-    })?;
-    Ok(members)
+    let zip = open_zip(path, cancel)?;
+    (0..zip.len())
+        .map(|i| {
+            check_cancel(cancel)?;
+            member(i, zip.by_index_data(i)?)
+        })
+        .collect()
 }
 
 fn copy(
@@ -174,46 +165,13 @@ fn copy(
     expected: u64,
     cancel: &AtomicBool,
 ) -> Result<(), Error> {
-    let mut buffer = [0; 64 * 1024];
-    let mut copied = 0;
-    loop {
-        check_cancel(cancel)?;
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            return if copied == expected {
-                Ok(())
-            } else {
-                Err(Error::Changed)
-            };
-        }
-        copied = copied
-            .checked_add(count as u64)
-            .filter(|&total| total <= expected)
-            .ok_or(Error::Changed)?;
-        output.write_all(&buffer[..count])?;
-    }
-}
-
-fn unpack_member<'a>(
-    target: &Path,
-    member: &Member,
-    entry: ZipFileEntry<'a>,
-    reader: &'a mut BufReader<File>,
-    cancel: &AtomicBool,
-) -> Result<(), Error> {
-    if member.directory {
-        fs::create_dir_all(target)?;
-    } else {
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut input = entry.with_reader(reader, ZipReadOptions::new())?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(target)?;
-        copy(&mut input, &mut output, member.size, cancel)?;
+    let result = io::copy(
+        &mut Cancellable(input.take(expected.saturating_add(1)), cancel),
+        output,
+    );
+    check_cancel(cancel)?;
+    if result? != expected {
+        return Err(Error::Changed);
     }
     Ok(())
 }
@@ -232,18 +190,21 @@ pub fn unpack(path: &Path, directory: &Path, cancel: &AtomicBool) -> Result<Path
     let staged = tempfile::Builder::new()
         .prefix(STAGING_PREFIX)
         .tempdir_in(directory)?;
+    let mut zip = open_zip(path, cancel)?;
     let mut available = available_bytes(staged.path())?;
-    visit(path, cancel, |member, entry, reader| {
-        available = available.checked_sub(member.size).ok_or(Error::NoSpace)?;
-        unpack_member(
-            &staged.path().join(&member.path),
-            &member,
-            entry,
-            reader,
-            cancel,
-        )
-    })?;
+    for i in 0..zip.len() {
+        check_cancel(cancel)?;
+        let entry = member(i, zip.by_index_data(i)?)?;
+        available = available.checked_sub(entry.size).ok_or(Error::NoSpace)?;
+    }
+    let result = zip.extract_with_options(
+        staged.path(),
+        ExtractOptions::default()
+            .enforce_header_consistency(true)
+            .symlink_action(SymlinkExtractAction::NoExtract),
+    );
     check_cancel(cancel)?;
+    result?;
     renameat_with(CWD, staged.path(), CWD, &target, RenameFlags::NOREPLACE)
         .map_err(io::Error::from)?;
     let _ = staged.keep();
@@ -269,62 +230,22 @@ pub fn stage_member(
     let target = temp
         .path()
         .join(selected.path.file_name().ok_or(Error::UnsafePath)?);
-    let mut copied = false;
-    visit(path, cancel, |member, entry, reader| {
-        if member.path == selected.path {
-            if &member != selected {
-                return Err(Error::Changed);
-            }
-            unpack_member(&target, &member, entry, reader, cancel)?;
-            copied = true;
-        }
-        Ok(())
-    })?;
-    if !copied {
+    let mut zip = open_zip(path, cancel)?;
+    let index = selected.index;
+    if index >= zip.len() || member(index, zip.by_index_data(index)?)? != *selected {
         return Err(Error::Changed);
     }
+    let mut input = zip.by_index_with_options(
+        index,
+        ZipReadOptions::new().enforce_header_consistency(true),
+    )?;
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&target)?;
+    copy(&mut input, &mut output, selected.size, cancel)?;
     Ok((temp, target))
-}
-
-struct Pack<'a> {
-    zip: ZipWriter<File>,
-    cancel: &'a AtomicBool,
-    count: usize,
-}
-
-impl Pack<'_> {
-    fn add(&mut self, source: &Path, name: &str) -> Result<(), Error> {
-        check_cancel(self.cancel)?;
-        relative_member(name)?;
-        self.count += 1;
-        if self.count > MAX_MEMBERS {
-            return Err(Error::Limit);
-        }
-        let metadata = source.symlink_metadata()?;
-        let options = SimpleFileOptions::default();
-        if metadata.is_dir() {
-            self.zip.add_directory(name, options)?;
-            for entry in fs::read_dir(source)? {
-                let entry = entry?;
-                let basename = entry.file_name();
-                let child = basename.to_str().ok_or(Error::Unsupported)?;
-                self.add(&entry.path(), &format!("{name}/{child}"))?;
-            }
-        } else if metadata.is_file() {
-            let mut file = regular_file(source)?;
-            let size = file.metadata()?.len();
-            self.zip.start_file(
-                name,
-                options
-                    .compression_method(CompressionMethod::Deflated)
-                    .large_file(true),
-            )?;
-            copy(&mut file, &mut self.zip, size, self.cancel)?;
-        } else {
-            return Err(Error::UnsafePath);
-        }
-        Ok(())
-    }
 }
 
 pub fn pack(sources: &[PathBuf], destination: &Path, cancel: &AtomicBool) -> Result<(), Error> {
@@ -342,19 +263,36 @@ pub fn pack(sources: &[PathBuf], destination: &Path, cancel: &AtomicBool) -> Res
         }
     }
     let staged = NamedTempFile::with_prefix_in(STAGING_PREFIX, &parent)?;
-    let mut pack = Pack {
-        zip: ZipWriter::new(staged.reopen()?),
-        cancel,
-        count: 0,
-    };
+    let mut zip = ZipWriter::new(staged.reopen()?);
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .large_file(true);
     for source in sources {
-        let name = source
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(Error::Unsupported)?;
-        pack.add(source, name)?;
+        let base = source.parent().ok_or(Error::UnsafePath)?;
+        for item in walkdir::WalkDir::new(source).follow_root_links(false) {
+            check_cancel(cancel)?;
+            let item = item.map_err(io::Error::from)?;
+            let relative = item
+                .path()
+                .strip_prefix(base)
+                .map_err(|_| Error::UnsafePath)?;
+            let name = relative.to_str().ok_or(Error::Unsupported)?;
+            if name.contains('\\') || name.as_bytes().get(1) == Some(&b':') {
+                return Err(Error::UnsafePath);
+            }
+            if item.file_type().is_dir() {
+                zip.add_directory(name, SimpleFileOptions::default())?;
+            } else if item.file_type().is_file() {
+                let mut file = regular_file(item.path())?;
+                let size = file.metadata()?.len();
+                zip.start_file(name, options)?;
+                copy(&mut file, &mut zip, size, cancel)?;
+            } else {
+                return Err(Error::UnsafePath);
+            }
+        }
     }
-    pack.zip.finish()?;
+    zip.finish()?;
     check_cancel(cancel)?;
     staged
         .persist_noclobber(destination)
@@ -395,6 +333,32 @@ mod tests {
     }
 
     #[test]
+    fn large_index_and_deep_paths_round_trip() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("tree");
+        let deep = source.join("long-directory-name/".repeat(55));
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("note.txt"), "deep").unwrap();
+        for i in 0..4097 {
+            File::create(source.join(i.to_string())).unwrap();
+        }
+        let archive = temp.path().join("many.zip");
+        let cancel = AtomicBool::new(false);
+        pack(&[source], &archive, &cancel).unwrap();
+        let entries = list(&archive, &cancel).unwrap();
+        assert_eq!(entries.len(), 4097 + 56 + 1);
+        let note = entries
+            .iter()
+            .find(|e| e.path.ends_with("note.txt"))
+            .unwrap();
+        let (_temp_copy, file) = stage_member(&archive, note, temp.path(), &cancel).unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), "deep");
+        let output = unpack(&archive, temp.path(), &cancel).unwrap();
+        assert_eq!(fs::read_to_string(output.join(&note.path)).unwrap(), "deep");
+        assert!(output.join("tree/4096").is_file());
+    }
+
+    #[test]
     fn opens_entries_larger_than_the_previous_preview_limit() {
         let temp = tempfile::tempdir().unwrap();
         let source = temp.path().join("large.bin");
@@ -407,6 +371,30 @@ mod tests {
         assert_eq!(entries[0].size, size);
         let (_copy, opened) = stage_member(&archive, &entries[0], temp.path(), &cancel).unwrap();
         assert_eq!(opened.metadata().unwrap().len(), size);
+    }
+
+    #[test]
+    fn library_codecs_work_for_preview_and_extraction() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("methods.zip");
+        let mut writer = ZipWriter::new(File::create(&path).unwrap());
+        for method in [CompressionMethod::Bzip2, CompressionMethod::Zstd] {
+            writer
+                .start_file(
+                    format!("{method:?}"),
+                    SimpleFileOptions::default().compression_method(method),
+                )
+                .unwrap();
+            writer.write_all(b"payload").unwrap();
+        }
+        writer.finish().unwrap();
+        let cancel = AtomicBool::new(false);
+        let output = unpack(&path, temp.path(), &cancel).unwrap();
+        for entry in list(&path, &cancel).unwrap() {
+            let (_copy, file) = stage_member(&path, &entry, temp.path(), &cancel).unwrap();
+            assert_eq!(fs::read(file).unwrap(), b"payload");
+            assert_eq!(fs::read(output.join(entry.path)).unwrap(), b"payload");
+        }
     }
 
     #[test]
