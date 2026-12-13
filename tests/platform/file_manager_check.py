@@ -121,7 +121,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     def create_folder(parent, name):
         # Navigation and the toolbar remain asynchronous even for local directories.
         time.sleep(.3)
-        click(390, 188)
+        click(171, 146)
         time.sleep(.25)
         send("-d", "12", name, "-s", "110", "-k", "Return")
         try:
@@ -173,9 +173,9 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     name_new(new_source, "ready.txt")
     assert (new_source / "ready.txt").read_bytes() == b""
     # The newly created file should already be selected when Copy is clicked.
-    click(611, 195)
+    click(362, 146)
     open_folder(new_target)
-    click(655, 195)
+    click(406, 146)
     wait(lambda: (new_target / "ready.txt").is_file())
     time.sleep(.3)
     control("w")
@@ -242,7 +242,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     uris = [file.as_uri() for file in transfer_files]
     activate(main_window)
     open_folder(transfer)
-    click(420, 264)
+    click(420, 210)
     control("a")
     control("c")
     activate(receiver_window)
@@ -250,19 +250,19 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     expect_transfer("paste", uris, 0)
 
     activate(main_window)
-    drop_on_receiver(420, 264)
+    drop_on_receiver(420, 210)
     expect_transfer("drag", uris, 1)
 
     activate(main_window)
     control("2")
     time.sleep(.3)
-    click(446, 282)
-    drop_on_receiver(598, 282)
+    click(407, 228)
+    drop_on_receiver(548, 228)
     expect_transfer("drag", [uris[1]], 2)
 
     activate(main_window)
     # Use the panel as the cancellation target. The wallpaper now accepts files.
-    drag([(446, 282), (491, 292), (810, 355), (1204, 391), (1230, 12)])
+    drag([(407, 228), (491, 292), (810, 355), (1204, 391), (1230, 12)])
     pointer_command("button 272 0")
     time.sleep(.25)
     assert len(received.read_text().splitlines()) == 3
@@ -278,7 +278,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     assert all(file.read_text() == file.name for file in transfer_files)
     activate(main_window)
     send("-k", "Escape")
-    click(446, 282)
+    click(407, 228)
     control("x")
     activate(receiver_window)
     send("-M", "ctrl", "-M", "alt", "-k", "v", "-m", "alt", "-m", "ctrl")
@@ -312,12 +312,12 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     control("w")
     time.sleep(.35)
 
-    drag([(624, 420), (597, 395), (535, 337), (470, 287), (392, 248)])
+    drag([(624, 420), (597, 395), (535, 337), (470, 287), (360, 198)])
     preview("preview-files-marquee-table.png")
     pointer_command("button 272 0")
-    click(611, 195)
+    click(362, 146)
     open_folder(marquee_table)
-    click(655, 195)
+    click(406, 146)
     wait(lambda: (marquee_table / "ready.txt").is_file()
          and (marquee_table / "a-folder/inside.txt").is_file())
     time.sleep(.3)
@@ -325,12 +325,12 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     time.sleep(.3)
     control("2")
     time.sleep(.3)
-    drag([(670, 420), (645, 390), (575, 345), (490, 290), (372, 235)])
+    drag([(670, 420), (645, 390), (575, 345), (490, 290), (344, 186)])
     preview("preview-files-marquee-grid.png")
     pointer_command("button 272 0")
-    click(611, 195)
+    click(362, 146)
     open_folder(marquee_grid)
-    click(655, 195)
+    click(406, 146)
     wait(lambda: (marquee_grid / "ready.txt").is_file()
          and (marquee_grid / "a-folder/inside.txt").is_file())
     time.sleep(.3)
@@ -340,7 +340,14 @@ def run(args, env, root, children, logs, ctl, wait, windows):
 
     time.sleep(.5)
     preview("preview-files-breadcrumbs.png")
-    click(954, 147)
+    click(1070, 146)
+    time.sleep(.25)
+    click(420, 210)
+    time.sleep(.25)
+    preview("preview-files-details.png")
+    click(1070, 146)
+    time.sleep(.25)
+    click(708, 99)
     create_folder(project, "breadcrumb-target")
     send("-M", "alt", "-k", "Left", "-m", "alt")
     time.sleep(.35)
@@ -356,16 +363,16 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     context_folder.mkdir(parents=True)
     (context_source / "one.txt").write_text("Context fixture")
     open_folder(context_source)
-    click(806, 264, 273, settle=.2)
+    click(806, 210, 273, settle=.2)
     time.sleep(.3)
     preview("preview-files-context.png")
-    menu_item(0)
+    menu_item(4)
     create_folder(context_folder, "context-opened")
     send("-M", "alt", "-k", "Left", "-m", "alt")
     time.sleep(.4)
     control("2")
     time.sleep(.26)
-    click(570, 266, 273, settle=.2)
+    click(550, 216, 273, settle=.2)
     time.sleep(.3)
     preview("preview-files-grid-context.png")
     menu_item(6)
@@ -375,10 +382,10 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
     control("1")
     time.sleep(.3)
-    click(806, 264, 273, settle=.2)
+    click(806, 210, 273, settle=.2)
     time.sleep(.3)
     preview("preview-files-copy-path.png")
-    menu_item(3)
+    menu_item(5)
     control("l")
     control("v")
     send("-k", "Return")
@@ -393,27 +400,27 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         (view_source / name).write_text(data)
 
     open_folder(view_source)
-    click(1090, 228)
+    click(1090, 183)
     time.sleep(.25)
-    click(420, 264)
+    click(420, 210)
     control("2")
     time.sleep(.3)
     if args.grim:
         subprocess.run([args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-files-grid.png"))],
                        env=env, check=True, timeout=5)
-    click(611, 188)
+    click(362, 146)
     open_folder(view_a)
     control("1")
     time.sleep(.22)
-    click(655, 188)
+    click(406, 146)
     wait(lambda: (view_a / "z-tiny.txt").is_file())
     time.sleep(.35)
     control("w")
     time.sleep(.3)
-    click(570, 265)
-    click(611, 188)
+    click(550, 215)
+    click(362, 146)
     open_folder(view_b)
-    click(655, 188)
+    click(406, 146)
     try:
         wait(lambda: (view_b / "middle.txt").is_file())
     except TimeoutError as error:
@@ -423,10 +430,10 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     time.sleep(.3)
     control("1")
     time.sleep(.3)
-    click(420, 343)
-    click(611, 188)
+    click(420, 270)
+    click(362, 146)
     open_folder(view_c)
-    click(655, 188)
+    click(406, 146)
     wait(lambda: (view_c / "a-large.txt").is_file())
     time.sleep(.35)
     control("w")
@@ -436,34 +443,34 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     send("-k", "F5")
     control("2")
     time.sleep(.35)
-    click(420, 266)
+    click(405, 216)
     send("-k", "Return")
     create_folder(nested, "opened-from-grid")
     control("w")
 
     # Let the initial asynchronous URI lookup populate the toolbar.
     time.sleep(.4)
-    click(1090, 228)  # The smaller file now precedes example.txt.
+    click(1090, 183)  # The smaller file now precedes example.txt.
     time.sleep(.25)
     if args.grim:
         subprocess.run([args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-files-sort.png"))],
                        env=env, check=True, timeout=5)
     for y, name, moved in [
-        (264, "move.txt", True),
-        (264, "example.txt", False),
+        (210, "move.txt", True),
+        (210, "example.txt", False),
     ]:
         click(420, y)
         if moved:
-            click(567, 188)
+            click(318, 146)
         else:
             control("c")
         send("-M", "ctrl", "-k", "t", "-m", "ctrl",
              "-s", "220", "-M", "alt", "-k", "Up", "-m", "alt")
         time.sleep(.4)
         if moved:
-            click(655, 188)
+            click(406, 146)
         else:
-            click(420, 264)
+            click(420, 210)
             control("v")
         try:
             wait(lambda: (project / name).is_file())
@@ -474,13 +481,13 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         assert (notes / name).exists() != moved
         time.sleep(.3)
         if not moved:
-            click(655, 188)
+            click(406, 146)
             wait(lambda: (active := active_window()) and active[:2] != main_window[:2])
             send("-k", "Escape")
             wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
             assert set(project.glob("example*")) == {project / name}
             time.sleep(.3)
-            click(655, 188)
+            click(406, 146)
             wait(lambda: (active := active_window()) and active[:2] != main_window[:2])
             send("-k", "Tab", "-s", "120", "-k", "Return")
             duplicate = project / "example — копия.txt"
@@ -528,40 +535,40 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         assert hold.wait(timeout=4) == 0
 
     open_folder(source)
-    click(420, 264)
-    modified_click("shift", 343)
+    click(420, 210)
+    modified_click("shift", 270)
     if args.grim:
         subprocess.run([args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-files-group.png"))],
                        env=env, check=True, timeout=5)
-    modified_click("ctrl", 305)
-    click(420, 264, 273)
+    modified_click("ctrl", 240)
+    click(420, 210, 273)
     time.sleep(.3)
-    menu_item(2)
+    menu_item(1)
     open_folder(copies)
-    click(655, 188)
+    click(406, 146)
     wait(lambda: (copies / first).is_file() and (copies / last).is_file())
     assert not (copies / conflict).exists()
 
     # The copies are test files in the private home and data directories.
     time.sleep(.33)
-    click(420, 264)
+    click(420, 210)
     control("a")
-    click(479, 188)
+    click(494, 146)
     wait(lambda: (active := active_window()) and active[:2] != main_window[:2])
     send("-k", "Escape")
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
     assert all((copies / name).exists() for name in (first, last))
-    click(479, 188)
+    click(494, 146)
     wait(lambda: (active := active_window()) and active[:2] != main_window[:2])
     send("-k", "Tab", "-s", "120", "-k", "Return")
     wait(lambda: not any((copies / name).exists() for name in (first, last)))
 
     open_folder(source)
-    click(420, 264)
+    click(420, 210)
     control("a")
     control("x")
     open_folder(destination)
-    click(655, 188)
+    click(406, 146)
     wait(lambda: (destination / first).is_file())
     wait(lambda: (active := active_window()) and active[:2] != main_window[:2])
     send("-k", "Escape")
@@ -572,7 +579,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     (source / first).write_text("recreated after the move")
     (destination / conflict).unlink()
     time.sleep(.35)
-    click(655, 188)
+    click(406, 146)
     wait(lambda: all((destination / name).is_file() for name in (first, conflict, last)))
     assert list(source.iterdir()) == [source / first]
     assert (source / first).read_text() == "recreated after the move"
@@ -581,7 +588,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     bookmarks = Path(files_env["XDG_CONFIG_HOME"]) / "mosaic-files/bookmarks.toml"
     open_folder(notes)
     # The first built-in place below Home previously linked to XDG Desktop.
-    click(220, 181, settle=.2)
+    click(220, 284, settle=.2)
     time.sleep(.35)
     control("d")
     wait(lambda: bookmarks.exists() and tomllib.loads(bookmarks.read_text())["folders"])
@@ -613,15 +620,15 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     assert sensitive not in ctl("logs").stdout
     if args.grim:
         def sidebar_sample():
-            return subprocess.check_output([args.grim, "-g", "293,543 53x18", "-"],
+            return subprocess.check_output([args.grim, "-g", "285,543 53x18", "-"],
                                            env=env, timeout=5)
 
         before_narrowing = sidebar_sample()
-        drag([(360, 402), (326, 402), (298, 402), (278, 402)])
+        drag([(326, 402), (314, 402), (298, 402), (278, 402)])
         pointer_command("button 272 0")
         wait(lambda: sidebar_sample() != before_narrowing, seconds=4)
         preview("preview-files-narrow-sidebar.png")
-        drag([(278, 402), (298, 402), (326, 402), (360, 402)])
+        drag([(278, 402), (298, 402), (314, 402), (326, 402)])
         pointer_command("button 272 0")
         wait(lambda: sidebar_sample() == before_narrowing, seconds=4)
     photos = home / "photos"
@@ -658,9 +665,9 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     send("-k", "Escape")
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
     open_folder(photos)
-    click(806, 264, 273, settle=.2)
+    click(806, 210, 273, settle=.2)
     time.sleep(.3)
-    menu_item(0)
+    menu_item(4)
     photo_window()
 
     if args.grim:
@@ -691,7 +698,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         wait(lambda: photo_pixel(640, 360) == b"\x00\x00\xff")
     send("-k", "Escape")
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
-    click(806, 264, settle=.2)
+    click(806, 210, settle=.2)
     send("-k", "Return")
     photo_window()
     send("-k", "Escape")
@@ -750,7 +757,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     zip_source.mkdir()
     (zip_source / "message.txt").write_text("Packed from the context menu\n")
     open_folder(zip_source)
-    click(806, 264, 273, settle=.2)
+    click(806, 210, 273, settle=.2)
     time.sleep(.3)
     preview("preview-files-archive-actions.png")
     menu_item(7)
@@ -764,15 +771,15 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     (zip_source / "message.txt").rename(zip_source / "z-original.txt")
     send("-k", "F5")
     time.sleep(.35)
-    click(806, 264, 273, settle=.2)
+    click(806, 210, 273, settle=.2)
     time.sleep(.3)
-    menu_item(0)
+    menu_item(4)
     files_modal(main_window)
     time.sleep(.35)
     files_modal(main_window)
     send("-k", "Escape")
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
-    click(806, 264, 273, settle=.2)
+    click(806, 210, 273, settle=.2)
     time.sleep(.3)
     menu_item(8)
     files_modal(main_window)
@@ -788,7 +795,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
 
     def open_file_properties(directory):
         open_folder(directory)
-        click(806, 264, 273, settle=.2)
+        click(806, 210, 273, settle=.2)
         time.sleep(.3)
         menu_item(6)
         files_modal(main_window)
@@ -926,7 +933,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     wait(lambda: cached_folder_bytes() == 321, seconds=5)
     if args.grim:
         def size_cell():
-            return subprocess.check_output([args.grim, "-g", "1045,248 94x46", "-"],
+            return subprocess.check_output([args.grim, "-g", "1045,195 87x30", "-"],
                                            env=env, timeout=5)
 
         before_size_change = size_cell()
@@ -947,16 +954,16 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     preview("preview-files-refresh-context.png")
     click(684, 327, settle=.2)
     time.sleep(.45)
-    click(420, 264)
+    click(420, 210)
     send("-k", "F2")
     files_modal(main_window)
     send("renamed", "-s", "100", "-k", "Return")
     renamed = shortcuts / "renamed.txt"
     wait(renamed.is_file, seconds=4)
     time.sleep(.35)
-    click(420, 264)
+    click(420, 210)
     control("x")
-    click(210, 143)
+    click(210, 225)
     time.sleep(.4)
     control("v")
     wait((home / renamed.name).is_file, seconds=4)
@@ -974,7 +981,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     time.sleep(.4)
     control("d")
     wait(lambda: tomllib.loads(bookmarks.read_text())["folders"] == [str(desktop_folder)])
-    click(224, 207, settle=.2)
+    click(224, 291, settle=.2)
     time.sleep(.4)
     control("d")
     wait(lambda: not tomllib.loads(bookmarks.read_text())["folders"])
@@ -991,7 +998,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     time.sleep(.5)
 
     def tab_action(x, row):
-        click(x, 98, 273, settle=.2)
+        click(x, 51, 273, settle=.2)
         time.sleep(.25)
         click(x, row, settle=.2)
         time.sleep(.25)
@@ -999,32 +1006,32 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     # Refresh Bb while Ee is active, then inspect the newly enumerated file.
     external = tab_folders[1] / "external.txt"
     external.write_text("New tab content\n")
-    tab_action(544, 319)
-    click(544, 98)
+    tab_action(362, 272)
+    click(362, 51)
     time.sleep(.35)
-    click(420, 264)
+    click(420, 210)
     send("-k", "F2")
     files_modal(main_window)
     send("-k", "Escape")
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
-    click(934, 98)
+    click(796, 51)
     time.sleep(.25)
 
     # Bb moves from the second position to the third, so closing to its right
     # must preserve Aa and Cc, even when the rightmost tab was active.
-    click(505, 98, 273, settle=.2)
+    click(350, 51, 273, settle=.2)
     time.sleep(.25)
     preview("preview-files-tab-menu.png")
-    click(505, 153, settle=.2)
+    click(350, 106, settle=.2)
     time.sleep(.25)
-    tab_action(674, 287)
-    click(804, 98)  # The former fourth slot is now empty.
+    tab_action(508, 240)
+    click(654, 51)  # The former fourth slot is now empty.
     create_folder(tab_folders[1], "after-close-right")
-    tab_action(544, 257)
-    click(414, 98)  # Cc is now the first tab.
+    tab_action(362, 210)
+    click(204, 51)  # Cc is now the first tab.
     create_folder(tab_folders[2], "after-close-left")
-    tab_action(544, 121)
-    tab_action(414, 225)
+    tab_action(362, 74)
+    tab_action(204, 178)
     create_folder(tab_folders[1], "after-close-others")
 
     reveal_dir = home / "Папка с пробелами"
@@ -1090,7 +1097,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     control("w")
     control("w")
     control("w")
-    tab_action(414, 193)
+    tab_action(204, 146)
     assert app.wait(timeout=5) == 0
 
     windows_dir = home / "windows apps"
@@ -1100,11 +1107,11 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     app = subprocess.Popen([args.files, windows_dir.as_uri()], env=files_env, stdout=log, stderr=log)
     children.append(app)
     wait(lambda: (active := active_window()) and active[2] == '"org.mosaic.Files"')
-    click(420, 264, settle=.2)
+    click(420, 210, settle=.2)
     time.sleep(.45)
     assert not windows_log.exists(), "A single click must only select the file"
-    click(420, 264)
-    click(420, 264)
+    click(420, 210)
+    click(420, 210)
     wait(windows_log.exists)
     assert json.loads(windows_log.read_text()) == ["--", str(executable)]
 
@@ -1125,8 +1132,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     app = subprocess.Popen([args.files, windows_dir.as_uri()], env=files_env, stdout=log, stderr=log)
     children.append(app)
     wait(lambda: (active := active_window()) and active[2] == '"org.mosaic.Files"')
-    click(420, 264, settle=.2)
-    click(420, 264)
+    click(420, 210, settle=.2)
+    click(420, 210)
     time.sleep(.65)
     assert not windows_log.exists(), "A missing Mosaic launcher must never fall back to unconfigured UMU"
     control("w")

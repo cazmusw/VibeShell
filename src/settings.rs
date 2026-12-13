@@ -283,9 +283,9 @@ fn validate(s: &Settings) -> io::Result<()> {
         ));
     }
     let color = s.dock.background_color.as_bytes();
-    if !color.is_empty()
-        && !(color.len() == 7 && color[0] == b'#' && color[1..].iter().all(u8::is_ascii_hexdigit))
-    {
+    let valid_color = color.is_empty()
+        || (color.len() == 7 && color[0] == b'#' && color[1..].iter().all(u8::is_ascii_hexdigit));
+    if !valid_color {
         return Err(io::Error::other("Dock color must be empty or #RRGGBB"));
     }
     if !(32..=80).contains(&s.dock.icon_size)

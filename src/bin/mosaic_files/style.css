@@ -1,6 +1,6 @@
 .mosaic-files .files-places {
-    padding: 18px 10px 10px;
-    background-color: alpha(currentColor, 0.05);
+    padding: 10px 6px;
+    background-color: #191919;
 }
 
 .mosaic-files .files-places-heading {
@@ -18,7 +18,8 @@
 }
 
 .mosaic-files .files-toolbar {
-    padding: 11px 12px 6px;
+    padding: 6px 12px;
+    background: #151b26;
 }
 
 .mosaic-files .files-address {
@@ -66,7 +67,9 @@
 }
 
 .mosaic-files .files-actions {
-    padding: 0 12px 10px;
+    padding: 5px 12px;
+    background: #202020;
+    border-bottom: 1px solid #393939;
 }
 
 .mosaic-files .files-toolbar button,
@@ -88,12 +91,8 @@
 }
 
 .mosaic-files .files-list > header {
-    background-color: alpha(currentColor, 0.06);
+    background: #191919;
     border-bottom: 1px solid alpha(currentColor, 0.16);
-}
-
-.mosaic-files .files-list > listview > row:nth-child(even):not(:selected) {
-    background-color: alpha(currentColor, 0.035);
 }
 
 .mosaic-files .files-list > listview > row:hover:not(:selected) {
@@ -142,4 +141,119 @@
     padding: 8px 10px;
     border-radius: 8px;
     background-color: rgba(195, 64, 55, 0.15);
+}
+
+.mosaic-files, .mosaic-files .files-grid, .mosaic-files .files-list,
+.mosaic-files .files-list > listview {
+    background: #191919;
+    color: #f3f4f6;
+}
+.mosaic-files .files-tabs > header {
+    background: #060f23;
+    border: 0;
+    padding-top: 4px;
+    color: #bec6d4;
+}
+.mosaic-files .files-tabs > header tab {
+    border-radius: 8px 8px 0 0;
+    box-shadow: none;
+    padding: 2px 10px;
+}
+.mosaic-files .files-tabs > header tab:checked {
+    background: #151b26;
+    color: white;
+    font-weight: 600;
+}
+.mosaic-files .files-toolbar button, .mosaic-files .files-actions button {
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    color: #dce5ef;
+}
+.mosaic-files .files-toolbar button:disabled, .mosaic-files .files-actions button:disabled {
+    color: #717680;
+}
+.mosaic-files .files-toolbar button:hover, .mosaic-files .files-actions button:hover,
+.mosaic-files .files-places button:hover, .mosaic-files .files-actions button:checked {
+    background: rgba(255,255,255,0.10);
+}
+.mosaic-files .files-address, .mosaic-files .files-toolbar searchentry {
+    background: #252b38;
+    border-color: transparent;
+    border-radius: 5px;
+}
+.mosaic-files .files-list > header button {
+    background: #191919;
+    color: #d5d5d5;
+    font-weight: 400;
+    border-right: 1px solid #454545;
+}
+.mosaic-files .files-list > listview > row:selected,
+.mosaic-files .files-grid > child:selected {
+    background: #384654;
+    color: white;
+}
+.mosaic-files .files-inspector {
+    background: #191919;
+    border-left: 1px solid #333;
+}
+.mosaic-files .files-preview {
+    background: #222;
+    min-height: 194px;
+    color: #ffce59;
+}
+.mosaic-files .files-heading {
+    font-weight: 700;
+    margin: 24px 12px;
+}
+.mosaic-files .files-hint {
+    margin: 0 14px;
+    padding: 16px;
+    border: 1px solid #393939;
+    border-radius: 6px;
+}
+.mosaic-files .files-properties {
+    margin: 0 14px;
+    font-size: 0.9em;
+}
+.mosaic-files .folder-symbolic, .mosaic-files .user-home-symbolic { color: #ffd05f; }
+.mosaic-files .folder-download-symbolic { color: #37c9b0; }
+.mosaic-files .folder-music-symbolic { color: #ff897c; }
+.mosaic-files .folder-videos-symbolic { color: #c092ff; }
+.mosaic-files .folder-documents-symbolic, .mosaic-files .folder-pictures-symbolic { color: #63baff; }
+.files-context-menu > contents {
+    background: #292929;
+    color: #fafafa;
+    padding: 5px;
+}
+.files-context-menu .files-quick button {
+    padding: 6px 3px;
+    font-size: 0.86em;
+}
+.files-context-menu image { color: #95d1f6; }
+
+.mosaic-files .files-list > listview > row > cell {
+    padding: 4px 7px;
+}
+.mosaic-files .files-status, .mosaic-files .files-tabs > stack {
+    background: #191919;
+    color: #eee;
+}
+.mosaic-files .files-tabs > header button, .mosaic-files .files-places button,
+.files-context-menu button { color: #eee; }
+.files-context-menu button:disabled { color: #999; }
+.mosaic-files .files-toolbar entry {
+    background: #252b38;
+    color: #eee;
+    border: 0;
+}
+.mosaic-files .files-tabs > header tab { border: none; }
+.mosaic-files paned > separator { background: #292929; }
+
+.mosaic-files .files-actions separator {
+    margin: 5px 4px;
+    background: #414141;
+}
+.files-context-menu .files-quick {
+    min-width: 412px;
 }

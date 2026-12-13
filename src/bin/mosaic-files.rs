@@ -14,6 +14,8 @@ mod file_manager_bus;
 mod filesystem;
 #[path = "mosaic_files/folder_sizes.rs"]
 mod folder_sizes;
+#[path = "mosaic_files/inspector.rs"]
+mod inspector;
 #[path = "mosaic_files/navigation.rs"]
 mod navigation;
 #[path = "mosaic_files/photos.rs"]
@@ -39,7 +41,7 @@ use std::{
 use tab::{Clipboard, Command, Tab, icon_button, unparent_popup};
 
 const APPLICATION_ID: &str = "org.mosaic.Files";
-const PLACES_WIDTH: i32 = 216;
+const PLACES_WIDTH: i32 = 184;
 
 fn main() -> glib::ExitCode {
     diagnostics::install_panic_hook("files");
@@ -59,6 +61,7 @@ fn main() -> glib::ExitCode {
             if let Some(icons) = option_env!("MOSAIC_GTK_ICON_DIR") {
                 gtk::IconTheme::for_display(&display).add_search_path(icons);
             }
+            gtk::Settings::for_display(&display).set_gtk_theme_name(Some("Adwaita-dark"));
             let provider = gtk::CssProvider::new();
             provider.load_from_string(include_str!("mosaic_files/style.css"));
             gtk::style_context_add_provider_for_display(
@@ -128,7 +131,6 @@ struct Browser {
     tabs: RefCell<Vec<Rc<Tab>>>,
     clipboard: Rc<Clipboard>,
     bookmarks: RefCell<Result<Bookmarks, std::io::Error>>,
-    pinned: gtk::Box,
     archive_copies: archives::OpenCopies,
     tab_menu: RefCell<Option<gtk::Popover>>,
     folder_sizes: Rc<folder_sizes::Queue>,
@@ -158,14 +160,9 @@ impl Browser {
             .build();
         window.add_css_class("mosaic-files");
 
-        let header = gtk::HeaderBar::new();
-        let header_title = gtk::Label::new(Some(tr("Файлы")));
-        header_title.add_css_class("title");
-        header.set_title_widget(Some(&header_title));
-        let new_tab = icon_button("tab-new-symbolic", tr("Новая вкладка (Ctrl+T)"));
-        new_tab.set_action_name(Some("win.new-tab"));
-        header.pack_start(&new_tab);
-        window.set_titlebar(Some(&header));
+        let titlebar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        titlebar.set_visible(false);
+        window.set_titlebar(Some(&titlebar));
         install_language_action(&window);
 
         let notebook = gtk::Notebook::builder()
@@ -175,6 +172,19 @@ impl Browser {
             .vexpand(true)
             .build();
         notebook.add_css_class("files-tabs");
+        let handle = gtk::WindowHandle::new();
+        let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let new_tab = icon_button("list-add-symbolic", tr("Новая вкладка (Ctrl+T)"));
+        new_tab.set_action_name(Some("win.new-tab"));
+        new_tab.add_css_class("flat");
+        controls.append(&new_tab);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_size_request(62, -1);
+        spacer.set_hexpand(true);
+        controls.append(&spacer);
+        controls.append(&gtk::WindowControls::new(gtk::PackType::End));
+        handle.set_child(Some(&controls));
+        notebook.set_action_widget(&handle, gtk::PackType::End);
 
         let browser = Rc::new_cyclic(|browser: &Weak<Self>| Self {
             window: window.downgrade(),
@@ -182,7 +192,6 @@ impl Browser {
             tabs: RefCell::new(Vec::new()),
             clipboard: Rc::default(),
             bookmarks: RefCell::new(Bookmarks::load()),
-            pinned: gtk::Box::new(gtk::Orientation::Vertical, 4),
             archive_copies: Default::default(),
             tab_menu: RefCell::default(),
             folder_sizes: folder_sizes::Queue::new(),
@@ -197,18 +206,7 @@ impl Browser {
             confirming_trash: Cell::new(false),
         });
         browser.clipboard.watch(window.clipboard());
-        let content = gtk::Paned::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .start_child(&browser.places())
-            .end_child(&browser.notebook)
-            .position(PLACES_WIDTH)
-            .wide_handle(true)
-            .resize_start_child(false)
-            .shrink_start_child(false)
-            .shrink_end_child(true)
-            .build();
-        window.set_child(Some(&content));
-
+        window.set_child(Some(&browser.notebook));
         let keep_alive = browser.clone();
         window.connect_close_request(move |_| {
             // The window owns the controller, and the controller holds the window weakly.
@@ -229,7 +227,7 @@ impl Browser {
         (browser, window)
     }
 
-    fn places(self: &Rc<Self>) -> gtk::ScrolledWindow {
+    fn places(self: &Rc<Self>, pinned: &gtk::Box) -> gtk::ScrolledWindow {
         let places = gtk::Box::new(gtk::Orientation::Vertical, 4);
         places.add_css_class("files-places");
         let title = gtk::Label::new(Some(tr("Места")));
@@ -238,8 +236,8 @@ impl Browser {
         places.append(&title);
         let home = home();
         self.add_place(&places, tr("Домашняя папка"), "user-home-symbolic", &home);
-        places.append(&self.pinned);
-        self.refresh_bookmarks();
+        places.append(pinned);
+        self.populate_bookmarks(pinned);
         for (location, name, icon) in [
             (
                 glib::UserDirectory::Downloads,
@@ -304,7 +302,9 @@ impl Browser {
         place.set_has_frame(false);
         place.set_hexpand(true);
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
-        content.append(&gtk::Image::from_icon_name(icon));
+        let image = gtk::Image::from_icon_name(icon);
+        image.add_css_class(icon);
+        content.append(&image);
         let label = gtk::Label::new(Some(name));
         label.set_xalign(0.0);
         label.set_max_width_chars(22);
@@ -349,12 +349,18 @@ impl Browser {
     }
 
     fn refresh_bookmarks(self: &Rc<Self>) {
-        while let Some(child) = self.pinned.first_child() {
-            self.pinned.remove(&child);
+        for tab in self.tabs.borrow().iter() {
+            self.populate_bookmarks(&tab.pinned);
+        }
+    }
+
+    fn populate_bookmarks(self: &Rc<Self>, pinned: &gtk::Box) {
+        while let Some(child) = pinned.first_child() {
+            pinned.remove(&child);
         }
         let stored = self.bookmarks.borrow();
         let paths = stored.as_ref().map_or(&[][..], Bookmarks::paths);
-        self.pinned.set_visible(!paths.is_empty());
+        pinned.set_visible(!paths.is_empty());
         if paths.is_empty() {
             return;
         }
@@ -362,7 +368,7 @@ impl Browser {
         title.set_xalign(0.0);
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.add_css_class("files-places-heading");
-        self.pinned.append(&title);
+        pinned.append(&title);
         for path in paths {
             let file = gio::File::for_path(path);
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -384,7 +390,7 @@ impl Browser {
                 }
             });
             row.append(&remove);
-            self.pinned.append(&row);
+            pinned.append(&row);
         }
     }
 
@@ -532,6 +538,9 @@ impl Browser {
     fn add_tab(self: &Rc<Self>, directory: gio::File) -> Rc<Tab> {
         let tab = Tab::new(&directory, self.clipboard.clone(), Rc::downgrade(self));
         let label = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let folder = gtk::Image::new();
+        inspector::set_folder(&folder);
+        label.append(&folder);
         label.append(&tab.title);
         let close = icon_button("window-close-symbolic", tr("Закрыть вкладку (Ctrl+W)"));
         close.add_css_class("flat");

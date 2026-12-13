@@ -20,7 +20,7 @@ use std::{
 
 type ItemContext = Rc<RefCell<Weak<Tab>>>;
 const MODIFIED_WIDTH: i32 = 155;
-const ATTRIBUTES_WIDTH: i32 = 140;
+const TYPE_WIDTH: i32 = 140;
 const SIZE_WIDTH: i32 = 96;
 const TABLE_RESIZE_MARGIN: i32 = 8;
 
@@ -78,6 +78,7 @@ impl ItemAction {
             Self::Command(Command::Clip(Kind::Move)) => Some("Ctrl+X"),
             Self::Command(Command::Rename) => Some("F2"),
             Self::Command(Command::Refresh) => Some("F5"),
+            Self::Open => Some("Enter"),
             _ => None,
         }
     }
@@ -165,6 +166,8 @@ pub struct Tab {
     paste: gtk::Button,
     clipboard: Rc<Clipboard>,
     browser: Weak<Browser>,
+    pub pinned: gtk::Box,
+    inspector: crate::inspector::Inspector,
     status: gtk::Label,
     notice: gtk::Label,
     empty: gtk::Label,
@@ -188,7 +191,10 @@ impl Tab {
     ) -> Rc<Self> {
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let title = gtk::Label::new(Some(&display_location(directory)));
-        title.set_width_chars(8);
+        title.set_width_chars((title.text().chars().count() as i32).clamp(8, 20));
+        title.connect_label_notify(|title| {
+            title.set_width_chars((title.text().chars().count() as i32).clamp(8, 20));
+        });
         title.set_max_width_chars(21);
         title.set_ellipsize(pango::EllipsizeMode::Middle);
 
@@ -206,7 +212,6 @@ impl Tab {
         toolbar.append(&up);
         toolbar.append(&refresh);
         toolbar.append(&address.widget);
-        toolbar.append(&empty_trash);
         let toolbar_viewport = compact_toolbar(&toolbar, &[&forward, &refresh], 340);
         page.append(&toolbar_viewport);
 
@@ -222,26 +227,50 @@ impl Tab {
         let search = gtk::SearchEntry::builder()
             .placeholder_text(tr("Поиск по системе"))
             .tooltip_text(tr("Введите имя файла или папки и нажмите Enter."))
-            .hexpand(true)
             .build();
-        search.set_width_chars(0);
+        let create_label = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        create_label.append(&gtk::Image::from_icon_name("folder-new-symbolic"));
+        create_label.append(&gtk::Label::new(Some(tr("Новая папка"))));
+        create.set_child(Some(&create_label));
         actions.append(&create);
-        actions.append(&rename);
-        actions.append(&trash);
-        actions.append(&hidden);
+        actions.append(&gtk::Separator::new(gtk::Orientation::Vertical));
         let cut = icon_button("edit-cut-symbolic", tr("Вырезать (Ctrl+X)"));
         let copy = icon_button("edit-copy-symbolic", tr("Копировать (Ctrl+C)"));
         let paste = icon_button("edit-paste-symbolic", tr("Вставить (Ctrl+V)"));
         actions.append(&cut);
         actions.append(&copy);
         actions.append(&paste);
-        actions.append(&search);
+        actions.append(&rename);
+        actions.append(&trash);
+        actions.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        actions.append(&hidden);
+        search.set_width_chars(21);
+        toolbar.append(&search);
+        toolbar.append(&empty_trash);
+        let narrow_search = search.downgrade();
+        toolbar_viewport
+            .hadjustment()
+            .connect_page_size_notify(move |width| {
+                if let Some(search) = narrow_search.upgrade() {
+                    search.set_width_chars(if width.page_size() >= 900.0 { 26 } else { 6 });
+                }
+            });
         let view_mode = gtk::DropDown::from_strings(&[tr("Таблица"), tr("Значки")]);
         view_mode.set_tooltip_text(Some(tr("Вид папки (Ctrl+1 / Ctrl+2)")));
         view_mode.update_property(&[gtk::accessible::Property::Label(tr("Вид папки"))]);
         actions.append(&view_mode);
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        actions.append(&spacer);
+        let info = gtk::ToggleButton::new();
+        let caption = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        caption.append(&gtk::Image::from_icon_name("sidebar-show-right-symbolic"));
+        caption.append(&gtk::Label::new(Some(tr("Сведения"))));
+        info.set_child(Some(&caption));
+        info.set_tooltip_text(Some(tr("Сведения")));
+        actions.append(&info);
         let actions_viewport =
-            compact_toolbar(&actions, &[&rename, &trash, &cut, &copy, &paste], 550);
+            compact_toolbar(&actions, &[&rename, &trash, &cut, &copy, &paste], 675);
         page.append(&actions_viewport);
 
         let notice = gtk::Label::new(None);
@@ -272,7 +301,7 @@ impl Tab {
             - crate::PLACES_WIDTH
             - 3
             - MODIFIED_WIDTH
-            - ATTRIBUTES_WIDTH
+            - TYPE_WIDTH
             - SIZE_WIDTH
             - TABLE_RESIZE_MARGIN)
             .max(150);
@@ -295,7 +324,48 @@ impl Tab {
         content.add_named(&details, Some("details"));
         content.add_named(&file_scroller(&grid, gtk::PolicyType::Never), Some("icons"));
         content.add_named(&empty, Some("empty"));
-        page.append(&content);
+        let pinned = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let places = browser
+            .upgrade()
+            .expect("browser owns the new tab")
+            .places(&pinned);
+        let inspector = crate::inspector::Inspector::new();
+        info.set_active(window_width >= 1100);
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        content.set_hexpand(true);
+        body.append(&content);
+        body.append(&inspector.panel);
+        let split = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(&places)
+            .end_child(&body)
+            .wide_handle(true)
+            .position(crate::PLACES_WIDTH)
+            .resize_start_child(false)
+            .shrink_start_child(false)
+            .shrink_end_child(true)
+            .build();
+        page.append(&split);
+        let panel = inspector.panel.downgrade();
+        let toggle = info.downgrade();
+        let layout = move |width: i32| {
+            if let (Some(panel), Some(toggle)) = (panel.upgrade(), toggle.upgrade()) {
+                toggle.set_sensitive(width >= 760);
+                panel.set_visible(width >= 760 && toggle.is_active());
+                panel.set_width_request((width / 4).clamp(236, 340));
+            }
+        };
+        layout(window_width);
+        let resize = layout.clone();
+        actions_viewport
+            .hadjustment()
+            .connect_page_size_notify(move |a| resize(a.page_size() as i32));
+        let viewport = actions_viewport.downgrade();
+        info.connect_toggled(move |_| {
+            if let Some(viewport) = viewport.upgrade() {
+                layout(viewport.hadjustment().page_size() as i32);
+            }
+        });
 
         let status = gtk::Label::new(None);
         status.set_xalign(0.0);
@@ -330,6 +400,8 @@ impl Tab {
             paste,
             clipboard,
             browser,
+            pinned,
+            inspector,
             status,
             notice,
             empty,
@@ -655,15 +727,6 @@ impl Tab {
             },
         );
         let item_sections: &[&[(&str, ItemAction, bool)]] = &[
-            &[(
-                if archive {
-                    "Открыть архив"
-                } else {
-                    "Открыть"
-                },
-                ItemAction::Open,
-                true,
-            )],
             &[
                 (
                     "Вырезать",
@@ -675,9 +738,6 @@ impl Tab {
                     ItemAction::Command(Command::Clip(Kind::Copy)),
                     self.copy.is_sensitive(),
                 ),
-                ("Копировать путь", ItemAction::CopyPath, true),
-            ],
-            &[
                 (
                     "Переименовать",
                     ItemAction::Command(Command::Rename),
@@ -689,6 +749,16 @@ impl Tab {
                     self.trash.is_sensitive(),
                 ),
             ],
+            &[(
+                if archive {
+                    "Открыть архив"
+                } else {
+                    "Открыть"
+                },
+                ItemAction::Open,
+                true,
+            )],
+            &[("Копировать путь", ItemAction::CopyPath, true)],
             &[("Свойства", ItemAction::Properties, true)],
             &[
                 (
@@ -746,6 +816,14 @@ impl Tab {
             if index != 0 {
                 menu.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             }
+            let quick = position.is_some() && index == 0;
+            let strip = quick.then(|| {
+                let strip = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+                strip.add_css_class("files-quick");
+                strip.set_homogeneous(true);
+                menu.append(&strip);
+                strip
+            });
             for &(label, item, enabled) in *entries {
                 if !enabled && item.hidden_when_disabled() {
                     continue;
@@ -753,15 +831,28 @@ impl Tab {
                 let label = tr(label);
                 let action = gtk::Button::new();
                 action.update_property(&[gtk::accessible::Property::Label(label)]);
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+                let row = if quick {
+                    gtk::Box::new(gtk::Orientation::Vertical, 5)
+                } else {
+                    gtk::Box::new(gtk::Orientation::Horizontal, 9)
+                };
                 let icon = gtk::Image::from_icon_name(item.menu_icon());
                 icon.set_pixel_size(16);
                 row.append(&icon);
                 let caption = gtk::Label::new(Some(label));
-                caption.set_xalign(0.0);
+                caption.set_xalign(if quick { 0.5 } else { 0.0 });
+                if quick {
+                    caption.set_ellipsize(pango::EllipsizeMode::End);
+                    caption.set_max_width_chars(14);
+                    if let Some(keys) = item.shortcut() {
+                        action.set_tooltip_text(Some(&format!("{label} ({keys})")));
+                    } else {
+                        action.set_tooltip_text(Some(label));
+                    }
+                }
                 caption.set_hexpand(true);
                 row.append(&caption);
-                if let Some(keys) = item.shortcut() {
+                if !quick && let Some(keys) = item.shortcut() {
                     let hint = gtk::Label::new(Some(keys));
                     hint.add_css_class("files-context-shortcut");
                     row.append(&hint);
@@ -776,7 +867,7 @@ impl Tab {
                         tab.run_item_action(position, item);
                     }
                 });
-                menu.append(&action);
+                strip.as_ref().unwrap_or(&menu).append(&action);
             }
         }
         let popup = gtk::Popover::new();
@@ -1599,6 +1690,10 @@ impl Tab {
             self.content.set_visible_child_name("empty");
         }
         let selected = self.selection.selection().size();
+        let row = self.selected_row();
+        let entry = row.as_ref().map(|row| row.borrow::<FileEntry>());
+        self.inspector
+            .update(&self.directory(), count, selected, entry.as_deref());
         let status = if loading {
             tr("Чтение папки…").to_owned()
         } else if self.mutating.get() {
@@ -2307,14 +2402,12 @@ fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalListItemFactory
         };
         let entry = data.borrow::<FileEntry>();
         if let Some(icon) = row.first_child().and_downcast::<gtk::Image>() {
-            if let Some(source) = &entry.icon {
+            if entry.is_directory {
+                crate::inspector::set_folder(&icon);
+            } else if let Some(source) = &entry.icon {
                 icon.set_from_gicon(source);
             } else {
-                icon.set_icon_name(Some(if entry.is_directory {
-                    "folder-symbolic"
-                } else {
-                    "text-x-generic-symbolic"
-                }));
+                icon.set_icon_name(Some("text-x-generic-symbolic"));
             }
         }
         if let Some(label) = row.last_child().and_downcast::<gtk::Label>() {
@@ -2332,7 +2425,7 @@ fn file_list(
 ) -> (gtk::ColumnView, gtk::MultiSelection, gtk::CustomSorter) {
     let view = gtk::ColumnView::new(None::<gtk::SelectionModel>);
     view.add_css_class("files-list");
-    view.set_show_column_separators(true);
+    view.set_show_column_separators(false);
     view.set_enable_rubberband(true);
     let name = gtk::ColumnViewColumn::new(Some(tr("Имя")), Some(file_factory(false, context)));
     name.set_fixed_width(name_width);
@@ -2340,23 +2433,25 @@ fn file_list(
     name.set_resizable(true);
     view.append_column(&name);
 
-    let modified = details_column(tr("Изменён"), MODIFIED_WIDTH, context, |entry| {
-        entry
-            .modified
-            .as_ref()
-            .and_then(|date| date.format("%d.%m.%Y %H:%M").ok())
-            .unwrap_or_default()
-    });
+    let modified = details_column(
+        tr("Дата изменения"),
+        MODIFIED_WIDTH,
+        context,
+        |entry| {
+            entry
+                .modified
+                .as_ref()
+                .and_then(|date| date.format("%d.%m.%Y %H:%M").ok())
+                .unwrap_or_default()
+        },
+    );
     modified.set_sorter(Some(&file_sorter(|a, b| a.modified.cmp(&b.modified))));
     view.append_column(&modified);
-    let attributes = details_column(tr("Атрибуты"), ATTRIBUTES_WIDTH, context, |entry| {
-        entry.mode.map_or_else(
-            || "—".into(),
-            |mode| filesystem::permission_label(mode).into(),
-        )
+    let kind = details_column(tr("Тип"), TYPE_WIDTH, context, |entry| {
+        entry.type_label.clone()
     });
-    attributes.set_sorter(Some(&file_sorter(|a, b| a.mode.cmp(&b.mode))));
-    view.append_column(&attributes);
+    kind.set_sorter(Some(&file_sorter(|a, b| a.type_label.cmp(&b.type_label))));
+    view.append_column(&kind);
     let size = size_column(context);
     let size_sorter = file_sorter(|a, b| {
         let bytes = |entry: &FileEntry| entry.size.or_else(|| entry.folder_size.as_ref()?.bytes());
@@ -2448,7 +2543,8 @@ fn fit_table_columns(view: &gtk::ColumnView, viewport: &gtk::Adjustment) {
         .map(|column| {
             let layout = view.create_pango_layout(column.title().as_deref());
             // Header padding and the sort indicator need room in addition to the label.
-            layout.pixel_size().0 + 34
+            // Leave room for actual values, especially when the inspector opens.
+            (layout.pixel_size().0 + 34).max(column.fixed_width().min(132))
         })
         .collect();
     let weak_columns: Vec<_> = columns

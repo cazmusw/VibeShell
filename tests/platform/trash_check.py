@@ -143,7 +143,7 @@ def files_trash(args, env, children, logs, ctl, wait, root, windows):
             # The compositor can report the dialog gone before the parent
             # receives focus and the async callback restores sensitivity.
             if (window := files_window()) and window[3] == "true":
-                click(1050, 151)
+                click(1050, 99)
             return False
         wait(try_open, seconds=4)
 
@@ -152,7 +152,7 @@ def files_trash(args, env, children, logs, ctl, wait, root, windows):
                        env=env, check=True, timeout=5)
 
     def listing():
-        return subprocess.check_output([args.grim, '-g', '375,250 180x96', '-'], env=env, timeout=5)
+        return subprocess.check_output([args.grim, '-g', '375,195 180x60', '-'], env=env, timeout=5)
 
     time.sleep(.4)
     preview('preview-files-trash.png')
@@ -173,7 +173,7 @@ def files_trash(args, env, children, logs, ctl, wait, root, windows):
     wait(lambda: listing() != before)
     assert outside.read_text() == "keep"
     time.sleep(.2)
-    click(1050, 151)
+    click(1050, 99)
     time.sleep(.2)
     assert not confirmation()
     result = {"passed": True, "cancel_keeps_every_item": True, "confirmed_cleanup": True,
