@@ -96,3 +96,10 @@
 Windows-приложение уже запущено	The Windows application is already running
 Оно может работать в фоне. Перезапуск завершит только это приложение.	It may be running in the background. Restarting will close only this application.
 Перезапустить	Restart
+Поиск в архиве	Search archive
+Сжато	Compressed
+Архив пуст	This archive is empty
+Ничего не найдено	No results
+Без сжатия: {size}	Uncompressed: {size}
+Файлы будут извлечены в отдельную папку с именем архива.	Files will be extracted into a folder named after the archive.
+Расширение .zip добавится автоматически.	The .zip extension will be added automatically.

@@ -57,6 +57,7 @@ pub struct Member {
     pub path: PathBuf,
     pub directory: bool,
     pub size: u64,
+    pub compressed: u64,
 }
 
 fn check_cancel(cancel: &AtomicBool) -> Result<(), Error> {
@@ -144,6 +145,7 @@ fn visit(
                 path,
                 directory,
                 size,
+                compressed: entry.compressed_size(),
             },
             entry,
             entries.reader_mut(),

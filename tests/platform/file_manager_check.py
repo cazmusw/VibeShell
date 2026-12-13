@@ -710,6 +710,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
     sample_zip = home / "sample.zip"
     with zipfile.ZipFile(sample_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("docs/readme.txt", "Different file")
         archive.writestr("notes/example.txt", "Archive fixture\n")
     subprocess.run([args.files, sample_zip.as_uri()], env=files_env, check=True, timeout=5)
     def files_modal(previous):
@@ -721,7 +722,10 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     time.sleep(.35)
     archive_window = files_modal(main_window)
     preview("preview-files-archive.png")
-    click(433, 125, settle=.2)
+    control("f")
+    send("NOTES/exa")
+    time.sleep(.25)
+    send("-k", "Return")
     wait(lambda: launched_file.is_file() and launched_file.read_text() == "Archive fixture\n")
     wait(lambda: (active := active_window()) and active[:2] == archive_window[:2])
     send("-M", "ctrl", "-k", "e", "-m", "ctrl")
@@ -734,6 +738,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     send("-k", "Return")
     unpacked = home / "sample/notes/example.txt"
     wait(unpacked.is_file)
+    assert (home / "sample/docs/readme.txt").read_text() == "Different file"
     assert unpacked.read_text() == "Archive fixture\n"
     wait(lambda: (active := active_window()) and active[:2] == archive_window[:2])
     send("-k", "Escape")
@@ -746,7 +751,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     files_modal(main_window)
     time.sleep(.35)
     archive_window = files_modal(main_window)
-    click(433, 125, settle=.2)
+    click(472, 125, settle=.2)
     wait(windows_log.is_file)
     option, staged_path = json.loads(windows_log.read_text())
     assert option == "--"
@@ -767,8 +772,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     preview("preview-files-archive-actions.png")
     menu_item(7)
     files_modal(main_window)
-    send("-k", "Return")
-    packed = zip_source / "message.txt.zip"
+    send("bundle", "-k", "Return")
+    packed = zip_source / "bundle.zip"
     wait(packed.is_file)
     with zipfile.ZipFile(packed) as archive:
         assert archive.read("message.txt") == b"Packed from the context menu\n"
@@ -793,7 +798,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     destination.mkdir()
     control("a")
     send(str(destination), "-s", "100", "-k", "Return")
-    copied_entry = destination / "message.txt/message.txt"
+    copied_entry = destination / "bundle/message.txt"
     wait(copied_entry.is_file)
     assert copied_entry.read_text() == "Packed from the context menu\n"
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])

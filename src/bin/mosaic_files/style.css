@@ -292,3 +292,38 @@
 .mosaic-files .files-inspector .files-heading {
     margin: 18px 14px;
 }
+
+.archive-window .archive-header {
+    background: #060f23;
+    color: #f3f4f6;
+    min-height: 36px;
+    border: 0;
+    box-shadow: none;
+    padding: 0 8px;
+}
+.archive-window .archive-header > windowhandle > box > box > image {
+    color: #ffce59;
+}
+.archive-window .files-toolbar {
+    border-bottom: 1px solid #363940;
+}
+.archive-window .files-toolbar image, .archive-window .files-list image {
+    color: #95d1f6;
+}
+.archive-window .files-toolbar searchentry, .archive-window .archive-path {
+    background: #252b38;
+    color: #f3f4f6;
+    min-height: 30px;
+    border-radius: 5px;
+}
+.archive-window .files-status {
+    padding: 7px 14px;
+    color: #cfd4dc;
+}
+.archive-window button.suggested-action {
+    background: #2265cf;
+    color: white;
+}
+.archive-window button.suggested-action:hover {
+    background: #3377df;
+}
