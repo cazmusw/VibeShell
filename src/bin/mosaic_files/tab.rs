@@ -28,6 +28,7 @@ const TABLE_RESIZE_MARGIN: i32 = 8;
 enum ItemAction {
     Open,
     OpenTab,
+    OpenWindow,
     Terminal,
     Pack,
     Unpack,
@@ -44,6 +45,7 @@ impl ItemAction {
         matches!(
             self,
             Self::OpenTab
+                | Self::OpenWindow
                 | Self::Terminal
                 | Self::OpenAsAdministrator
                 | Self::ToggleBookmark
@@ -56,6 +58,7 @@ impl ItemAction {
         match self {
             Self::Open => "document-open-symbolic",
             Self::OpenTab => "tab-new-symbolic",
+            Self::OpenWindow => "window-new-symbolic",
             Self::Terminal => "utilities-terminal-symbolic",
             Self::Pack => "package-x-generic-symbolic",
             Self::Unpack => "folder-download-symbolic",
@@ -79,6 +82,8 @@ impl ItemAction {
             Self::Command(Command::Rename) => Some("F2"),
             Self::Command(Command::Refresh) => Some("F5"),
             Self::Open => Some("Enter"),
+            Self::CopyPath => Some("Ctrl+Shift+C"),
+            Self::Properties => Some("Alt+Enter"),
             _ => None,
         }
     }
@@ -133,6 +138,9 @@ pub enum Command {
     Search,
     Hidden,
     NewFolder,
+    NewFile,
+    Properties,
+    CopyPath,
     Rename,
     Trash,
     EmptyTrash,
@@ -152,13 +160,13 @@ pub struct Tab {
     address: AddressBar,
     context_menu: RefCell<Option<gtk::Popover>>,
     search: gtk::SearchEntry,
-    hidden: gtk::ToggleButton,
+    hidden: Cell<bool>,
     back: gtk::Button,
     forward: gtk::Button,
     up: gtk::Button,
     refresh: gtk::Button,
     empty_trash: gtk::Button,
-    create: gtk::Button,
+    create: gtk::MenuButton,
     rename: gtk::Button,
     trash: gtk::Button,
     copy: gtk::Button,
@@ -174,7 +182,8 @@ pub struct Tab {
     content: gtk::Stack,
     list: gtk::ColumnView,
     grid: gtk::GridView,
-    view_mode: gtk::DropDown,
+    table_mode: gtk::ToggleButton,
+    icon_mode: gtk::ToggleButton,
     rows: gio::ListStore,
     filtered: gtk::FilterListModel,
     filter: gtk::CustomFilter,
@@ -191,11 +200,11 @@ impl Tab {
     ) -> Rc<Self> {
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let title = gtk::Label::new(Some(&display_location(directory)));
-        title.set_width_chars((title.text().chars().count() as i32).clamp(8, 20));
+        title.set_width_chars((title.text().chars().count() as i32).clamp(8, 28));
         title.connect_label_notify(|title| {
-            title.set_width_chars((title.text().chars().count() as i32).clamp(8, 20));
+            title.set_width_chars((title.text().chars().count() as i32).clamp(8, 28));
         });
-        title.set_max_width_chars(21);
+        title.set_max_width_chars(29);
         title.set_ellipsize(pango::EllipsizeMode::Middle);
 
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -217,21 +226,13 @@ impl Tab {
 
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         actions.add_css_class("files-actions");
-        let create = icon_button("folder-new-symbolic", tr("Новая папка (Ctrl+Shift+N)"));
+        let (create, create_title) = crate::commands::create_menu();
         let rename = icon_button("document-edit-symbolic", tr("Переименовать (F2)"));
         let trash = icon_button("user-trash-symbolic", tr("Переместить в корзину"));
-        let hidden = gtk::ToggleButton::builder()
-            .icon_name("view-reveal-symbolic")
-            .tooltip_text(tr("Показывать скрытые файлы (Ctrl+H)"))
-            .build();
         let search = gtk::SearchEntry::builder()
             .placeholder_text(tr("Поиск по системе"))
             .tooltip_text(tr("Введите имя файла или папки и нажмите Enter."))
             .build();
-        let create_label = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-        create_label.append(&gtk::Image::from_icon_name("folder-new-symbolic"));
-        create_label.append(&gtk::Label::new(Some(tr("Новая папка"))));
-        create.set_child(Some(&create_label));
         actions.append(&create);
         actions.append(&gtk::Separator::new(gtk::Orientation::Vertical));
         let cut = icon_button("edit-cut-symbolic", tr("Вырезать (Ctrl+X)"));
@@ -243,7 +244,7 @@ impl Tab {
         actions.append(&rename);
         actions.append(&trash);
         actions.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-        actions.append(&hidden);
+
         search.set_width_chars(21);
         toolbar.append(&search);
         toolbar.append(&empty_trash);
@@ -255,22 +256,29 @@ impl Tab {
                     search.set_width_chars(if width.page_size() >= 900.0 { 26 } else { 6 });
                 }
             });
-        let view_mode = gtk::DropDown::from_strings(&[tr("Таблица"), tr("Значки")]);
-        view_mode.set_tooltip_text(Some(tr("Вид папки (Ctrl+1 / Ctrl+2)")));
-        view_mode.update_property(&[gtk::accessible::Property::Label(tr("Вид папки"))]);
-        actions.append(&view_mode);
+        let (sort, sort_title) =
+            crate::commands::menu("view-sort-ascending-symbolic", tr("Сортировать"));
+        let (view, view_title) = crate::commands::menu("view-list-symbolic", tr("Просмотреть"));
+        let table_mode = crate::commands::view_button("view-list-symbolic", tr("Таблица"));
+        let icon_mode = crate::commands::view_button("view-grid-symbolic", tr("Значки"));
+        icon_mode.set_group(Some(&table_mode));
+        table_mode.set_active(true);
+        actions.append(&sort);
+        actions.append(&view);
+        actions.append(&crate::settings_button());
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         actions.append(&spacer);
         let info = gtk::ToggleButton::new();
         let caption = gtk::Box::new(gtk::Orientation::Horizontal, 7);
         caption.append(&gtk::Image::from_icon_name("sidebar-show-right-symbolic"));
-        caption.append(&gtk::Label::new(Some(tr("Сведения"))));
+        let info_title = gtk::Label::new(Some(tr("Сведения")));
+        caption.append(&info_title);
         info.set_child(Some(&caption));
         info.set_tooltip_text(Some(tr("Сведения")));
         actions.append(&info);
         let actions_viewport =
-            compact_toolbar(&actions, &[&rename, &trash, &cut, &copy, &paste], 675);
+            compact_toolbar(&actions, &[&rename, &trash, &cut, &copy, &paste], 860);
         page.append(&actions_viewport);
 
         let notice = gtk::Label::new(None);
@@ -306,13 +314,14 @@ impl Tab {
             - TABLE_RESIZE_MARGIN)
             .max(150);
         let (list, selection, size_sorter) = file_list(&filtered, &item_context, name_width);
+        crate::commands::install_sort(&sort, &list);
         let grid = gtk::GridView::new(
             Some(selection.clone()),
             Some(file_factory(true, &item_context)),
         );
         grid.add_css_class("files-grid");
         grid.set_min_columns(1);
-        grid.set_max_columns(9);
+        grid.set_max_columns(14);
         grid.set_enable_rubberband(true);
         let empty = gtk::Label::new(None);
         empty.add_css_class("files-empty");
@@ -346,10 +355,16 @@ impl Tab {
             .shrink_end_child(true)
             .build();
         page.append(&split);
+        // Preserve the menu buttons when a narrow window cannot fit their captions.
+        let captions =
+            [create_title, sort_title, view_title, info_title].map(|label| label.downgrade());
         let panel = inspector.panel.downgrade();
         let toggle = info.downgrade();
         let layout = move |width: i32| {
             if let (Some(panel), Some(toggle)) = (panel.upgrade(), toggle.upgrade()) {
+                for label in captions.iter().filter_map(glib::WeakRef::upgrade) {
+                    label.set_visible(width >= 615);
+                }
                 toggle.set_sensitive(width >= 760);
                 panel.set_visible(width >= 760 && toggle.is_active());
                 panel.set_width_request((width / 4).clamp(236, 340));
@@ -374,7 +389,8 @@ impl Tab {
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         footer.add_css_class("files-status");
         footer.append(&status);
-        footer.append(&crate::settings_button());
+        footer.append(&table_mode);
+        footer.append(&icon_mode);
         page.append(&footer);
         let tab = Rc::new(Self {
             page,
@@ -386,7 +402,7 @@ impl Tab {
             address,
             context_menu: RefCell::default(),
             search,
-            hidden,
+            hidden: Cell::new(false),
             back,
             forward,
             up,
@@ -408,7 +424,8 @@ impl Tab {
             content,
             list: list.clone(),
             grid: grid.clone(),
-            view_mode,
+            table_mode,
+            icon_mode,
             rows,
             filtered,
             filter,
@@ -417,6 +434,11 @@ impl Tab {
             resort_pending: Cell::new(false),
         });
         *item_context.borrow_mut() = Rc::downgrade(&tab);
+        let weak = Rc::downgrade(&tab);
+        crate::commands::install_view(&view, move || {
+            weak.upgrade()
+                .map(|tab| (tab.icon_mode.is_active(), tab.hidden.get()))
+        });
         tab.connect(&list, &grid);
         tab.sync_address();
         tab.clipboard.tabs.borrow_mut().push(Rc::downgrade(&tab));
@@ -469,7 +491,6 @@ impl Tab {
             (&self.forward, Command::Forward),
             (&self.up, Command::Up),
             (&self.refresh, Command::Refresh),
-            (&self.create, Command::NewFolder),
             (&self.rename, Command::Rename),
             (&self.trash, Command::Trash),
             (&self.empty_trash, Command::EmptyTrash),
@@ -511,7 +532,7 @@ impl Tab {
                 && let Some(parent) = tab.parent_window()
             {
                 let reveal = Rc::downgrade(&tab);
-                system_search::show(&parent, query, tab.hidden.is_active(), move |path| {
+                system_search::show(&parent, query, tab.hidden.get(), move |path| {
                     if let Some(tab) = reveal.upgrade()
                         && let Some(directory) = path.parent()
                     {
@@ -525,13 +546,6 @@ impl Tab {
         });
         self.search
             .connect_stop_search(|search| search.set_text(""));
-        let tab = Rc::downgrade(self);
-        self.hidden.connect_toggled(move |_| {
-            if let Some(tab) = tab.upgrade() {
-                tab.update_filter();
-                tab.schedule_folder_sizes();
-            }
-        });
         let tab = Rc::downgrade(self);
         self.filtered.connect_items_changed(move |_, _, _, _| {
             if let Some(tab) = tab.upgrade() {
@@ -559,7 +573,7 @@ impl Tab {
             }
         });
         let tab = Rc::downgrade(self);
-        self.view_mode.connect_selected_notify(move |_| {
+        self.icon_mode.connect_toggled(move |_| {
             if let Some(tab) = tab.upgrade() {
                 tab.close_context_menu();
                 tab.update_status();
@@ -572,6 +586,35 @@ impl Tab {
                 tab.close_context_menu();
             }
         });
+        let tab = Rc::downgrade(self);
+        let clear = gtk::GestureClick::new();
+        clear.set_button(gdk::BUTTON_PRIMARY);
+        clear.set_propagation_phase(gtk::PropagationPhase::Capture);
+        clear.connect_pressed(move |gesture, _, x, y| {
+            let Some(tab) = tab.upgrade() else { return };
+            if gesture
+                .current_event_state()
+                .intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)
+            {
+                return;
+            }
+            let mut pick = tab.content.pick(x, y, gtk::PickFlags::DEFAULT);
+            while let Some(widget) = pick {
+                if widget == tab.content {
+                    break;
+                }
+                if matches!(
+                    widget.css_name().as_str(),
+                    "row" | "child" | "header" | "scrollbar" | "button" | "popover"
+                ) || widget.has_css_class("files-tile")
+                {
+                    return;
+                }
+                pick = widget.parent();
+            }
+            tab.selection.unselect_all();
+        });
+        self.content.add_controller(clear);
         let tab = Rc::downgrade(self);
         let context_click = gtk::GestureClick::new();
         context_click.set_button(gdk::BUTTON_SECONDARY);
@@ -595,12 +638,21 @@ impl Tab {
                 }
                 target = widget.parent();
             }
-            if tab.create.is_sensitive() {
+            if let Some((_, first)) = gtk::BitsetIter::init_first(&tab.selection.selection())
+                && tab.selection.selection().size() > 1
+            {
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                tab.show_context_menu(Some(first), &anchor, x, y);
+            } else if tab.create.is_sensitive() {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 tab.show_context_menu(None, &anchor, x, y);
             }
         });
         self.content.add_controller(context_click);
+    }
+
+    pub fn finish_address(&self) {
+        self.address.finish();
     }
 
     fn sync_address(self: &Rc<Self>) {
@@ -669,6 +721,7 @@ impl Tab {
         self.close_context_menu();
         if let Some(position) = position
             && !self.selection.is_selected(position)
+            && self.selection.selection().size() <= 1
         {
             self.selection.select_item(position, true);
         }
@@ -726,6 +779,8 @@ impl Tab {
                 self.loaded.get() && local_directory.is_some()
             },
         );
+        let single = self.selection.selection().size() == 1;
+        let folder = single && item.as_ref().is_some_and(|(_, directory)| *directory);
         let item_sections: &[&[(&str, ItemAction, bool)]] = &[
             &[
                 (
@@ -749,17 +804,21 @@ impl Tab {
                     self.trash.is_sensitive(),
                 ),
             ],
-            &[(
-                if archive {
-                    "Открыть архив"
-                } else {
-                    "Открыть"
-                },
-                ItemAction::Open,
-                true,
-            )],
+            &[
+                (
+                    if archive {
+                        "Открыть архив"
+                    } else {
+                        "Открыть"
+                    },
+                    ItemAction::Open,
+                    single,
+                ),
+                ("Открыть в новой вкладке", ItemAction::OpenTab, folder),
+                ("Открыть в новом окне", ItemAction::OpenWindow, folder),
+            ],
             &[("Копировать путь", ItemAction::CopyPath, true)],
-            &[("Свойства", ItemAction::Properties, true)],
+            &[("Свойства", ItemAction::Properties, single)],
             &[
                 (
                     bookmark,
@@ -771,18 +830,11 @@ impl Tab {
                 (
                     "Открыть с правами администратора…",
                     ItemAction::OpenAsAdministrator,
-                    item.as_ref().is_some_and(|(file, _)| file.path().is_some()),
+                    single && item.as_ref().is_some_and(|(file, _)| file.path().is_some()),
                 ),
                 refresh,
             ],
-            &[
-                (
-                    "Открыть в новой вкладке",
-                    ItemAction::OpenTab,
-                    item.as_ref().is_some_and(|(_, directory)| *directory),
-                ),
-                terminal,
-            ],
+            &[(terminal.0, terminal.1, terminal.2 && single)],
         ];
         let background_sections: &[&[(&str, ItemAction, bool)]] = &[
             &create,
@@ -935,6 +987,16 @@ impl Tab {
                     self.open_at(position);
                 }
             }
+            ItemAction::OpenWindow => {
+                if let Some((file, true)) =
+                    position.and_then(|position| self.entry_target(position))
+                    && let Some(app) = self.parent_window().and_then(|window| window.application())
+                {
+                    let (browser, window) = Browser::new(&app);
+                    browser.add_tab(file).command(Command::Refresh);
+                    window.present();
+                }
+            }
             ItemAction::OpenTab => {
                 if let Some((file, true)) =
                     position.and_then(|position| self.entry_target(position))
@@ -1016,7 +1078,13 @@ impl Tab {
                 let entry = row.borrow::<FileEntry>();
                 let path = entry.file.parse_name();
                 if matches!(item, ItemAction::CopyPath) {
-                    self.page.clipboard().set_text(&path);
+                    let paths = self
+                        .selected_files()
+                        .iter()
+                        .map(|file| file.parse_name().to_string())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    self.page.clipboard().set_text(&paths);
                 } else if let Some(parent) = self.parent_window() {
                     let mut details = format!(
                         "{}: {path}\n{}: {}",
@@ -1490,10 +1558,7 @@ impl Tab {
         let Some(browser) = self.active_browser() else {
             return;
         };
-        if !self.loaded.get()
-            || self.loading()
-            || self.mutating.get()
-            || self.view_mode.selected() != 0
+        if !self.loaded.get() || self.loading() || self.mutating.get() || self.icon_mode.is_active()
         {
             browser.folder_sizes.cancel();
             return;
@@ -1565,7 +1630,27 @@ impl Tab {
             Command::Search => {
                 self.search.grab_focus();
             }
-            Command::Hidden => self.hidden.set_active(!self.hidden.is_active()),
+            Command::Hidden => {
+                self.hidden.set(!self.hidden.get());
+                self.update_filter();
+                self.schedule_folder_sizes();
+            }
+            Command::Properties | Command::CopyPath => {
+                let selection = self.selection.selection();
+                if selection.size() == 1
+                    || (matches!(command, Command::CopyPath) && selection.size() > 0)
+                {
+                    let action = if matches!(command, Command::CopyPath) {
+                        ItemAction::CopyPath
+                    } else {
+                        ItemAction::Properties
+                    };
+                    self.run_item_action(Some(selection.nth(0)), action);
+                }
+            }
+            Command::NewFile if self.create.is_sensitive() => {
+                self.prompt_name(NamePrompt::Create(CreateKind::File), self.directory())
+            }
             Command::NewFolder if self.create.is_sensitive() => {
                 self.prompt_name(NamePrompt::Create(CreateKind::Folder), self.directory())
             }
@@ -1599,8 +1684,8 @@ impl Tab {
             {
                 self.transfer_batch(None);
             }
-            Command::Details => self.view_mode.set_selected(0),
-            Command::Icons => self.view_mode.set_selected(1),
+            Command::Details => self.table_mode.set_active(true),
+            Command::Icons => self.icon_mode.set_active(true),
             _ => {}
         }
     }
@@ -1655,7 +1740,7 @@ impl Tab {
     }
 
     fn update_filter(&self) {
-        let show_hidden = self.hidden.is_active();
+        let show_hidden = self.hidden.get();
         self.filter.set_filter_func(move |row| {
             let item = row
                 .downcast_ref::<glib::BoxedAnyObject>()
@@ -1671,7 +1756,7 @@ impl Tab {
         let count = self.filtered.n_items();
         if count > 0 {
             self.content
-                .set_visible_child_name(if self.view_mode.selected() == 1 {
+                .set_visible_child_name(if self.icon_mode.is_active() {
                     "icons"
                 } else {
                     "details"
@@ -1698,12 +1783,17 @@ impl Tab {
             tr("Чтение папки…").to_owned()
         } else if self.mutating.get() {
             tr("Выполняется операция…").to_owned()
-        } else if let Some((_, name)) = self.selected() {
-            format!("{}: {name}", tr("Выбрано"))
-        } else if selected > 0 {
-            format!("{}: {selected}", tr("Выбрано объектов"))
         } else {
-            format!("{}: {count}", tr("Объектов"))
+            let mut summary = format!("{}: {count}", tr("Объектов"));
+            if let Some(entry) = entry.as_deref() {
+                summary.push_str(&format!("    │    {}: {}", tr("Выбрано"), entry.name));
+                if let Some(size) = entry.size {
+                    summary.push_str(&format!("    │    {}", glib::format_size(size)));
+                }
+            } else if selected > 0 {
+                summary.push_str(&format!("    │    {}: {selected}", tr("Выбрано объектов")));
+            }
+            summary
         };
         let admin = self.directory().has_uri_scheme("admin");
         let status = if admin {
@@ -1908,7 +1998,7 @@ impl Tab {
             return;
         }
         let targets: HashSet<_> = files.iter().map(gio::File::uri).collect();
-        if !self.hidden.is_active()
+        if !self.hidden.get()
             && (0..self.rows.n_items()).any(|position| {
                 self.rows
                     .item(position)
@@ -1919,7 +2009,7 @@ impl Tab {
                     })
             })
         {
-            self.hidden.set_active(true);
+            self.command(Command::Hidden);
         }
         let mut positions = (0..self.selection.n_items()).filter(|&position| {
             self.entry_target(position)
@@ -1945,7 +2035,7 @@ impl Tab {
                                 .entry_target(first)
                                 .is_some_and(|(entry, _)| entry.equal(&file))
                         {
-                            if tab.view_mode.selected() == 1 {
+                            if tab.icon_mode.is_active() {
                                 tab.grid.grab_focus();
                                 tab.grid.scroll_to(first, gtk::ListScrollFlags::FOCUS, None);
                             } else {
@@ -2367,9 +2457,9 @@ fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalListItemFactory
         let icon = gtk::Image::new();
         let name = gtk::Label::new(None);
         let row = if tile {
-            icon.set_pixel_size(48);
-            name.set_width_chars(10);
-            name.set_max_width_chars(14);
+            icon.set_pixel_size(38);
+            name.set_width_chars(8);
+            name.set_max_width_chars(11);
             name.set_wrap(true);
             name.set_wrap_mode(pango::WrapMode::WordChar);
             name.set_lines(2);
@@ -2389,8 +2479,16 @@ fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalListItemFactory
         row.append(&name);
         connect_item_actions(item, &row, &context);
         item.set_child(Some(&row));
+        if tile {
+            let weak_item = item.downgrade();
+            icon.connect_map(move |icon| {
+                if let Some(item) = weak_item.upgrade() {
+                    photos::thumbnail(&item, icon);
+                }
+            });
+        }
     });
-    factory.connect_bind(|_, item| {
+    factory.connect_bind(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
@@ -2408,6 +2506,9 @@ fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalListItemFactory
                 icon.set_from_gicon(source);
             } else {
                 icon.set_icon_name(Some("text-x-generic-symbolic"));
+            }
+            if tile && icon.is_mapped() {
+                photos::thumbnail(item, &icon);
             }
         }
         if let Some(label) = row.last_child().and_downcast::<gtk::Label>() {

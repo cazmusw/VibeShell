@@ -280,6 +280,14 @@ def run(args, env, children, ctl, wait, spawn):
     time.sleep(.45)
     screenshot("preview-bluetooth-panel.png")
     assert primary()["powered"]
+    # The compact Connect action continues only after explicit pairing confirmation.
+    click(238, 207)
+    wait(lambda: pairing_state() == [True, 1])
+    time.sleep(.65)
+    screenshot("preview-bluetooth-connect.png")
+    click(235, 228)
+    wait(lambda: keyboard().get("paired") and keyboard().get("connected"))
+    time.sleep(.5)
     click(272, 54)
     wait(lambda: not primary()["powered"])
     # The menu resizes when the radio is off. Re-enter the switch on its new surface.
@@ -309,6 +317,7 @@ def run(args, env, children, ctl, wait, spawn):
         "pairing_cancelled_when_requester_leaves": True,
         "gtk_rejection_and_pane_close_cancellation": True,
         "gtk_pairing_without_auto_connect_or_trust": True,
+        "compact_connect_after_pairing_confirmation": True,
         "gtk_connect_disconnect_and_confirm_removal": True,
         "concurrent_reconnect_confirmed": True, "stalled_reconnect_times_out": True,
         "opt_in_pairing_enabled": True, "incoming_agent_request_rejected": True,

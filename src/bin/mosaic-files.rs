@@ -8,6 +8,8 @@ mod archive_io;
 mod archives;
 #[path = "mosaic_files/bookmarks.rs"]
 mod bookmarks;
+#[path = "mosaic_files/commands.rs"]
+mod commands;
 #[path = "mosaic_files/file_manager_bus.rs"]
 mod file_manager_bus;
 #[path = "mosaic_files/filesystem.rs"]
@@ -41,7 +43,7 @@ use std::{
 use tab::{Clipboard, Command, Tab, icon_button, unparent_popup};
 
 const APPLICATION_ID: &str = "org.mosaic.Files";
-const PLACES_WIDTH: i32 = 184;
+const PLACES_WIDTH: i32 = 166;
 
 fn main() -> glib::ExitCode {
     diagnostics::install_panic_hook("files");
@@ -84,6 +86,8 @@ fn main() -> glib::ExitCode {
             ("bookmark", "<Control>d"),
             ("new-folder", "<Control><Shift>n"),
             ("rename", "F2"),
+            ("properties", "<Alt>Return"),
+            ("copy-path", "<Control><Shift>c"),
             ("view-details", "<Control>1"),
             ("view-icons", "<Control>2"),
         ] {
@@ -174,10 +178,6 @@ impl Browser {
         notebook.add_css_class("files-tabs");
         let handle = gtk::WindowHandle::new();
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let new_tab = icon_button("list-add-symbolic", tr("Новая вкладка (Ctrl+T)"));
-        new_tab.set_action_name(Some("win.new-tab"));
-        new_tab.add_css_class("flat");
-        controls.append(&new_tab);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         spacer.set_size_request(62, -1);
         spacer.set_hexpand(true);
@@ -204,6 +204,38 @@ impl Browser {
                 }
             }),
             confirming_trash: Cell::new(false),
+        });
+        // The last label owns the add button, including after a drag or tab close.
+        let plus = icon_button("list-add-symbolic", tr("Новая вкладка (Ctrl+T)"));
+        plus.add_css_class("flat");
+        plus.add_css_class("files-add-tab");
+        plus.set_action_name(Some("win.new-tab"));
+        let move_plus = move |book: &gtk::Notebook, _: &gtk::Widget, _: u32| {
+            let last = book
+                .nth_page(None)
+                .and_then(|page| book.tab_label(&page))
+                .and_downcast::<gtk::Box>();
+            let old = plus.parent().and_downcast::<gtk::Box>();
+            if old == last {
+                return;
+            }
+            if let Some(old) = old {
+                old.remove(&plus);
+            }
+            if let Some(last) = last {
+                last.append(&plus);
+            }
+        };
+        browser.notebook.connect_page_added(move_plus.clone());
+        browser.notebook.connect_page_removed(move_plus.clone());
+        browser.notebook.connect_page_reordered(move_plus);
+        let owner = Rc::downgrade(&browser);
+        window.connect_is_active_notify(move |window| {
+            if !window.is_active()
+                && let Some(tab) = owner.upgrade().and_then(|b| b.current_tab())
+            {
+                tab.finish_address();
+            }
         });
         browser.clipboard.watch(window.clipboard());
         window.set_child(Some(&browser.notebook));
@@ -235,7 +267,7 @@ impl Browser {
         title.add_css_class("files-places-heading");
         places.append(&title);
         let home = home();
-        self.add_place(&places, tr("Домашняя папка"), "user-home-symbolic", &home);
+        self.add_place(&places, tr("Главная"), "user-home-symbolic", &home);
         places.append(pinned);
         self.populate_bookmarks(pinned);
         for (location, name, icon) in [
@@ -275,7 +307,7 @@ impl Browser {
         places.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         self.add_place(
             &places,
-            tr("Файловая система"),
+            tr("Диск"),
             "drive-harddisk-symbolic",
             &gio::File::for_path("/"),
         );
@@ -420,7 +452,10 @@ impl Browser {
             ("search", Command::Search),
             ("hidden", Command::Hidden),
             ("new-folder", Command::NewFolder),
+            ("new-file", Command::NewFile),
             ("rename", Command::Rename),
+            ("properties", Command::Properties),
+            ("copy-path", Command::CopyPath),
             ("view-details", Command::Details),
             ("view-icons", Command::Icons),
         ] {
@@ -554,7 +589,10 @@ impl Browser {
             }
         });
         self.tabs.borrow_mut().push(tab.clone());
-        let page = self.notebook.append_page(&tab.page, Some(&label));
+        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        label.add_css_class("files-tab");
+        slot.append(&label);
+        let page = self.notebook.append_page(&tab.page, Some(&slot));
         self.notebook.set_tab_reorderable(&tab.page, true);
         self.notebook.set_current_page(Some(page));
         tab
@@ -867,8 +905,7 @@ fn settings_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     menu.append_submenu(Some(tr("Язык интерфейса")), &languages);
     let button = gtk::MenuButton::builder()
-        .icon_name("emblem-system-symbolic")
-        .direction(gtk::ArrowType::Up)
+        .icon_name("view-more-horizontal-symbolic")
         .menu_model(&menu)
         .tooltip_text(tr("Настройки проводника"))
         .build();

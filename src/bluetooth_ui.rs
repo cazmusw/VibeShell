@@ -105,6 +105,12 @@ impl BluetoothPane {
             controls.append(&power);
         }
         controls.append(&search);
+        if compact {
+            classic_search.set_icon_name("audio-headphones-symbolic");
+            classic_search
+                .update_property(&[gtk::accessible::Property::Label("Поиск аудиоустройств")]);
+            controls.append(&classic_search);
+        }
         widget.append(&controls);
         let status = gtk::Label::new(Some("Проверка BlueZ…"));
         status.set_xalign(0.);
@@ -299,6 +305,8 @@ impl BluetoothPane {
             self.adapters.set_visible(snapshot.adapters.len() > 1);
             self.search
                 .set_visible(adapter.is_some_and(|adapter| adapter.powered));
+            self.classic_search
+                .set_visible(adapter.is_some_and(|adapter| adapter.powered && !adapter.searching));
             self.device_scroll
                 .set_visible(adapter.is_some_and(|a| a.powered && !a.devices.is_empty()));
         }
@@ -330,11 +338,23 @@ impl BluetoothPane {
         } else {
             "Включить"
         });
-        self.search.set_label(if adapter.searching {
+        let search_label = if adapter.searching {
             "Остановить поиск"
         } else {
             "Найти устройства"
-        });
+        };
+        if self.radio.is_some() {
+            self.search.set_icon_name(if adapter.searching {
+                "process-stop-symbolic"
+            } else {
+                "edit-find-symbolic"
+            });
+            self.search.set_tooltip_text(Some(search_label));
+            self.search
+                .update_property(&[gtk::accessible::Property::Label(search_label)]);
+        } else {
+            self.search.set_label(search_label);
+        }
         self.status.set_text(if pending {
             "Ожидание ответа BlueZ…"
         } else if let Some(message) = self.message.get() {
@@ -431,8 +451,17 @@ impl BluetoothPane {
         action: DeviceAction,
         enabled: bool,
     ) -> gtk::Button {
-        let button = gtk::Button::with_label(action.label());
-        let accessible = format!("{} — {}", action.label(), target.identity);
+        let connect_after_pair = self.radio.is_some() && action == DeviceAction::Pair;
+        let label = if connect_after_pair {
+            "Подключить"
+        } else {
+            action.label()
+        };
+        let button = gtk::Button::with_label(label);
+        if connect_after_pair {
+            button.set_tooltip_text(Some("Сопрячь и подключить устройство"));
+        }
+        let accessible = format!("{label} — {}", target.identity);
         button.update_property(&[gtk::accessible::Property::Label(&accessible)]);
         button.set_sensitive(enabled);
         let weak = Rc::downgrade(self);

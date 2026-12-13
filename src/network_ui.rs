@@ -78,7 +78,8 @@ struct ProfileOffer {
 }
 
 pub struct WifiPane {
-    radio: Option<gtk::Switch>,
+    compact: bool,
+    pub(crate) power: gtk::Switch,
     switching: Cell<bool>,
     results_scroll: gtk::ScrolledWindow,
     widget: gtk::Box,
@@ -120,11 +121,14 @@ impl WifiPane {
         let stack = gtk::Stack::new();
         stack.set_vexpand(true);
         stack.add_named(&networks, Some("networks"));
-        let radio = compact.then(gtk::Switch::new);
-        if let Some(toggle) = &radio {
+        let power = gtk::Switch::new();
+        power.set_sensitive(false);
+        power.set_valign(gtk::Align::Center);
+        power.set_tooltip_text(Some("Wi-Fi"));
+        if compact {
             widget.append(&crate::shell_style::radio_header(
                 "Беспроводная сеть",
-                toggle,
+                &power,
             ));
         }
         widget.append(&stack);
@@ -205,7 +209,8 @@ impl WifiPane {
         }
 
         let pane = Rc::new(Self {
-            radio,
+            compact,
+            power,
             switching: Cell::new(false),
             results_scroll: scroll,
             widget,
@@ -226,7 +231,8 @@ impl WifiPane {
             refreshing: Cell::new(false),
             syncing: Cell::new(false),
         });
-        if let Some(toggle) = &pane.radio {
+        {
+            let toggle = &pane.power;
             let weak = Rc::downgrade(&pane);
             toggle.connect_active_notify(move |toggle| {
                 if let Some(pane) = weak.upgrade().filter(|p| !p.syncing.get()) {
@@ -465,6 +471,19 @@ impl WifiPane {
             title.set_xalign(0.);
             title.set_ellipsize(gtk::pango::EllipsizeMode::End);
             title.set_tooltip_text(Some(&network.name));
+            if self.compact {
+                let icon =
+                    gtk::Image::from_icon_name(if network.protection == Protection::Secured {
+                        "network-wireless-encrypted-symbolic"
+                    } else {
+                        "network-wireless-symbolic"
+                    });
+                icon.add_css_class("device-icon");
+                if network.connected {
+                    icon.add_css_class("connected");
+                }
+                row.append(&icon);
+            }
             row.append(&title);
             let protection = match network.protection {
                 Protection::Open => "Открытая",
@@ -477,7 +496,7 @@ impl WifiPane {
             };
             let detail = gtk::Label::new(Some(detail));
             detail.add_css_class("dim-label");
-            if self.radio.is_none() {
+            if !self.compact {
                 row.append(&detail);
             }
             let signal = gtk::Label::new(Some(&format!("{}%", network.strength)));
@@ -490,7 +509,7 @@ impl WifiPane {
                 } else {
                     "Подключить"
                 };
-                let button = if self.radio.is_some() {
+                let button = if self.compact {
                     let icon = if network.connected {
                         "object-select-symbolic"
                     } else {
@@ -527,10 +546,13 @@ impl WifiPane {
         let adapter = self.selected(snapshot);
         let pending = self.pending.borrow();
         let message = self.message.borrow();
-        if let Some(toggle) = &self.radio {
+        {
+            let toggle = &self.power;
             self.syncing.set(true);
             if !self.switching.get() {
-                toggle.set_active(snapshot.enabled);
+                toggle.set_active(
+                    snapshot.enabled && snapshot.hardware_enabled && !snapshot.adapters.is_empty(),
+                );
             }
             toggle.set_sensitive(
                 snapshot.available
@@ -540,6 +562,8 @@ impl WifiPane {
                     && !self.switching.get(),
             );
             self.syncing.set(false);
+        }
+        if self.compact {
             self.adapters
                 .set_visible(snapshot.enabled && snapshot.adapters.len() > 1);
             self.scan
@@ -575,7 +599,7 @@ impl WifiPane {
         let text = if !snapshot.available {
             "NetworkManager недоступен"
         } else if snapshot.adapters.is_empty() {
-            "Адаптеры Wi-Fi не найдены"
+            "Система не обнаружила адаптер Wi-Fi"
         } else if !snapshot.hardware_enabled {
             "Wi-Fi отключён аппаратно"
         } else if self.switching.get() {

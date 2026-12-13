@@ -109,25 +109,25 @@
 }
 
 .mosaic-files .files-tile {
-    min-width: 104px;
-    min-height: 84px;
-    padding: 8px 5px;
+    min-width: 82px;
+    min-height: 70px;
+    padding: 5px 3px;
 }
 
 .mosaic-files .files-list .files-detail,
-.mosaic-files .files-status,
 .mosaic-files .files-empty {
     opacity: 0.72;
 }
 
 .mosaic-files .files-status {
-    padding: 2px 12px;
+    padding: 2px 6px 2px 12px;
+    font-size: 0.91em;
     border-top: 1px solid alpha(currentColor, 0.12);
 }
 
-.mosaic-files .files-status menubutton > button {
+.mosaic-files .files-status > button {
     min-height: 20px;
-    padding: 2px 6px;
+    padding: 2px 4px;
 }
 
 .mosaic-files .files-admin-status {
@@ -157,9 +157,13 @@
 .mosaic-files .files-tabs > header tab {
     border-radius: 8px 8px 0 0;
     box-shadow: none;
-    padding: 2px 10px;
+    padding: 0;
 }
-.mosaic-files .files-tabs > header tab:checked {
+.mosaic-files .files-tab {
+    padding: 2px 10px;
+    border-radius: 8px 8px 0 0;
+}
+.mosaic-files .files-tabs > header tab:checked .files-tab {
     background: #151b26;
     color: white;
     font-weight: 600;
@@ -256,4 +260,35 @@
 }
 .files-context-menu .files-quick {
     min-width: 412px;
+}
+
+.mosaic-files .files-status > button:checked {
+    background: #414141;
+    color: white;
+}
+.files-context-menu .files-choices {
+    min-width: 190px;
+}
+.files-context-menu .files-choices button {
+    min-height: 30px;
+    padding: 1px 9px;
+}
+.files-context-menu .files-choices separator {
+    margin: 4px 2px;
+}
+
+.mosaic-files .files-tabs > header tab:checked {
+    background: transparent;
+}
+.mosaic-files .files-add-tab {
+    min-width: 34px;
+    min-height: 28px;
+    padding: 0;
+    margin: 0 3px;
+}
+.mosaic-files .files-inspector .files-properties {
+    margin-bottom: 16px;
+}
+.mosaic-files .files-inspector .files-heading {
+    margin: 18px 14px;
 }

@@ -42,6 +42,15 @@ impl Inspector {
             .column_spacing(10)
             .build();
         properties.add_css_class("files-properties");
+        let heading = gtk::Label::new(Some(tr("Сведения")));
+        heading.set_xalign(0.);
+        heading.add_css_class("heading");
+        properties.attach(&heading, 0, 0, 2, 1);
+        let open_properties = gtk::Button::with_label(tr("Свойства"));
+        open_properties.set_halign(gtk::Align::Start);
+        open_properties.set_tooltip_text(Some("Alt+Enter"));
+        open_properties.set_action_name(Some("win.properties"));
+        properties.attach(&open_properties, 0, 6, 2, 1);
         body.append(&properties);
         let field = |row, key| {
             let label = gtk::Label::new(Some(tr(key)));
@@ -49,7 +58,7 @@ impl Inspector {
             label.add_css_class("dim-label");
             properties.attach(&label, 0, row, 1, 1);
             let value = gtk::Label::new(None);
-            value.set_xalign(0.0);
+            value.set_xalign(1.0);
             value.set_hexpand(true);
             value.set_selectable(true);
             value.set_ellipsize(pango::EllipsizeMode::Middle);
@@ -67,11 +76,11 @@ impl Inspector {
             icon,
             title,
             hint,
-            kind: field(0, "Тип"),
-            location: field(1, "Расположение"),
+            kind: field(1, "Тип"),
+            location: field(3, "Расположение"),
             size: field(2, "Размер"),
-            modified: field(3, "Изменён"),
-            permissions: field(4, "Права доступа"),
+            modified: field(4, "Изменён"),
+            permissions: field(5, "Права доступа"),
             properties,
             size_binding: RefCell::default(),
         }
@@ -89,6 +98,8 @@ impl Inspector {
         {
             binding.unbind();
         }
+        self.title
+            .set_xalign(if entry.is_some() { 0.0 } else { 0.5 });
         self.properties.set_visible(entry.is_some());
         self.hint.set_visible(entry.is_none());
         let Some(entry) = entry else {

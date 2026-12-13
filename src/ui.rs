@@ -85,6 +85,7 @@ struct View {
     path: PathBuf,
     tracker: Rc<RefCell<Tracker>>,
     preview_busy: Cell<bool>,
+    preview_cache: RefCell<std::collections::VecDeque<CachedFrame>>,
     shared: Shared,
     pending: RefCell<Launches>,
     preferences: RefCell<Option<Preferences>>,
@@ -195,6 +196,12 @@ struct WindowCard {
     title: gtk::Label,
     status: Cell<&'static str>,
     preview: CardPreview,
+}
+struct CachedFrame {
+    key: (u64, u32),
+    identifier: String,
+    texture: gdk::Texture,
+    captured: Instant,
 }
 struct CardPreview {
     stack: gtk::Stack,
@@ -1562,6 +1569,12 @@ impl View {
         let owner = Rc::downgrade(dock);
         let button = button.downgrade();
         let delay = u64::from(self.settings.borrow().dock.hover.cards_show_delay_ms);
+        if delay == 0 {
+            if let Some(button) = button.upgrade().filter(|b| b.is_mapped()) {
+                self.show_cards(dock, &id, &button);
+            }
+            return;
+        }
         let timer =
             glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
                 if let (Some(v), Some(dock)) = (weak.upgrade(), owner.upgrade()) {
@@ -1591,7 +1604,9 @@ impl View {
         glib::spawn_future_local(async move {
             let mut interval = Duration::ZERO;
             loop {
-                glib::timeout_future(interval).await;
+                if !interval.is_zero() {
+                    glib::timeout_future(interval).await;
+                }
                 let (Some(view), Some(dock), Some(popup), Some(scroll)) = (
                     view.upgrade(),
                     dock.upgrade(),
@@ -1609,9 +1624,11 @@ impl View {
                         };
                         let tracker = view.tracker.borrow();
                         let mut candidate = None;
-                        for row in &open.rows {
-                            let identifier = row
-                                .visible_in(&scroll)
+                        for (index, row) in open.rows.iter().enumerate() {
+                            // Start the first capture before GTK's first allocation.
+                            let visible =
+                                row.visible_in(&scroll) || (index == 0 && scroll.height() == 0);
+                            let identifier = visible
                                 .then(|| tracker.preview_identifier(row.key))
                                 .flatten();
                             if row.preview.invalidate(identifier) {
@@ -1647,7 +1664,7 @@ impl View {
                 else {
                     break;
                 };
-                if !row.visible_in(&scroll)
+                if (!row.visible_in(&scroll) && scroll.height() > 0)
                     || view.tracker.borrow().preview_identifier(key) != Some(identifier.as_str())
                 {
                     continue;
@@ -1655,6 +1672,17 @@ impl View {
                 if let Ok(Some(bytes)) = result
                     && let Some(texture) = crate::dock_preview::texture(bytes)
                 {
+                    let mut cache = view.preview_cache.borrow_mut();
+                    cache.retain(|frame| {
+                        frame.key != key && frame.captured.elapsed() < Duration::from_secs(8)
+                    });
+                    cache.truncate(7);
+                    cache.push_front(CachedFrame {
+                        key,
+                        identifier: identifier.clone(),
+                        texture: texture.clone(),
+                        captured: Instant::now(),
+                    });
                     row.preview.display(identifier, &texture);
                     row.describe();
                 }
@@ -1731,6 +1759,15 @@ impl View {
                 status: Cell::new(""),
                 preview,
             };
+            if let Some(identifier) = self.tracker.borrow().preview_identifier(key)
+                && let Some(frame) = self.preview_cache.borrow().iter().find(|frame| {
+                    frame.key == key
+                        && frame.identifier == identifier
+                        && frame.captured.elapsed() < Duration::from_secs(8)
+                })
+            {
+                row.preview.display(identifier.to_owned(), &frame.texture);
+            }
             row.update(window);
             rows.push(row);
             card.connect_clicked(move |_| {
@@ -2779,6 +2816,9 @@ impl View {
             header.pack_start(&back);
         }
         let pane = crate::network_ui::WifiPane::new();
+        if let Some(header) = body.first_child().and_downcast::<gtk::HeaderBar>() {
+            header.pack_end(&pane.power);
+        }
         body.append(pane.widget());
         *self.wifi_pane.borrow_mut() = Some(pane);
         window.present();
@@ -3490,6 +3530,7 @@ pub fn run(
         path,
         tracker,
         preview_busy: Cell::new(false),
+        preview_cache: RefCell::default(),
         shared,
         pending: RefCell::new(Launches::default()),
         preferences: RefCell::new(None),

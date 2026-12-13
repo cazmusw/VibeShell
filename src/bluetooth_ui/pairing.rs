@@ -41,6 +41,7 @@ impl Pairing {
 
 impl BluetoothPane {
     pub(super) fn start_pairing(self: &Rc<Self>, target: &DeviceTarget) {
+        let connect_target = self.radio.is_some().then(|| target.clone());
         let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
         self.pairing.replace(Some(Pairing {
             token,
@@ -98,11 +99,24 @@ impl BluetoothPane {
                     .pairing
                     .take()
                     .is_some_and(|pairing| pairing.cancelling)
-                    && message.is_some()
                 {
                     message = Some("Сопряжение отменено");
                 }
                 pane.render_inline();
+            }
+            // Only the explicit Connect command in the compact menu continues
+            // after pairing. Revalidate the BlueZ owner, adapter and address first.
+            if message.is_none()
+                && let Some(target) = connect_target
+            {
+                let snapshot = super::read_snapshot().await;
+                if let Some(pane) = weak.upgrade() {
+                    pane.receive(snapshot);
+                    if pane.can_change(&target, super::DeviceAction::Connect) {
+                        pane.change_device(&target, super::DeviceAction::Connect);
+                        return;
+                    }
+                }
             }
             Self::complete_action(weak, message).await;
         });

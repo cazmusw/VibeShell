@@ -54,6 +54,14 @@ impl AddressBar {
             glib::Propagation::Proceed
         });
         entry.add_controller(keys);
+        let focus = gtk::EventControllerFocus::new();
+        let weak_stack = stack.downgrade();
+        focus.connect_leave(move |_| {
+            if let Some(stack) = weak_stack.upgrade() {
+                stack.set_visible_child_name("segments");
+            }
+        });
+        entry.add_controller(focus);
         Self {
             widget,
             entry,
@@ -109,7 +117,7 @@ impl AddressBar {
             }
             let name = display_location(&component);
             let label = gtk::Label::new(Some(&name));
-            label.set_max_width_chars(22);
+            label.set_max_width_chars(if component.equal(file) { 32 } else { 22 });
             label.set_ellipsize(pango::EllipsizeMode::Middle);
             let button = gtk::Button::builder().child(&label).build();
             button.add_css_class("flat");

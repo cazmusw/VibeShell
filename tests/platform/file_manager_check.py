@@ -122,6 +122,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         # Navigation and the toolbar remain asynchronous even for local directories.
         time.sleep(.3)
         click(171, 146)
+        time.sleep(.2)
+        send("-k", "Return")  # First entry in Create is New Folder.
         time.sleep(.25)
         send("-d", "12", name, "-s", "110", "-k", "Return")
         try:
@@ -385,7 +387,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     click(806, 210, 273, settle=.2)
     time.sleep(.3)
     preview("preview-files-copy-path.png")
-    menu_item(5)
+    menu_item(7)
     control("l")
     control("v")
     send("-k", "Return")
@@ -400,10 +402,13 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         (view_source / name).write_text(data)
 
     open_folder(view_source)
-    click(1090, 183)
+    click(604, 146)
+    time.sleep(.25)
+    preview("preview-files-sort-menu.png")
+    click(600, 292)  # Size. The subsequent paste verifies the order.
     time.sleep(.25)
     click(420, 210)
-    control("2")
+    click(1118, 573)  # Grid view in the status bar.
     time.sleep(.3)
     if args.grim:
         subprocess.run([args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-files-grid.png"))],
@@ -620,15 +625,15 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     assert sensitive not in ctl("logs").stdout
     if args.grim:
         def sidebar_sample():
-            return subprocess.check_output([args.grim, "-g", "285,543 53x18", "-"],
+            return subprocess.check_output([args.grim, "-g", "285,543 46x18", "-"],
                                            env=env, timeout=5)
 
         before_narrowing = sidebar_sample()
-        drag([(326, 402), (314, 402), (298, 402), (278, 402)])
+        drag([(308, 402), (298, 402), (288, 402), (278, 402)])
         pointer_command("button 272 0")
         wait(lambda: sidebar_sample() != before_narrowing, seconds=4)
         preview("preview-files-narrow-sidebar.png")
-        drag([(278, 402), (298, 402), (314, 402), (326, 402)])
+        drag([(278, 402), (288, 402), (298, 402), (308, 402)])
         pointer_command("button 272 0")
         wait(lambda: sidebar_sample() == before_narrowing, seconds=4)
     photos = home / "photos"
@@ -795,9 +800,9 @@ def run(args, env, root, children, logs, ctl, wait, windows):
 
     def open_file_properties(directory):
         open_folder(directory)
-        click(806, 210, 273, settle=.2)
+        click(806, 210, settle=.2)
         time.sleep(.3)
-        menu_item(6)
+        send("-M", "alt", "-k", "Return", "-m", "alt")
         files_modal(main_window)
         time.sleep(.3)
 
