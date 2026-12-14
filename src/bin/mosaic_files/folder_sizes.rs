@@ -23,23 +23,23 @@ const MAX_CACHE_AGE: u64 = 7 * 24 * 60 * 60;
 const MAX_RECORDS: usize = 512;
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_CACHE_BYTES: usize = 12 * 1024 * 1024;
-const MAX_DEPTH: usize = 192;
-const MAX_OBJECTS: usize = 100_000;
-const MAX_SCAN_TIME: Duration = Duration::from_secs(2);
-const CACHE_VERSION: u8 = 1;
+// A parent timestamp cannot detect writes deep inside an existing subtree.
+const RECHECK_AFTER: u64 = 180;
+const CACHE_VERSION: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Value {
     Cached(u64),
     Measured(u64),
     Unavailable,
-    Limit,
+    Partial(u64),
 }
 
 type Publish = Box<dyn Fn(&Path, Value)>;
 
 struct Job {
     folders: Vec<PathBuf>,
+    force: bool,
     publish: Publish,
 }
 
@@ -76,12 +76,14 @@ impl Queue {
     pub fn submit(
         self: &Rc<Self>,
         folders: Vec<PathBuf>,
+        force: bool,
         publish: impl Fn(&Path, Value) + 'static,
     ) {
         self.cancel();
         if !folders.is_empty() {
             self.next.replace(Some(Job {
                 folders,
+                force,
                 publish: Box::new(publish),
             }));
         }
@@ -114,16 +116,23 @@ impl Queue {
                 let path = queue.cache_file.clone();
                 drop(queue);
 
-                let (folders, publish) = job.map_or_else(
-                    || (Vec::new(), None),
-                    |job| (job.folders, Some(job.publish)),
+                let (folders, force, publish) = job.map_or_else(
+                    || (Vec::new(), false, None),
+                    |job| (job.folders, job.force, Some(job.publish)),
                 );
                 let (send, recv) = async_channel::bounded(16);
                 let token = cancel.clone();
                 let worker = gio::spawn_blocking(move || {
-                    work(&path, folders, invalidations, &token, |path, value| {
-                        let _ = send.send_blocking((path, value));
-                    });
+                    work(
+                        &path,
+                        folders,
+                        force,
+                        invalidations,
+                        &token,
+                        |path, value| {
+                            let _ = send.send_blocking((path, value));
+                        },
+                    );
                 });
                 while let Ok((path, value)) = recv.recv().await {
                     if !cancel.load(Ordering::Relaxed)
@@ -170,7 +179,7 @@ impl From<Stat> for Stamp {
 enum ScanError {
     Cancelled,
     Unavailable,
-    Limit,
+    Partial(u64),
 }
 
 impl From<rustix::io::Errno> for ScanError {
@@ -197,50 +206,68 @@ fn scan(path: &Path, cancel: &AtomicBool) -> Result<(u64, Stamp), ScanError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(ScanError::Cancelled);
     }
-    let started = Instant::now();
     let root = open(path, DIRECTORY_FLAGS, Mode::empty())?;
-    let stamp = Stamp::from(fstat(&root)?);
+    let info = fstat(&root)?;
+    let stamp = Stamp::from(info);
     let mut stack = vec![Dir::new(root)?];
-    let mut bytes = 0u64;
+    let mut seen = HashSet::from([(info.st_dev, info.st_ino)]);
+    let mut blocks = info.st_blocks;
+    let mut incomplete = false;
     let mut visited = 0usize;
 
-    while let Some(depth) = stack.len().checked_sub(1) {
-        let parent = &mut stack[depth];
+    while let Some(dir) = stack.last_mut() {
         if cancel.load(Ordering::Relaxed) {
             return Err(ScanError::Cancelled);
         }
-        let Some(child) = parent.read() else {
+        let Some(child) = dir.read() else {
             stack.pop();
             continue;
         };
-        let name = child?.file_name().to_owned();
+        let Ok(child) = child else {
+            incomplete = true;
+            stack.pop();
+            continue;
+        };
+        let name = child.file_name();
         if matches!(name.to_bytes(), b"." | b"..") {
             continue;
         }
         visited += 1;
-        if visited > MAX_OBJECTS
-            || (visited.is_multiple_of(256) && started.elapsed() > MAX_SCAN_TIME)
-        {
-            return Err(ScanError::Limit);
+        if visited.is_multiple_of(1024) {
+            // Yield between batches, even on a hot filesystem cache.
+            std::thread::sleep(Duration::from_millis(2));
         }
-        let parent = parent.fd()?;
-        let info = statat(parent, &name, AtFlags::SYMLINK_NOFOLLOW)?;
-        match FileType::from_raw_mode(info.st_mode) {
-            FileType::RegularFile => {
-                let size = u64::try_from(info.st_size).map_err(|_| ScanError::Unavailable)?;
-                bytes = bytes.checked_add(size).ok_or(ScanError::Limit)?;
+        let parent = dir.fd()?;
+        let info = match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(info) => info,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(_) => {
+                incomplete = true;
+                continue;
             }
-            FileType::Directory => {
-                if depth + 1 >= MAX_DEPTH {
-                    return Err(ScanError::Limit);
-                }
-                // Resolve every child relative to the open parent. NOFOLLOW also
-                // protects the interval between reading metadata and opening a child.
-                let child = Dir::new(openat(parent, &name, DIRECTORY_FLAGS, Mode::empty())?)?;
-                stack.push(child);
-            }
-            _ => {}
+        };
+        let directory = FileType::from_raw_mode(info.st_mode) == FileType::Directory;
+        // Count hard links once per measured tree and break bind-mount cycles.
+        if (directory || info.st_nlink > 1) && !seen.insert((info.st_dev, info.st_ino)) {
+            continue;
         }
+        blocks = blocks
+            .checked_add(info.st_blocks)
+            .ok_or(ScanError::Unavailable)?;
+        if directory {
+            match openat(parent, name, DIRECTORY_FLAGS, Mode::empty()).and_then(Dir::new) {
+                Ok(child) => stack.push(child),
+                Err(_) => incomplete = true,
+            }
+        }
+    }
+    // st_blocks is expressed in 512-byte units, also for sparse files.
+    let bytes = u64::try_from(blocks)
+        .map_err(|_| ScanError::Unavailable)?
+        .checked_mul(512)
+        .ok_or(ScanError::Unavailable)?;
+    if incomplete {
+        return Err(ScanError::Partial(bytes));
     }
     if directory_stamp(path)? != stamp {
         return Err(ScanError::Unavailable);
@@ -280,12 +307,15 @@ fn affected(path: &Path, invalidations: &HashSet<PathBuf>) -> bool {
 fn work(
     path: &Path,
     folders: Vec<PathBuf>,
-    invalidations: HashSet<PathBuf>,
+    force: bool,
+    mut invalidations: HashSet<PathBuf>,
     cancel: &AtomicBool,
     mut publish: impl FnMut(PathBuf, Value),
 ) {
     let records = read_cache(path);
     let now = timestamp();
+    let mut pending = Vec::new();
+    let mut stale = Vec::new();
     for folder in &folders {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -295,12 +325,21 @@ fn work(
             && now.saturating_sub(record.measured_at) <= MAX_CACHE_AGE
             && directory_stamp(folder) == Ok(record.stamp)
         {
-            publish(folder.clone(), Value::Cached(record.bytes));
+            let age = now.saturating_sub(record.measured_at);
+            if !force && record.measured_at <= now && age < RECHECK_AFTER {
+                publish(folder.clone(), Value::Measured(record.bytes));
+            } else {
+                publish(folder.clone(), Value::Cached(record.bytes));
+                stale.push(folder.clone());
+            }
+        } else {
+            pending.push(folder.clone());
         }
     }
 
     let mut updates = HashMap::new();
-    for folder in folders {
+    let mut saved = Instant::now();
+    for folder in pending.into_iter().chain(stale) {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -316,15 +355,24 @@ fn work(
             ),
             Err(ScanError::Cancelled) => break,
             Err(ScanError::Unavailable) => (Value::Unavailable, None),
-            Err(ScanError::Limit) => (Value::Limit, None),
+            Err(ScanError::Partial(bytes)) => (Value::Partial(bytes), None),
         };
         publish(folder.clone(), value);
         if folder.as_os_str().as_encoded_bytes().len() <= MAX_PATH_BYTES {
             updates.insert(folder, record);
+            if saved.elapsed() >= Duration::from_secs(2) {
+                save(path, &invalidations, std::mem::take(&mut updates));
+                invalidations.clear();
+                saved = Instant::now();
+            }
         }
     }
+    save(path, &invalidations, updates);
+}
+
+fn save(path: &Path, invalidations: &HashSet<PathBuf>, updates: HashMap<PathBuf, Option<Record>>) {
     if (!updates.is_empty() || !invalidations.is_empty())
-        && let Err(error) = write_cache(path, &invalidations, updates)
+        && let Err(error) = write_cache(path, invalidations, updates)
     {
         diagnostics::event(
             "files",
@@ -433,21 +481,52 @@ fn write_cache(
 mod tests {
     use super::*;
     use std::fs::{self, Permissions};
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+
+    fn allocated(path: &Path) -> u64 {
+        fs::symlink_metadata(path).unwrap().blocks() * 512
+    }
+
+    #[test]
+    fn counts_sparse_files_and_hard_links_by_disk_allocation() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let data = root.join(".hidden");
+        fs::write(&data, [1; 8192]).unwrap();
+        File::options()
+            .write(true)
+            .open(&data)
+            .unwrap()
+            .set_len(1 << 30)
+            .unwrap();
+        fs::hard_link(&data, root.join("alias")).unwrap();
+        assert_eq!(
+            scan(root, &AtomicBool::new(false)).unwrap().0,
+            allocated(root) + allocated(&data)
+        );
+    }
 
     #[test]
     fn measures_deep_tree_without_following_links() {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path().join("tree");
         let outside = scratch.path().join("outside");
-        let deep = (0..150).fold(root.clone(), |path, _| path.join("d"));
+        let deep = (0..212).fold(root.clone(), |path, _| path.join("d"));
         fs::create_dir_all(&deep).unwrap();
         fs::write(&outside, [0; 24]).unwrap();
         fs::write(deep.join("nested"), [0; 3]).unwrap();
         symlink(&outside, deep.join("file-link")).unwrap();
         symlink(&root, deep.join("loop")).unwrap();
         let cancel = AtomicBool::new(false);
-        assert_eq!(scan(&root, &cancel).unwrap().0, 3);
+        let expected = deep
+            .ancestors()
+            .take_while(|p| p.starts_with(&root))
+            .map(allocated)
+            .sum::<u64>()
+            + allocated(&deep.join("nested"))
+            + allocated(&deep.join("loop"))
+            + allocated(&deep.join("file-link"));
+        assert_eq!(scan(&root, &cancel).unwrap().0, expected);
         assert_eq!(
             scan(&deep.join("loop"), &cancel),
             Err(ScanError::Unavailable)
@@ -457,7 +536,7 @@ mod tests {
     }
 
     #[test]
-    fn inaccessible_child_does_not_produce_a_partial_size() {
+    fn inaccessible_child_is_marked_incomplete() {
         let scratch = tempfile::tempdir().unwrap();
         let blocked = scratch.path().join("blocked");
         fs::create_dir(&blocked).unwrap();
@@ -467,9 +546,12 @@ mod tests {
         let accessible = open(&blocked, DIRECTORY_FLAGS, Mode::empty()).is_ok();
         fs::set_permissions(&blocked, Permissions::from_mode(0o700)).unwrap();
         if accessible {
-            assert_eq!(result.unwrap().0, 11);
+            assert_eq!(
+                result.unwrap().0,
+                allocated(scratch.path()) + allocated(&blocked) + allocated(&blocked.join("file"))
+            );
         } else {
-            assert_eq!(result, Err(ScanError::Unavailable));
+            assert!(matches!(result, Err(ScanError::Partial(_))));
         }
     }
 
@@ -484,26 +566,46 @@ mod tests {
         fs::write(&cache, b"{").unwrap();
         fs::write(&file, [0; 7]).unwrap();
         assert!(read_cache(&cache).is_empty());
-        let measure = |invalidations| {
+        let measure = |force, invalidations| {
             let mut values = Vec::new();
             work(
                 &cache,
                 vec![folder.clone()],
+                force,
                 invalidations,
                 &AtomicBool::new(false),
                 |_, value| values.push(value),
             );
             values
         };
-        assert_eq!(measure(HashSet::new()), [Value::Measured(7)]);
+        let total = || allocated(&folder) + allocated(&nested) + allocated(&file);
+        let before = total();
+        assert_eq!(measure(false, HashSet::new()), [Value::Measured(before)]);
         let stamp = directory_stamp(&folder).unwrap();
-        fs::write(&file, [0; 9]).unwrap();
+        fs::write(&file, [1; 32768]).unwrap();
         assert_eq!(directory_stamp(&folder).unwrap(), stamp);
+        let after = total();
+        assert_eq!(measure(false, HashSet::new()), [Value::Measured(before)]);
         assert_eq!(
-            measure(HashSet::new()),
-            [Value::Cached(7), Value::Measured(9)]
+            measure(true, HashSet::new()),
+            [Value::Cached(before), Value::Measured(after)]
         );
-        assert_eq!(read_cache(&cache)[&folder].bytes, 9);
-        assert_eq!(measure(HashSet::from([nested])), [Value::Measured(9)]);
+        assert_eq!(read_cache(&cache)[&folder].bytes, after);
+        let mut stale = read_cache(&cache).remove(&folder).unwrap();
+        stale.measured_at -= RECHECK_AFTER;
+        write_cache(
+            &cache,
+            &HashSet::new(),
+            HashMap::from([(folder.clone(), Some(stale))]),
+        )
+        .unwrap();
+        assert_eq!(
+            measure(false, HashSet::new()),
+            [Value::Cached(after), Value::Measured(after)]
+        );
+        assert_eq!(
+            measure(false, HashSet::from([nested])),
+            [Value::Measured(after)]
+        );
     }
 }

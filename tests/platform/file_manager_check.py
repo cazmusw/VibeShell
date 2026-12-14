@@ -573,9 +573,23 @@ def run(args, env, root, children, logs, ctl, wait, windows):
 
     # The copies are test files in the private home and data directories.
     time.sleep(.33)
-    click(420, 210)
+    if args.grim:
+        def row_color():
+            return subprocess.check_output(
+                [args.grim, "-t", "ppm", "-g", "650,210 1x1", "-"], env=env, timeout=5
+            )[-3:]
+
+        click(684, 414)
+        pointer_command("move 420 210")
+        time.sleep(.25)
+        before_press = row_color()
+        pointer_command("button 272 1")
+        wait(lambda: row_color() != before_press)
+        pointer_command("button 272 0")
+    else:
+        click(420, 210)
     control("a")
-    click(494, 146)
+    send("-k", "Delete")
     wait(lambda: (active := active_window()) and active[:2] != main_window[:2])
     send("-k", "Escape")
     wait(lambda: (active := active_window()) and active[:2] == main_window[:2])
@@ -957,7 +971,10 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         return None
 
     open_folder(size_fixture)
-    wait(lambda: cached_folder_bytes() == 321, seconds=5)
+    def disk_usage():
+        return sum(p.lstat().st_blocks * 512 for p in (measured, *measured.rglob("*")))
+
+    wait(lambda: cached_folder_bytes() == disk_usage(), seconds=5)
     if args.grim:
         def size_cell():
             return subprocess.check_output([args.grim, "-g", "1045,195 87x30", "-"],
@@ -966,9 +983,9 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         before_size_change = size_cell()
         preview("preview-files-folder-sizes.png")
 
-    counted_file.write_bytes(b"z" * 4100)
+    counted_file.write_bytes(b"z" * 65536)
     send("-k", "F5")
-    wait(lambda: cached_folder_bytes() == 4200, seconds=5)
+    wait(lambda: cached_folder_bytes() == disk_usage(), seconds=5)
     if args.grim:
         wait(lambda: size_cell() != before_size_change, seconds=5)
 

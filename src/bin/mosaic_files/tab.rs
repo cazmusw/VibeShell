@@ -577,7 +577,6 @@ impl Tab {
             if let Some(tab) = tab.upgrade() {
                 tab.close_context_menu();
                 tab.update_status();
-                tab.schedule_folder_sizes();
             }
         });
         let tab = Rc::downgrade(self);
@@ -603,18 +602,49 @@ impl Tab {
                 if widget == tab.content {
                     break;
                 }
-                if matches!(
-                    widget.css_name().as_str(),
-                    "row" | "child" | "header" | "scrollbar" | "button" | "popover"
-                ) || widget.has_css_class("files-tile")
-                {
-                    return;
+                match widget.css_name().as_str() {
+                    "header" | "scrollbar" | "button" | "popover" => return,
+                    "row" | "child" => {
+                        // Include padding around the cell. Keep the sequence available
+                        // for GTK's range selection, double-click and drag handlers.
+                        let mut cell = widget.first_child();
+                        while let Some(child) = cell {
+                            if child.activate_action("files-row.select", None).is_ok() {
+                                break;
+                            }
+                            cell = child.first_child();
+                        }
+                        return;
+                    }
+                    _ => {}
                 }
                 pick = widget.parent();
             }
             tab.selection.unselect_all();
         });
         self.content.add_controller(clear);
+
+        // Only file views own Delete. Editors, search and rename dialogs keep theirs.
+        let delete = gtk::EventControllerKey::new();
+        delete.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let tab = Rc::downgrade(self);
+        delete.connect_key_pressed(move |_, key, _, modifiers| {
+            if matches!(key, gdk::Key::Delete | gdk::Key::KP_Delete)
+                && !modifiers.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::SHIFT_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                )
+                && let Some(tab) = tab.upgrade()
+                && tab.trash.is_sensitive()
+            {
+                tab.command(Command::Trash);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.content.add_controller(delete);
         let tab = Rc::downgrade(self);
         let context_click = gtk::GestureClick::new();
         context_click.set_button(gdk::BUTTON_SECONDARY);
@@ -1502,6 +1532,7 @@ impl Tab {
             let result = filesystem::read_directory(&file).await;
             let Some(tab) = tab.upgrade() else { return };
             tab.request.borrow_mut().take();
+            let force = tab.loaded.get() && matches!(navigation, Navigation::Reload);
             match result {
                 Ok(entries) => {
                     let changed = tab.history.borrow().current() != uri;
@@ -1539,7 +1570,7 @@ impl Tab {
             }
             tab.update_controls();
             tab.update_status();
-            tab.schedule_folder_sizes();
+            tab.request_folder_sizes(force);
         });
         *self.request.borrow_mut() = Some(task);
         self.update_controls();
@@ -1555,11 +1586,14 @@ impl Tab {
     }
 
     pub fn schedule_folder_sizes(self: &Rc<Self>) {
+        self.request_folder_sizes(false);
+    }
+
+    fn request_folder_sizes(self: &Rc<Self>, force: bool) {
         let Some(browser) = self.active_browser() else {
             return;
         };
-        if !self.loaded.get() || self.loading() || self.mutating.get() || self.icon_mode.is_active()
-        {
+        if !self.loaded.get() || self.loading() || self.mutating.get() {
             browser.folder_sizes.cancel();
             return;
         }
@@ -1579,26 +1613,40 @@ impl Tab {
             }
         }
         let tab = Rc::downgrade(self);
-        browser.folder_sizes.submit(folders, move |path, value| {
-            let Some(tab) = tab.upgrade() else { return };
-            let Some(size) = sizes.get(path) else { return };
-            use folder_sizes::Value;
-            let (bytes, text) = match value {
-                Value::Cached(bytes) => (Some(bytes), format!("≈ {}", glib::format_size(bytes))),
-                Value::Measured(bytes) => (Some(bytes), glib::format_size(bytes).into()),
-                Value::Unavailable => (None, tr("Недоступно").into()),
-                Value::Limit => (None, tr("Лимит").into()),
-            };
-            if size.update(bytes, &text) && !tab.resort_pending.replace(true) {
-                let tab = Rc::downgrade(&tab);
-                glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
-                    if let Some(tab) = tab.upgrade() {
-                        tab.resort_pending.set(false);
-                        tab.size_sorter.changed(gtk::SorterChange::Different);
+        browser
+            .folder_sizes
+            .submit(folders, force, move |path, value| {
+                let Some(tab) = tab.upgrade() else { return };
+                let Some(size) = sizes.get(path) else { return };
+                use folder_sizes::Value;
+                let (bytes, text) = match value {
+                    Value::Cached(bytes) => {
+                        (Some(bytes), format!("≈ {}", glib::format_size(bytes)))
                     }
-                });
-            }
-        });
+                    Value::Measured(bytes) => (Some(bytes), glib::format_size(bytes).into()),
+                    Value::Unavailable => (None, tr("Недоступно").into()),
+                    Value::Partial(bytes) => (None, format!("≥ {}", glib::format_size(bytes))),
+                };
+                let changed = size.update(bytes, &text);
+                if tab
+                    .selected_row()
+                    .is_some_and(|row| row.borrow::<FileEntry>().folder_size.as_ref() == Some(size))
+                {
+                    tab.update_status();
+                }
+                if changed && !tab.resort_pending.replace(true) {
+                    let tab = Rc::downgrade(&tab);
+                    glib::timeout_add_local_once(
+                        std::time::Duration::from_millis(200),
+                        move || {
+                            if let Some(tab) = tab.upgrade() {
+                                tab.resort_pending.set(false);
+                                tab.size_sorter.changed(gtk::SorterChange::Different);
+                            }
+                        },
+                    );
+                }
+            });
     }
 
     pub fn handle_file_key(self: &Rc<Self>, key: gdk::Key) -> glib::Propagation {
@@ -1789,6 +1837,8 @@ impl Tab {
                 summary.push_str(&format!("    │    {}: {}", tr("Выбрано"), entry.name));
                 if let Some(size) = entry.size {
                     summary.push_str(&format!("    │    {}", glib::format_size(size)));
+                } else if let Some(size) = &entry.folder_size {
+                    summary.push_str(&format!("    │    {}: {}", tr("На диске"), size.text()));
                 }
             } else if selected > 0 {
                 summary.push_str(&format!("    │    {}: {selected}", tr("Выбрано объектов")));
@@ -2430,6 +2480,19 @@ fn connect_item_actions(
     });
 
     let actions = gio::SimpleActionGroup::new();
+    let select = gio::SimpleAction::new("select", None);
+    let select_item = item.downgrade();
+    let select_context = context.clone();
+    select.connect_activate(move |_, _| {
+        if let (Some(tab), Some(item)) = (select_context.borrow().upgrade(), select_item.upgrade())
+        {
+            let position = item.position();
+            if position < tab.selection.n_items() && !tab.selection.is_selected(position) {
+                tab.selection.select_item(position, true);
+            }
+        }
+    });
+    actions.add_action(&select);
     let activate =
         gio::SimpleAction::new("menu", Some(<(f64, f64)>::static_variant_type().as_ref()));
     let item = item.downgrade();
