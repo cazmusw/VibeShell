@@ -145,6 +145,32 @@ def run(args, env, root, children, logs, ctl, wait, windows):
                            env=env, check=True, timeout=5)
 
     main_window = wait(lambda: (active := active_window()) and active[2] == '"org.mosaic.Files"' and active)
+    def drag(points):
+        x, y = points[0]
+        pointer_command(f"move {x} {y}")
+        time.sleep(.15)
+        pointer_command("button 272 1")
+        for x, y in points[1:]:
+            pointer_command(f"move {x} {y}")
+            time.sleep(.07)
+
+    # In the 1280x720 fixture this part of the tab strip is empty.
+    # Moving the title bar must uncover the desktop and then restore it.
+    if args.grim:
+        def title_pixel():
+            return subprocess.check_output(
+                [args.grim, "-t", "ppm", "-g", "600,54 1x1", "-"], env=env, timeout=5
+            )[-3:]
+
+        time.sleep(.4)
+        title_color = title_pixel()
+        drag([(650, 54), (650, 70), (650, 100)])
+        pointer_command("button 272 0")
+        wait(lambda: title_pixel() != title_color)
+        drag([(650, 100), (650, 84), (650, 54)])
+        pointer_command("button 272 0")
+        wait(lambda: title_pixel() == title_color)
+
     from gi.repository import Gio, GLib
 
     def show_items(*files):
@@ -197,15 +223,6 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     name_new(new_source / "a-folder", "inside.txt")
     control("w")
     time.sleep(.3)
-
-    def drag(points):
-        x, y = points[0]
-        pointer_command(f"move {x} {y}")
-        time.sleep(.15)
-        pointer_command("button 272 1")
-        for x, y in points[1:]:
-            pointer_command(f"move {x} {y}")
-            time.sleep(.07)
 
     transfer = home / "external-transfer"
     transfer.mkdir()

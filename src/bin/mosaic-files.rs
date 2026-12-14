@@ -231,6 +231,7 @@ impl Browser {
         plus.add_css_class("flat");
         plus.add_css_class("files-add-tab");
         plus.set_action_name(Some("win.new-tab"));
+        let add_button = plus.downgrade();
         let move_plus = move |book: &gtk::Notebook, _: &gtk::Widget, _: u32| {
             let last = book
                 .nth_page(None)
@@ -262,6 +263,31 @@ impl Browser {
         // Only use the inside padding. GTK owns the outer resize border.
         let frame = gtk::Overlay::new();
         frame.set_child(Some(&browser.notebook));
+        // GtkNotebook gives unused width to its tab strip, not the end action.
+        // Recompute the native drag target whenever the tab layout changes.
+        let title_drag = gtk::WindowHandle::new();
+        frame.add_overlay(&title_drag);
+        frame.connect_get_child_position(move |frame, child| {
+            if child != &title_drag {
+                return None;
+            }
+            let empty = gdk::Rectangle::new(0, 0, 0, 0);
+            let Some(add) = add_button.upgrade().filter(|button| button.is_mapped()) else {
+                return Some(empty);
+            };
+            let (Some(button), Some(end)) =
+                (add.compute_bounds(frame), handle.compute_bounds(frame))
+            else {
+                return Some(empty);
+            };
+            let x = (button.x() + button.width()).ceil() as i32;
+            Some(gdk::Rectangle::new(
+                x,
+                0,
+                (end.x() as i32 - x).max(0),
+                (end.y() + end.height()) as i32,
+            ))
+        });
         let edge = gtk::WindowHandle::new();
         edge.set_halign(gtk::Align::Start);
         edge.set_size_request(6, -1);
