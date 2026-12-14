@@ -176,6 +176,27 @@ impl Browser {
             .vexpand(true)
             .build();
         notebook.add_css_class("files-tabs");
+        // Keep a native move target before the first tab, even when tabs overflow.
+        let left = gtk::WindowHandle::new();
+        left.set_cursor_from_name(Some("grab"));
+        let grip = gtk::DrawingArea::builder().content_width(26).build();
+        grip.set_draw_func(|_, ctx, w, h| {
+            ctx.set_source_rgba(0.78, 0.84, 0.94, 0.7);
+            for x in [-2.5, 2.5] {
+                for y in [-5., 0., 5.] {
+                    ctx.arc(
+                        f64::from(w) / 2. + x,
+                        f64::from(h) / 2. + y,
+                        1.15,
+                        0.,
+                        std::f64::consts::TAU,
+                    );
+                    let _ = ctx.fill();
+                }
+            }
+        });
+        left.set_child(Some(&grip));
+        notebook.set_action_widget(&left, gtk::PackType::Start);
         let handle = gtk::WindowHandle::new();
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
@@ -238,7 +259,15 @@ impl Browser {
             }
         });
         browser.clipboard.watch(window.clipboard());
-        window.set_child(Some(&browser.notebook));
+        // Only use the inside padding. GTK owns the outer resize border.
+        let frame = gtk::Overlay::new();
+        frame.set_child(Some(&browser.notebook));
+        let edge = gtk::WindowHandle::new();
+        edge.set_halign(gtk::Align::Start);
+        edge.set_size_request(6, -1);
+        edge.set_cursor_from_name(Some("grab"));
+        frame.add_overlay(&edge);
+        window.set_child(Some(&frame));
         let keep_alive = browser.clone();
         window.connect_close_request(move |_| {
             // The window owns the controller, and the controller holds the window weakly.
@@ -265,7 +294,10 @@ impl Browser {
         let title = gtk::Label::new(Some(tr("Места")));
         title.set_xalign(0.0);
         title.add_css_class("files-places-heading");
-        places.append(&title);
+        let heading = gtk::WindowHandle::new();
+        heading.set_child(Some(&title));
+        heading.set_cursor_from_name(Some("grab"));
+        places.append(&heading);
         let home = home();
         self.add_place(&places, tr("Главная"), "user-home-symbolic", &home);
         places.append(pinned);

@@ -5,6 +5,9 @@ pub struct Stat {
     pub state: u8,
     pub parent_pid: i32,
     pub session_pid: i32,
+    pub ticks: u64,
+    pub threads: u32,
+    pub nice: i32,
     pub start_time: u64,
 }
 
@@ -29,8 +32,12 @@ pub fn parse_stat(record: &[u8]) -> Option<Stat> {
     };
     let parent_pid = fields.next()?.parse().ok()?;
     let session_pid = fields.nth(1)?.parse().ok()?;
-    // The session ID is field 6 and the process start time is field 22.
-    let start_time = fields.nth(15)?.parse().ok()?;
+    // /proc/PID/stat: utime/stime (14–15), nice (19), threads (20), start (22).
+    let user = fields.nth(7)?.parse::<u64>().ok()?;
+    let ticks = user.checked_add(fields.next()?.parse().ok()?)?;
+    let nice = fields.nth(3)?.parse().ok()?;
+    let threads = fields.next()?.parse().ok()?;
+    let start_time = fields.nth(1)?.parse().ok()?;
 
     Some(Stat {
         pid,
@@ -38,6 +45,9 @@ pub fn parse_stat(record: &[u8]) -> Option<Stat> {
         state: *state,
         parent_pid,
         session_pid,
+        ticks,
+        threads,
+        nice,
         start_time,
     })
 }
@@ -58,6 +68,7 @@ mod tests {
         assert_eq!(stat.state, b'S');
         assert_eq!(stat.parent_pid, 7);
         assert_eq!(stat.session_pid, 23);
+        assert_eq!((stat.ticks, stat.nice, stat.threads), (11, 0, 1));
         assert_eq!(stat.start_time, 98765);
     }
 
