@@ -6,6 +6,15 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      platform_profile:
+        description: Labwc integration profile (device profiles use fixtures only)
+        type: choice
+        default: smoke
+        options:
+          - smoke
+          - devices
+          - all
 
 permissions:
   contents: read
@@ -18,7 +27,7 @@ jobs:
   build:
     name: Build NixOS package (x86_64)
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,6 +38,18 @@ jobs:
             experimental-features = nix-command flakes
       - name: Build and check the package
         run: nix build . --no-write-lock-file --print-build-logs --max-jobs 1 --cores 2
+      - name: Run Labwc integration checks
+        env:
+          PLATFORM_PROFILE: ${{ inputs.platform_profile || 'smoke' }}
+        run: bash scripts/check-platform.sh "$PLATFORM_PROFILE" ci-platform-reports
+      - name: Upload Labwc reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: VibeShell-Labwc-reports-${{ github.sha }}
+          path: ci-platform-reports/
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Export the package and its Nix runtime closure
         run: |
           nix shell --no-write-lock-file --impure --expr '
