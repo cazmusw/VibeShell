@@ -1,3 +1,4 @@
+mod activation;
 mod banners;
 mod bus;
 mod history;
@@ -47,7 +48,7 @@ impl Notifications {
         window.init_layer_shell();
         window.set_namespace(Some("mosaic-notifications"));
         window.set_layer(Layer::Top);
-        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_keyboard_mode(KeyboardMode::OnDemand);
         window.set_exclusive_zone(-1);
         window.set_anchor(Edge::Top, true);
         window.set_anchor(Edge::Right, true);
@@ -216,5 +217,64 @@ mod tests {
         assert_eq!(state.entries.len(), 1);
         assert!(state.expire(now + interval).is_empty());
         assert_eq!(state.expire(now + interval * 2).len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod activation_tests {
+    use super::*;
+    use activation::{DesktopSource, OpenTarget};
+
+    fn actionable_fixture() -> Notice {
+        Notice {
+            sender: ":1.19".into(),
+            source: DesktopSource::parse("org.mosaic.App.desktop"),
+            app: "Untrusted display name".into(),
+            summary: "Fixture message".into(),
+            actions: vec![("default".into(), "Open".into())],
+            ..Notice::default()
+        }
+    }
+
+    #[test]
+    fn live_default_takes_priority_but_closed_ids_are_not_replayed() {
+        let mut state = State::default();
+        state.submit(actionable_fixture(), 0);
+        let key = state.entries[0].key();
+        assert!(matches!(state.open_target(&key), Some(OpenTarget::Default)));
+        let mut foreign = key.clone();
+        foreign.sender = ":1.20".into();
+        assert!(state.open_target(&foreign).is_none());
+        state.entries.clear();
+        assert!(matches!(
+            state.open_target(&key),
+            Some(OpenTarget::Source(_))
+        ));
+        state.sender_disconnected(":1.19");
+        assert!(state.open_target(&key).is_none());
+        assert_eq!(state.history.len(), 1);
+    }
+
+    #[test]
+    fn old_click_cannot_dismiss_replacement_at_the_same_notification_id() {
+        let mut state = State::default();
+        let (id, _) = state.submit(actionable_fixture(), 0);
+        let old = state.entries[0].key();
+        let (replacement, _) = state.submit(actionable_fixture(), id);
+        assert_eq!(replacement, id);
+        assert!(!state.has_live_key(&old));
+        assert!(state.open_target(&old).is_none());
+        assert!(state.has_live_key(&state.entries[0].key()));
+    }
+
+    #[test]
+    fn display_name_and_nondefault_actions_are_not_source_ids() {
+        let mut state = State::default();
+        let mut notice = actionable_fixture();
+        notice.source = None;
+        notice.app = "org.mosaic.App.desktop".into();
+        notice.actions = vec![("reply".into(), "Reply".into())];
+        state.submit(notice, 0);
+        assert!(state.open_target(&state.entries[0].key()).is_none());
     }
 }

@@ -135,6 +135,7 @@ let
       --shell ${tools}/bin/mosaic-shell --services ${tools}/bin/mosaic-services \
       --ctl ${tools}/bin/shellctl --probe ${layerProbe}/bin/layer-smoke \
       --pointer ${pointerFixture}/bin/mosaic-pointer-fixture \
+      --wtype ${pkgs.wtype}/bin/wtype --randr ${pkgs.wlr-randr}/bin/wlr-randr \
       --${kind} --grim ${pkgs.grim}/bin/grim --report $out/vertical.json
   '';
   notificationsCheck = desktopBusCheck "notifications";
@@ -379,6 +380,7 @@ let
     nativeBuildInputs = [ pkgs.python3 ];
   } ''
     python3 -B ${src}/tests/platform/test_session_isolation.py
+    python3 -B ${src}/tests/platform/test_notice_visuals.py
     mkdir -p "$out"
     printf '%s\n' '{"passed":true,"synthetic":true}' > "$out/isolation.json"
   '';
@@ -388,6 +390,7 @@ let
     session = verticalCheck;
     files = filesCheck;
     desktop-drop = dropCheck;
+    notifications = notificationsCheck;
     notification-history = notificationHistoryCheck;
     isolation = isolationCheck;
   };

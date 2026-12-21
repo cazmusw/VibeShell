@@ -10,6 +10,8 @@ import zlib
 
 from gi.repository import Gio, GLib
 
+from notice_geometry import DARK_CARD, cards
+
 
 BUS = "org.freedesktop.DBus"
 BUS_PATH = "/org/freedesktop/DBus"
@@ -147,7 +149,8 @@ class NotificationCheck:
                   "service_available_after_release": True, "sender_owned_replacement_and_close": True,
                   "expiration_and_client_close_signals": True, "unicast_signals": True,
                   "three_visible_banners": True, "queued_banner_promoted": True,
-                  "action_from_banner": True, "image_banner_and_replacement": True,
+                  "action_from_banner": True, "default_from_banner_content": True,
+                  "banner_close_does_not_invoke_default": True, "narrow_banner_fits": True, "image_banner_and_replacement": True,
                   "file_image_and_inline_precedence": True}
         Path(args.report).with_name("notifications.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result), flush=True)
@@ -195,18 +198,58 @@ def banner_check(args, env, children, wait, sender, observer, saw):
         assert select.select([pointer.stdout], [], [], 3)[0], command
         assert pointer.stdout.readline().strip() == "ok", command
 
-    try:
-        pointer_command("move 945 166")
-        time.sleep(.15)  # Allow GTK to bind the new virtual pointer.
+    def shown_card():
+        return wait(lambda: next(iter(cards(args, env, banner_region[1], DARK_CARD)), None))
+
+    def click(x, y):
+        pointer_command(f"move {x} {y}")
+        time.sleep(.15)
         pointer_command("button 272 1")
         pointer_command("button 272 0")
+        pointer_command("move 10 600")
+
+    def events_for(notification):
+        return [event for event in sender.events if event[1][0] == notification
+                and event[0] != "ActivationToken"]
+
+    try:
+        x, y, width, height = shown_card()
+        click(x + 60, y + height - 19)
         wait(lambda: saw(sender, "NotificationClosed", notification, 2))
-        assert [event for event in sender.events if event[1][0] == notification] == [
+        assert events_for(notification) == [
             ("ActionInvoked", (notification, "open")),
             ("NotificationClosed", (notification, 2)),
         ], sender.events
         assert not saw(observer, "ActionInvoked", notification, "open")
         assert not saw(observer, "NotificationClosed", notification, 2)
+        wait(lambda: capture(*banner_region) == baseline)
+
+        both = ("default", "Open the source", "reply", "Reply")
+        default = sender.notify("Content opens its source", actions=both)
+        x, y, _, _ = shown_card()
+        click(x + 75, y + 53)
+        wait(lambda: saw(sender, "NotificationClosed", default, 2))
+        assert events_for(default) == [
+            ("ActionInvoked", (default, "default")),
+            ("NotificationClosed", (default, 2)),
+        ], sender.events
+        assert not saw(observer, "ActionInvoked", default, "default")
+        wait(lambda: capture(*banner_region) == baseline)
+
+        explicit = sender.notify("An explicit action is separate", actions=both)
+        x, y, _, height = shown_card()
+        click(x + 60, y + height - 19)
+        wait(lambda: saw(sender, "NotificationClosed", explicit, 2))
+        assert events_for(explicit) == [
+            ("ActionInvoked", (explicit, "reply")),
+            ("NotificationClosed", (explicit, 2)),
+        ]
+
+        dismiss = sender.notify("Close does not open the source", actions=both)
+        x, y, width, _ = shown_card()
+        click(x + width - 18, y + 23)
+        wait(lambda: saw(sender, "NotificationClosed", dismiss, 2))
+        assert events_for(dismiss) == [("NotificationClosed", (dismiss, 2))]
         wait(lambda: capture(*banner_region) == baseline)
     finally:
         pointer.stdin.write("quit\n")
@@ -237,4 +280,16 @@ def banner_check(args, env, children, wait, sender, observer, saw):
     wait(lambda: shows_color(args, env, region, color))
     assert not shows_color(args, env, region, file_color)
     sender.close(notification)
+    subprocess.run(
+        [args.randr, "--output", "HEADLESS-1", "--custom-mode", "320x480@60Hz"],
+        env=env, check=True, capture_output=True, timeout=5,
+    )
+    narrow = sender.notify("Длинный заголовок " * 7, actions=("default", "Открыть"))
+    x, y, width, height = wait(lambda: next(iter(cards(
+        args, env, "0,32 320x410", DARK_CARD)), None))
+    assert 4 <= x < 36 and x + width <= 316 and y + height <= 442, (x, y, width, height)
+    sender.close(narrow)
+    subprocess.run([args.randr, "--output", "HEADLESS-1", "--custom-mode", "1280x720@60Hz"],
+                   env=env, check=True, timeout=5)
+
     wait(lambda: capture(*banner_region) == baseline)

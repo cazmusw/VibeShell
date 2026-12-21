@@ -1,9 +1,24 @@
+use super::activation::{DesktopSource, OpenTarget};
 use super::*;
+
+#[derive(Clone)]
+pub(super) struct NoticeKey {
+    pub(super) id: u32,
+    pub(super) sender: String,
+    generation: Rc<()>,
+}
+
+impl NoticeKey {
+    fn same(&self, id: u32, sender: &str, generation: &Rc<()>) -> bool {
+        self.id == id && self.sender == sender && Rc::ptr_eq(&self.generation, generation)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Notice {
     pub(super) id: u32,
     pub(super) sender: String,
+    pub(super) source: Option<DesktopSource>,
     pub(super) app: String,
     pub(super) icon: Option<String>,
     pub(super) image: NotificationImage,
@@ -14,15 +29,39 @@ pub(super) struct Notice {
     pub(super) transient: bool,
     pub(super) timeout: Option<Duration>,
     pub(super) deadline: Option<Instant>,
+    pub(super) generation: Rc<()>,
+}
+
+impl Notice {
+    pub(super) fn key(&self) -> NoticeKey {
+        NoticeKey {
+            id: self.id,
+            sender: self.sender.clone(),
+            generation: self.generation.clone(),
+        }
+    }
 }
 
 pub(super) struct HistoryItem {
     pub(super) id: u32,
+    pub(super) sender: String,
+    pub(super) source: Option<DesktopSource>,
     pub(super) app: String,
     pub(super) summary: String,
     pub(super) body: String,
     pub(super) time: glib::GString,
     pub(super) image: NotificationImage,
+    pub(super) generation: Rc<()>,
+}
+
+impl HistoryItem {
+    pub(super) fn key(&self) -> NoticeKey {
+        NoticeKey {
+            id: self.id,
+            sender: self.sender.clone(),
+            generation: self.generation.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -103,6 +142,9 @@ impl State {
             .unwrap_or_default();
         self.history.push_front(HistoryItem {
             id: notice.id,
+            generation: notice.generation.clone(),
+            sender: notice.sender.clone(),
+            source: notice.source.clone(),
             app: notice.app.clone(),
             summary: notice.summary.clone(),
             body: notice.body.clone(),
@@ -110,6 +152,49 @@ impl State {
             image: notice.image.clone(),
         });
         self.history.truncate(MAX_HISTORY);
+    }
+
+    pub(super) fn has_live_key(&self, key: &NoticeKey) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| key.same(entry.id, &entry.sender, &entry.generation))
+    }
+
+    pub(super) fn open_target(&self, key: &NoticeKey) -> Option<OpenTarget> {
+        if let Some(entry) = self.entries.iter().find(|entry| entry.id == key.id) {
+            if !key.same(entry.id, &entry.sender, &entry.generation) {
+                return None;
+            }
+            return if entry.actions.iter().any(|(key, _)| key == "default") {
+                Some(OpenTarget::Default)
+            } else {
+                entry.source.clone().map(OpenTarget::Source)
+            };
+        }
+        self.history
+            .iter()
+            .find(|item| key.same(item.id, &item.sender, &item.generation))
+            .and_then(|item| item.source.clone())
+            .map(OpenTarget::Source)
+    }
+
+    pub(super) fn sender_disconnected(&mut self, sender: &str) -> (bool, bool) {
+        let mut banners = false;
+        let mut history = false;
+        for notice in &mut self.entries {
+            if notice.sender == sender {
+                banners |= !notice.actions.is_empty() || notice.source.is_some();
+                notice.actions.clear();
+                notice.source = None;
+            }
+        }
+        for item in &mut self.history {
+            if item.sender == sender {
+                history = true;
+                item.source = None;
+            }
+        }
+        (banners, history)
     }
 
     pub(super) fn waits_for_image(&self, request: &Rc<PathBuf>) -> bool {

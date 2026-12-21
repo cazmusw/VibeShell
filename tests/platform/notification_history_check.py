@@ -4,10 +4,13 @@ import json
 from pathlib import Path
 import select
 import subprocess
+import sys
 import time
 import tomllib
 
-from gi.repository import GLib
+from gi.repository import Gio, GLib
+
+from notice_geometry import LIGHT_CARD, LIGHT_FOCUS, cards, focus_on_content
 
 from notifications_check import BUS, SERVICE, Client, dispatch, image_file, image_hint, shows_color
 
@@ -77,12 +80,27 @@ def run(args, env, children, ctl, wait, config_file):
     banners = "870,32 410x540"
     page = "415,85 450x470"
     history = "435,235 410x304"
-    first_summary = "437,306 360x33"
-    below_first_row = "435,373 410x162"
     toggle = (470, 160)
     clear = (770, 203)
-    remove_first_group = (818, 264)
-    remove_first_item = (818, 323)
+
+    def first_card():
+        return wait(lambda: next(iter(cards(args, env, history, LIGHT_CARD)), None))
+
+    def remove_first_item():
+        x, y, width, _ = first_card()
+        click(x + width - 19, y + 22)
+
+    def remove_first_group():
+        x, y, width, _ = first_card()
+        click(x + width - 19, y - 18)
+
+    def press(key):
+        subprocess.run([args.wtype, "-k", key], env=env, check=True, timeout=5)
+
+    def signals(client, notification):
+        dispatch()
+        return [event for event in client.events if event[1][0] == notification
+                and event[0] != "ActivationToken"]
 
     def toggle_dnd(expected):
         click(*toggle)
@@ -106,6 +124,9 @@ def run(args, env, children, ctl, wait, config_file):
 
         original = sender.notify("Original history entry")
         wait(lambda: capture(history) != empty_history)
+        x, y, width, height = first_card()
+        first_summary = f"{x + 6},{y + 24} {width - 49}x25"
+        below_first_row = f"{x},{y + height + 5} {width}x46"
         original_summary = capture(first_summary)
         original_below = capture(below_first_row)
         assert sender.notify("Updated history entry", replaces=original) == original
@@ -143,12 +164,12 @@ def run(args, env, children, ctl, wait, config_file):
                                hints={"urgency": GLib.Variant("y", 2)})
         wait(lambda: capture(history) != one_message)
         wait(lambda: capture(banners) != empty_banners)
-        click(*remove_first_item)
+        remove_first_item()
         wait(lambda: capture(history) == one_message)
         assert capture(banners) != empty_banners, "deleting history dismissed an active banner"
         sender.close(latest)
         closed(latest, 3)
-        click(*remove_first_group)
+        remove_first_group()
         wait(lambda: capture(history) == other_history)
         click(*clear)
         wait(lambda: capture(history) == empty_history)
@@ -190,6 +211,87 @@ def run(args, env, children, ctl, wait, config_file):
         open_history()
         wait(lambda: shows_color(args, env, history, file_color))
         close_history()
+
+        open_history()
+        click(*clear)
+        wait(lambda: capture(history) == empty_history)
+        close_history()
+
+        default = sender.notify("Keyboard activation from history", actions=("default", "Open"))
+        open_history()
+        focused = False
+        for _ in range(12):
+            press("Tab")
+            time.sleep(.08)
+            if focus_on_content(args, env, first_card(), LIGHT_FOCUS):
+                focused = True
+                break
+        assert focused, "history’s source link did not expose a visible keyboard focus"
+        press("Return")
+        closed(default, 2)
+        assert signals(sender, default) == [
+            ("ActionInvoked", (default, "default")), ("NotificationClosed", (default, 2)),
+        ]
+        wait(lambda: not dialog()["mapped"])
+
+        # A closed ID must not be sent again, even if its client is still alive.
+        closed_default = sender.notify("Closed default is informational", actions=("default", "Open"))
+        sender.close(closed_default)
+        closed(closed_default, 3)
+        open_history()
+        x, y, _, _ = first_card()
+        click(x + 60, y + 53)
+        assert dialog()["mapped"]
+        assert signals(sender, closed_default) == [("NotificationClosed", (closed_default, 3))]
+        close_history()
+
+        source_name = "org.mosaic.NotificationFixture"
+        source_path = "/org/mosaic/NotificationFixture"
+        source_id = source_name + ".desktop"
+        app_path = Path(env["XDG_DATA_HOME"]) / "applications" / source_id
+        app_path.write_text("[Desktop Entry]\nType=Application\nName=Notification fixture\n"
+                            "DBusActivatable=true\nExec=" + sys.executable + "\n")
+        source = Client(env["DBUS_SESSION_BUS_ADDRESS"])
+        source.subscribe()
+        assert source.call("RequestName", "(su)", (source_name, 4), service=BUS) == (1,)
+        interface = Gio.DBusNodeInfo.new_for_xml(
+            '<node><interface name="org.freedesktop.Application"><method name="Activate">'
+            '<arg type="a{sv}" direction="in"/></method></interface></node>'
+        ).interfaces[0]
+        activates = []
+
+        def activated(connection, sender_name, object_path, interface_name, method, params, inv):
+            activates.append(method)
+            inv.return_value(None)
+
+        registration = source.connection.register_object(source_path, interface, activated, None, None)
+        spoof = sender.notify("Another sender cannot open the fixture",
+                             hints={"desktop-entry": GLib.Variant("s", source_id)})
+        sender.close(spoof)
+        closed(spoof, 3)
+        open_history()
+        x, y, _, _ = first_card()
+        click(x + 60, y + 53)
+        until = time.monotonic() + 1.2
+        while time.monotonic() < until:
+            dispatch()
+            time.sleep(.03)
+        assert not activates and dialog()["mapped"]
+        close_history()
+
+        owned = source.notify("Known source from history",
+                              hints={"desktop-entry": GLib.Variant("s", source_id)})
+        source.close(owned)
+        wait(lambda: signals(source, owned))
+        open_history()
+        x, y, _, _ = first_card()
+        click(x + 60, y + 53)
+        wait(lambda: dispatch() or activates)
+        assert activates == ["Activate"]
+        assert signals(source, owned) == [("NotificationClosed", (owned, 3))]
+        wait(lambda: not dialog()["mapped"])
+        source.connection.unregister_object(registration)
+        source.connection.close_sync(None)
     finally:
         if pointer.poll() is None:
             pointer.stdin.write("quit\n")
@@ -202,6 +304,9 @@ def run(args, env, children, ctl, wait, config_file):
               "transient_excluded_from_history": True, "history_cleared": True,
               "history_item_removed": True, "history_group_removed": True,
               "image_stays_in_history_after_banner_close": True,
-              "file_preview_survives_source_removal": True}
+              "file_preview_survives_source_removal": True,
+              "history_default_from_keyboard_with_visible_focus": True,
+              "closed_notification_not_replayed": True,
+              "history_activates_only_original_verified_sender": True}
     Path(args.report).with_name("notification-history.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)

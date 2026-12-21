@@ -65,10 +65,10 @@ p.add_argument('--pointer')
 p.add_argument('--randr')
 p.add_argument('--scale',type=float,default=1)
 a=p.parse_args()
-if a.notifications and not (a.pointer and a.grim):
-    p.error('--notifications requires --pointer and --grim')
-if a.notification_history and not (a.pointer and a.grim):
-    p.error('--notification-history requires --pointer and --grim')
+if a.notifications and not (a.pointer and a.grim and a.randr):
+    p.error('--notifications requires --pointer, --grim and --randr')
+if a.notification_history and not (a.pointer and a.grim and a.wtype):
+    p.error('--notification-history requires --pointer, --grim and --wtype')
 if a.session_actions and not (a.pointer and a.grim):
     p.error('--session-actions requires --pointer and --grim')
 if (a.pulseaudio or a.hardware_fixture) and not a.pointer:

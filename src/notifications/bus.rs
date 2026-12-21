@@ -1,3 +1,4 @@
+use super::activation::DesktopSource;
 use super::*;
 
 const API: &str = "org.freedesktop.Notifications";
@@ -19,6 +20,7 @@ const XML: &str = r#"<node><interface name="org.freedesktop.Notifications">
   </method>
   <method name="CloseNotification"><arg name="id" type="u" direction="in"/></method>
   <signal name="NotificationClosed"><arg name="id" type="u"/><arg name="reason" type="u"/></signal>
+  <signal name="ActivationToken"><arg name="id" type="u"/><arg name="activation_token" type="s"/></signal>
   <signal name="ActionInvoked"><arg name="id" type="u"/><arg name="action_key" type="s"/></signal>
 </interface></node>"#;
 
@@ -92,15 +94,13 @@ impl Notifications {
                     if name == API {
                         server.claim();
                     } else if name.starts_with(':') {
-                        let mut changed = false;
-                        for notice in &mut server.state.borrow_mut().entries {
-                            if notice.sender == name && !notice.actions.is_empty() {
-                                notice.actions.clear();
-                                changed |= server.banner_ids.borrow().contains(&notice.id);
-                            }
-                        }
-                        if changed {
+                        let (banners, history) =
+                            server.state.borrow_mut().sender_disconnected(&name);
+                        if banners {
                             server.repaint();
+                        }
+                        if history {
+                            server.schedule_history_refresh();
                         }
                     }
                 }
@@ -114,7 +114,7 @@ impl Notifications {
         Ok(())
     }
 
-    fn bus(&self) -> Option<gio::DBusConnection> {
+    pub(super) fn bus(&self) -> Option<gio::DBusConnection> {
         self.connection
             .borrow()
             .as_ref()
@@ -188,6 +188,11 @@ impl Notifications {
                 let critical = hints.get("urgency").and_then(glib::Variant::get::<u8>) == Some(2);
                 let notice = Notice {
                     sender: sender.to_owned(),
+                    source: hints
+                        .get("desktop-entry")
+                        .and_then(glib::Variant::get::<String>)
+                        .as_deref()
+                        .and_then(DesktopSource::installed),
                     app: text(&app, 96),
                     icon: icon_name(&icon),
                     image: self.notification_image(&hints),
@@ -274,11 +279,12 @@ impl Notifications {
         }
     }
 
-    pub(super) fn closed(&self, notice: &Notice, reason: u32) {
+    pub(super) fn closed(self: &Rc<Self>, notice: &Notice, reason: u32) {
         self.signal(
             notice,
             "NotificationClosed",
             &(notice.id, reason).to_variant(),
         );
+        self.schedule_history_refresh();
     }
 }
