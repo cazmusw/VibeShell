@@ -1,0 +1,25 @@
+[package]
+name = "mosaic-devices"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+glib-user = ["dep:glib"]
+
+[dependencies]
+async-channel.workspace = true
+async-io.workspace = true
+futures-lite.workspace = true
+glib = { version = "=0.22.11", optional = true }
+mosaic-core.workspace = true
+mosaic-ipc.workspace = true
+mosaic-platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+zbus.workspace = true

@@ -222,3 +222,45 @@ fn pairing_sender<'a>(header: &'a zbus::message::Header<'_>) -> Result<&'a str, 
             ApiError::PermissionDenied("pairing requests require a session bus sender".into())
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zbus::object_server::Interface;
+
+    #[test]
+    fn published_bus_api_can_be_introspected_without_hardware() {
+        let (stop, _) = std::sync::mpsc::sync_channel(1);
+        let (audio, _unstarted) = crate::audio::AudioService::new(1);
+        let service = Services {
+            epoch: 1,
+            stop,
+            audio,
+            network: Default::default(),
+            bluetooth: Default::default(),
+            brightness: Default::default(),
+            power: Default::default(),
+        };
+        let mut xml = String::new();
+        service.introspect_to_writer(&mut xml, 0);
+        assert!(xml.contains(&format!("interface name=\"{}\"", mosaic_ipc::SERVICES_BUS)));
+        for method in [
+            "GetSnapshot",
+            "GetAudio",
+            "SetAudio",
+            "GetWifi",
+            "ScanWifi",
+            "JoinWifi",
+            "PairBluetooth",
+            "GetBluetooth",
+            "SetBrightness",
+            "SetPowerProfile",
+        ] {
+            assert!(
+                xml.contains(&format!("method name=\"{method}\"")),
+                "missing {method}"
+            );
+        }
+        assert!(xml.contains("signal name=\"AudioChanged\""));
+    }
+}

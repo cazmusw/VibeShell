@@ -13,11 +13,13 @@
 | `crates/mosaic-core` | Правила и модели без обращения к дисплею, шине и файловой системе | Валидация настроек, выбор окна в Dock, соответствие окна приложению |
 | `crates/mosaic-platform` | Linux-операции без GTK: файлы, процессы, устройства и диагностика | Чтение датчиков, запись настроек с проверкой ревизии |
 | `crates/mosaic-ipc` | Команды, ответы, клиент D-Bus и адаптер интерфейса Shell1 | Преобразование `ShowLauncher` в команду очереди интерфейса |
-| `mosaic-shell-tools` в корне | Исполняемые файлы, GTK, Wayland и службы сессии | Подключение Wi-Fi, отрисовка панели, окна проводника |
+| `crates/mosaic-devices` | Состояние устройств, системные адаптеры и интерфейс Services1 | Разбор данных pactl, выбор сети, команды BlueZ, чтение UPower |
+| `mosaic-shell-tools` в корне | Исполняемые файлы и связывание GTK, Wayland и служб | Отрисовка панели и окон проводника, запуск сессии |
 
 `mosaic-platform` и `mosaic-ipc` зависят от `mosaic-core`, но не друг от
 друга и не от пакета оболочки. GTK и gtk4-layer-shell подключаются только в
-корневом пакете при выборе `desktop`. Прежние пути Rust API, например
+корневом пакете при выборе `desktop`. Службы устройств зависят от ядра,
+Linux-адаптеров и IPC, но не от графического пакета. Прежние пути Rust API, например
 `mosaic_shell_tools::settings::save`, сохранены: корневой модуль экспортирует
 модели из ядра и операции с файлами из платформенного пакета.
 
@@ -64,6 +66,26 @@ Linux-источники данных (`metrics.rs`, `proc_stat.rs`, `processes.
 D-Bus, баннеров, окна истории и загрузки изображений. Имена
 D-Bus и форматы сообщений не менялись.
 
+## Где меняется работа с устройствами
+
+В `mosaic-devices/src/audio/` файл `codec.rs` разбирает снимок pactl,
+`plan.rs` вычисляет аргументы операции по снимку и его ревизии, а
+`pulse.rs` запускает процесс и подписку на события. Очередь действий, повторная
+проверка снимка и сигнал `AudioChanged` остаются в `audio.rs`.
+
+`mosaic-devices/src/network/snapshot.rs` превращает объекты NetworkManager в
+снимок. В `mosaic-core::network` группируются точки доступа и выбирается
+действие по исходным байтам SSID, типу защиты и состоянию адаптера.
+Чтение и запись профилей остались в адаптере NetworkManager. У BlueZ разбор
+снимка перенесён в `bluetooth/snapshot.rs`; управление устройствами и
+обмен с агентом сопряжения остаются в разных модулях.
+
+Пакет `mosaic-devices` можно тестировать без GTK, дисплея или настоящих
+устройств. Графическая сборка включает `glib-user`, чтобы сохранять прежний
+способ определения имени пользователя при создании личного профиля Wi-Fi.
+Без GLib хост передаёт имя своей учётной записи через `with_login_user`.
+Интерфейс D-Bus не принимает имя от клиента.
+
 ## Три варианта сборки
 
 Из корня репозитория:
@@ -90,7 +112,7 @@ nix build . --no-write-lock-file
 python3 tests/architecture.py
 python3 tests/desktop_boundaries.py
 python3 tests/session_entry.py
-cargo test --locked --workspace --features control
+cargo test --locked --workspace --features devices
 nix develop . --command cargo check --locked --workspace --all-targets --features desktop
 nix build .#checks.x86_64-linux.vertical --no-write-lock-file
 ```

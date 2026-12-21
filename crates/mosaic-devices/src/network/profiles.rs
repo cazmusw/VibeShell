@@ -1,7 +1,9 @@
 use super::{MethodFlags, NetworkService, OwnedObjectPath, Properties, Proxy, property};
-use crate::ipc::ApiError;
+use super::{PersonalMode, WifiNetwork, network_error};
+use mosaic_ipc::ApiError;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, ffi::OsStr, time::Duration};
+use zbus::zvariant::Value;
 
 const SETTINGS_PATH: &str = "/org/freedesktop/NetworkManager/Settings";
 const SETTINGS_INTERFACE: &str = "org.freedesktop.NetworkManager.Settings";
@@ -54,6 +56,65 @@ async fn read_profile(proxy: &Proxy<'_>) -> Result<Option<WifiProfile>, ApiError
 }
 
 impl NetworkService {
+    pub(super) async fn create_personal_profile(
+        &self,
+        proxy: &Proxy<'_>,
+        network: &WifiNetwork,
+        mode: PersonalMode,
+        adapter: zbus::zvariant::ObjectPath<'_>,
+        point: zbus::zvariant::ObjectPath<'_>,
+    ) -> Result<OwnedObjectPath, mosaic_ipc::ApiError> {
+        use mosaic_ipc::ApiError;
+        let username = self.login_user();
+        let username = username
+            .as_deref()
+            .and_then(OsStr::to_str)
+            .filter(|name| {
+                !name.is_empty() && !name.contains(':') && !name.chars().any(char::is_control)
+            })
+            .ok_or_else(|| ApiError::Failed("cannot identify desktop user".into()))?;
+        let settings = HashMap::from([
+            (
+                "connection",
+                HashMap::from([
+                    ("type", Value::from("802-11-wireless")),
+                    ("id", Value::from(network.name.as_str())),
+                    (
+                        "permissions",
+                        Value::from(vec![format!("user:{username}:")]),
+                    ),
+                ]),
+            ),
+            (
+                "802-11-wireless",
+                HashMap::from([
+                    ("ssid", Value::from(network.ssid.clone())),
+                    ("mode", Value::from("infrastructure")),
+                ]),
+            ),
+            (
+                "802-11-wireless-security",
+                HashMap::from([
+                    ("key-mgmt", Value::from(mode.key_mgmt())),
+                    ("proto", Value::from(vec!["rsn"])),
+                    ("psk-flags", Value::from(1_u32)),
+                ]),
+            ),
+        ]);
+        let options = HashMap::from([("persist", Value::from("disk"))]);
+        type Activation = (OwnedObjectPath, OwnedObjectPath, Properties);
+        let (_, active, _) = proxy
+            .call_with_flags::<_, _, Activation>(
+                "AddAndActivateConnection2",
+                MethodFlags::NoAutoStart | MethodFlags::AllowInteractiveAuth,
+                &(settings, adapter, point, options),
+            )
+            .await
+            .map_err(network_error)?
+            .ok_or(zbus::Error::InvalidReply)?;
+        Ok(active)
+    }
+
     pub async fn wifi_profiles(&self) -> Result<WifiProfiles, ApiError> {
         futures_lite::future::race(self.read_wifi_profiles(), async {
             async_io::Timer::after(Duration::from_secs(5)).await;

@@ -1,4 +1,4 @@
-use crate::ipc::ApiError;
+use mosaic_ipc::ApiError;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,

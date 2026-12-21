@@ -1,4 +1,4 @@
-#![cfg(feature = "desktop")]
+#![cfg(feature = "devices")]
 
 use mosaic_shell_tools::audio::{AudioState, parse_snapshot};
 

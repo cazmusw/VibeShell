@@ -1,5 +1,5 @@
-use super::{Battery, Profile, Profiles, Snapshot};
-use crate::ipc::ApiError;
+use mosaic_core::power::{Battery, Profile, Profiles, Snapshot};
+use mosaic_ipc::ApiError;
 use std::{
     collections::HashMap,
     sync::atomic::{AtomicBool, Ordering},

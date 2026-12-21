@@ -6,6 +6,7 @@ pub mod dock_model;
 pub mod dock_preview;
 pub mod files;
 pub mod menu;
+pub mod network;
 pub mod outputs;
 pub mod power;
 pub mod process_list;

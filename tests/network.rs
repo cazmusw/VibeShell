@@ -1,4 +1,4 @@
-#![cfg(feature = "desktop")]
+#![cfg(feature = "devices")]
 
 use mosaic_shell_tools::network::{Protection, WifiNetwork, group_networks, ssid_label};
 

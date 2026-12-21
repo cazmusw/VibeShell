@@ -3,16 +3,12 @@
 pub use mosaic_core::{dock_model, outputs, share_sources, tray_model};
 pub use mosaic_platform::{diagnostics, doctor, process, temperatures, wayland};
 
-#[cfg(feature = "desktop")]
-pub mod audio;
+#[cfg(feature = "devices")]
+pub use mosaic_devices::{audio, bluetooth, brightness, network};
 #[cfg(feature = "desktop")]
 mod audio_ui;
 #[cfg(feature = "desktop")]
-pub mod bluetooth;
-#[cfg(feature = "desktop")]
 mod bluetooth_ui;
-#[cfg(feature = "desktop")]
-pub mod brightness;
 #[cfg(feature = "desktop")]
 mod brightness_ui;
 pub mod desktop;
@@ -44,8 +40,6 @@ pub mod ipc;
 pub mod media;
 #[cfg(feature = "desktop")]
 mod media_ui;
-#[cfg(feature = "desktop")]
-pub mod network;
 #[cfg(feature = "desktop")]
 mod network_ui;
 #[cfg(feature = "desktop")]

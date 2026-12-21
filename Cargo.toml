@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc"]
+members = ["crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices"]
 exclude = ["probes/pointer"]
 
 [workspace.package]
@@ -13,6 +13,10 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
+mosaic-devices = { path = "crates/mosaic-devices" }
+async-io = "=2.6.0"
+futures-lite = "=2.6.1"
+serde_json = "=1.0.149"
 mosaic-ipc = { path = "crates/mosaic-ipc" }
 async-channel = "=2.5.0"
 zbus = "=5.19.0"
@@ -44,9 +48,11 @@ workspace = true
 [features]
 default = []
 control = ["dep:mosaic-ipc"]
-desktop = ["control", "dep:gtk", "dep:gtk4-layer-shell", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:wayland-scanner", "dep:async-channel", "dep:async-io", "dep:futures-lite", "dep:zbus", "dep:gio-unix", "dep:glib-unix", "dep:serde_json", "dep:image", "dep:zip", "dep:walkdir", "dep:tempfile", "dep:rustix", "dep:nvml-wrapper"]
+devices = ["control", "dep:mosaic-devices", "dep:zbus"]
+desktop = ["devices", "mosaic-devices/glib-user", "dep:gtk", "dep:gtk4-layer-shell", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:wayland-scanner", "dep:async-channel", "dep:async-io", "dep:futures-lite", "dep:zbus", "dep:gio-unix", "dep:glib-unix", "dep:serde_json", "dep:image", "dep:zip", "dep:walkdir", "dep:tempfile", "dep:rustix", "dep:nvml-wrapper"]
 
 [dependencies]
+mosaic-devices = { workspace = true, optional = true }
 mosaic-ipc = { workspace = true, optional = true }
 mosaic-core.workspace = true
 mosaic-platform.workspace = true
@@ -60,12 +66,12 @@ wayland-protocols = { version = "=0.32.13", features = ["client", "staging"], op
 wayland-protocols-wlr = { version = "=0.3.12", features = ["client"], optional = true }
 wayland-scanner = { version = "=0.31.11", optional = true }
 async-channel = { workspace = true, optional = true }
-async-io = { version = "=2.6.0", optional = true }
-futures-lite = { version = "=2.6.1", optional = true }
+async-io = { workspace = true, optional = true }
+futures-lite = { workspace = true, optional = true }
 zbus = { workspace = true, optional = true }
 gio-unix = { version = "=0.22.11", optional = true }
 glib-unix = { version = "=0.22.8", optional = true }
-serde_json = { version = "=1.0.149", optional = true }
+serde_json = { workspace = true, optional = true }
 image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"], optional = true }
 zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz", "ppmd", "zstd"], optional = true }
 walkdir = { version = "=2.5.0", optional = true }

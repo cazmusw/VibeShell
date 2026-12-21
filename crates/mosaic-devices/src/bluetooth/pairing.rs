@@ -1,6 +1,6 @@
 use super::{DeviceTarget, Service, bluez_error};
-use crate::ipc::ApiError;
 use futures_lite::{StreamExt, future};
+use mosaic_ipc::ApiError;
 use std::{
     sync::{
         Arc, Mutex,
