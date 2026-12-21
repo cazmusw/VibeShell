@@ -1,3 +1,11 @@
+#[path = "photos/decoding.rs"]
+mod decoding;
+#[path = "photos/thumbnail.rs"]
+mod thumbnail;
+
+use decoding::{DecodeError, decode};
+pub use thumbnail::thumbnail;
+
 use crate::locale::tr;
 use crate::tab::icon_button;
 use gtk::{gdk, gio, glib, graphene, prelude::*};
@@ -33,56 +41,6 @@ impl Photo {
         };
         Some(Self { path, format })
     }
-}
-
-enum DecodeError {
-    Read,
-    Format,
-    Limit,
-}
-
-impl From<image::ImageError> for DecodeError {
-    fn from(error: image::ImageError) -> Self {
-        match error {
-            image::ImageError::Limits(_) => Self::Limit,
-            image::ImageError::IoError(_) => Self::Read,
-            _ => Self::Format,
-        }
-    }
-}
-
-fn decode(photo: &Photo) -> Result<image::RgbaImage, DecodeError> {
-    // Avoid opening special files such as pipes. Check the open handle too in case it changed.
-    let check = |metadata: std::fs::Metadata| {
-        if !metadata.is_file() {
-            return Err(DecodeError::Read);
-        }
-        if metadata.len() > MAX_FILE_BYTES {
-            return Err(DecodeError::Limit);
-        }
-        Ok(())
-    };
-    check(std::fs::metadata(&photo.path).map_err(|_| DecodeError::Read)?)?;
-    let file = File::open(&photo.path).map_err(|_| DecodeError::Read)?;
-    check(file.metadata().map_err(|_| DecodeError::Read)?)?;
-
-    let mut reader = ImageReader::with_format(BufReader::new(file), photo.format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(192 * 1024 * 1024);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder()?;
-    let (width, height) = decoder.dimensions();
-    if u64::from(width) * u64::from(height) > MAX_PIXELS {
-        return Err(DecodeError::Limit);
-    }
-    let orientation = decoder
-        .orientation()
-        .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut image = image::DynamicImage::from_decoder(decoder)?;
-    image.apply_orientation(orientation);
-    Ok(image.into_rgba8())
 }
 
 pub fn show(parent: &gtk::Window, mut photos: Vec<Photo>, selected: Photo) {
@@ -359,84 +317,4 @@ impl Viewer {
             self.picture.set_paintable(paintable.as_ref());
         }
     }
-}
-
-// One decoder for all grids. Recycled cells and inactive tabs must not receive stale images.
-struct Thumbnail {
-    item: glib::WeakRef<gtk::ListItem>,
-    row: glib::WeakRef<glib::BoxedAnyObject>,
-    icon: glib::WeakRef<gtk::Image>,
-}
-
-impl Thumbnail {
-    fn current(&self) -> Option<(gtk::Image, glib::BoxedAnyObject)> {
-        let icon = self.icon.upgrade().filter(|icon| icon.is_mapped())?;
-        let row = self.row.upgrade()?;
-        let bound = self
-            .item
-            .upgrade()?
-            .item()
-            .and_downcast::<glib::BoxedAnyObject>()?;
-        (bound == row).then_some((icon, row))
-    }
-}
-
-pub fn thumbnail(item: &gtk::ListItem, icon: &gtk::Image) {
-    use crate::filesystem::FileEntry;
-    use std::collections::VecDeque;
-    thread_local! {
-        static PENDING: RefCell<VecDeque<Thumbnail>> = const { RefCell::new(VecDeque::new()) };
-        static RUNNING: Cell<bool> = const { Cell::new(false) };
-    }
-    let Some(row) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
-        return;
-    };
-    let entry = row.borrow::<FileEntry>();
-    if entry.is_directory || Photo::from_file(&entry.file).is_none() {
-        return;
-    }
-    PENDING.with_borrow_mut(|queue| {
-        queue.retain(|job| job.item.upgrade().is_some_and(|other| other != *item));
-        queue.push_back(Thumbnail {
-            item: item.downgrade(),
-            row: row.downgrade(),
-            icon: icon.downgrade(),
-        });
-    });
-    if RUNNING.replace(true) {
-        return;
-    }
-    glib::spawn_future_local(async {
-        while let Some(job) = PENDING.with_borrow_mut(VecDeque::pop_front) {
-            let Some((_, row)) = job.current() else {
-                continue;
-            };
-            let Some(photo) = Photo::from_file(&row.borrow::<FileEntry>().file) else {
-                continue;
-            };
-            let result = gio::spawn_blocking(move || {
-                let pixels = decode(&photo).ok()?;
-                Some(
-                    image::DynamicImage::ImageRgba8(pixels)
-                        .thumbnail(76, 76)
-                        .into_rgba8(),
-                )
-            })
-            .await;
-            if let Ok(Some(pixels)) = result
-                && let Some((icon, _)) = job.current()
-            {
-                let (w, h) = pixels.dimensions();
-                let texture = gdk::MemoryTexture::new(
-                    w as i32,
-                    h as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from_owned(pixels.into_raw()),
-                    w as usize * 4,
-                );
-                icon.set_paintable(Some(&texture));
-            }
-        }
-        RUNNING.set(false);
-    });
 }

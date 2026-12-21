@@ -1,6 +1,6 @@
 //! Disposable stage-0 probe: all wl_seat/handle objects belong to ONE diagnostic
 //! connection. GTK objects never cross connection boundaries. Titles discarded.
-#[path = "../src/wayland.rs"]
+#[path = "../crates/mosaic-platform/src/wayland.rs"]
 mod wayland;
 use std::{
     collections::HashMap,

@@ -1,3 +1,8 @@
+mod artwork;
+mod transport;
+
+use artwork::Artwork;
+
 use crate::media::{self, Action, Player};
 use gtk::{gdk, gio, glib, prelude::*};
 use std::{
@@ -7,13 +12,6 @@ use std::{
 };
 
 const COVER_ICON: &str = "audio-x-generic-symbolic";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Artwork {
-    path: PathBuf,
-    owner: String,
-    title: String,
-}
 
 pub struct MediaPane {
     pub widget: gtk::Box,
@@ -163,123 +161,11 @@ impl MediaPane {
         pane
     }
 
-    fn connect(self: &Rc<Self>) {
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let result = gio::bus_get_future(gio::BusType::Session).await;
-            let Some(pane) = weak.upgrade() else { return };
-            let Ok(connection) = result else {
-                pane.set_status("Служба D-Bus недоступна");
-                return;
-            };
-            let weak = Rc::downgrade(&pane);
-            let owners = connection.subscribe_to_signal(
-                Some(media::BUS),
-                Some(media::BUS),
-                Some("NameOwnerChanged"),
-                Some(media::BUS_PATH),
-                Some(media::NAMESPACE),
-                gio::DBusSignalFlags::MATCH_ARG0_NAMESPACE,
-                move |_| {
-                    if let Some(pane) = weak.upgrade() {
-                        pane.refresh();
-                    }
-                },
-            );
-            let weak = Rc::downgrade(&pane);
-            let properties = connection.subscribe_to_signal(
-                None,
-                Some(media::PROPERTIES),
-                Some("PropertiesChanged"),
-                Some(media::PATH),
-                Some(media::PLAYER),
-                gio::DBusSignalFlags::NONE,
-                move |signal| {
-                    if let Some(pane) = weak.upgrade().filter(|pane| {
-                        pane.refreshing.get()
-                            || pane
-                                .players
-                                .borrow()
-                                .iter()
-                                .any(|player| player.owner == signal.sender_name)
-                    }) {
-                        pane.refresh();
-                    }
-                },
-            );
-            *pane.subscriptions.borrow_mut() = vec![owners, properties];
-            *pane.connection.borrow_mut() = Some(connection);
-            pane.refresh();
-        });
-    }
-
-    fn refresh(self: &Rc<Self>) {
-        if self.refreshing.replace(true) {
-            self.dirty.set(true);
-            return;
-        }
-        let Some(connection) = self.connection.borrow().clone() else {
-            self.refreshing.set(false);
-            return;
-        };
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let snapshot = media::snapshot(&connection).await;
-            let Some(pane) = weak.upgrade() else { return };
-            pane.refreshing.set(false);
-            let error = snapshot.is_none();
-            pane.receive(snapshot.unwrap_or_default());
-            if error {
-                pane.set_status("Не удалось получить список медиаплееров");
-            }
-            if pane.dirty.replace(false) {
-                pane.refresh();
-            }
-        });
-    }
-
     fn selected(&self) -> Option<Player> {
         self.players
             .borrow()
             .get(self.selector.selected() as usize)
             .cloned()
-    }
-
-    fn receive(self: &Rc<Self>, players: Vec<Player>) {
-        if *self.players.borrow() == players {
-            if players.is_empty() {
-                self.render();
-            }
-            return;
-        }
-        let preference = self.preferred.borrow();
-        let index = players
-            .iter()
-            .position(|p| Some(&p.name) == preference.as_ref())
-            .or_else(|| players.iter().position(|p| p.playing))
-            .or_else(|| (!players.is_empty()).then_some(0));
-        drop(preference);
-        self.updating.set(true);
-        let names: Vec<_> = players
-            .iter()
-            .map(|player| player.identity.as_str())
-            .collect();
-        if self.names.n_items() as usize != names.len()
-            || names
-                .iter()
-                .enumerate()
-                .any(|(i, name)| self.names.string(i as u32).as_deref() != Some(name))
-        {
-            self.names.splice(0, self.names.n_items(), &names);
-        }
-        drop(names);
-        let count = players.len();
-        *self.players.borrow_mut() = players;
-        self.selector
-            .set_selected(index.map_or(gtk::INVALID_LIST_POSITION, |i| i as u32));
-        self.selector.set_sensitive(count > 1);
-        self.updating.set(false);
-        self.render();
     }
 
     fn set_status(&self, text: &str) {
@@ -329,76 +215,6 @@ impl MediaPane {
             owner: player.owner,
             title: player.title,
         }));
-    }
-
-    fn act(self: &Rc<Self>, action: Option<Action>) {
-        let Some(player) = self.selected() else {
-            return;
-        };
-        let action = action.unwrap_or_else(|| player.playback_action());
-        let Some(connection) = self
-            .connection
-            .borrow()
-            .clone()
-            .filter(|_| player.allows(action) && !self.acting.get())
-        else {
-            return;
-        };
-        self.acting.set(true);
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let succeeded = media::act(&connection, &player, action).await;
-            let Some(pane) = weak.upgrade() else { return };
-            pane.acting.set(false);
-            if !succeeded {
-                pane.set_status("Медиаплеер не выполнил команду");
-            }
-            pane.refresh();
-        });
-    }
-
-    fn set_artwork(self: &Rc<Self>, artwork: Option<Artwork>) {
-        if *self.artwork.borrow() != artwork {
-            *self.artwork.borrow_mut() = artwork;
-            self.cover.set_icon_name(Some(COVER_ICON));
-            self.load_artwork();
-        }
-    }
-
-    fn load_artwork(self: &Rc<Self>) {
-        if self.artwork_busy.get() {
-            return;
-        }
-        let Some(artwork) = self.artwork.borrow().clone() else {
-            return;
-        };
-        self.artwork_busy.set(true);
-        let path = artwork.path.clone();
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let image = gio::spawn_blocking(move || media::artwork(&path))
-                .await
-                .ok()
-                .flatten();
-            let Some(pane) = weak.upgrade() else { return };
-            pane.artwork_busy.set(false);
-            if pane.artwork.borrow().as_ref() != Some(&artwork) {
-                pane.load_artwork();
-                return;
-            }
-            if let Some(image) = image {
-                let (width, height) = image.dimensions();
-                let bytes = glib::Bytes::from_owned(image.into_raw());
-                let texture = gdk::MemoryTexture::new(
-                    width as i32,
-                    height as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &bytes,
-                    width as usize * 4,
-                );
-                pane.cover.set_paintable(Some(&texture));
-            }
-        });
     }
 }
 

@@ -1,3 +1,9 @@
+mod connection;
+mod discovery;
+
+pub(crate) use discovery::ScanTransport;
+use discovery::{ScanKey, Searches};
+
 mod pairing;
 mod snapshot;
 use snapshot::decode;
@@ -23,24 +29,6 @@ const ADAPTER: &str = "org.bluez.Adapter1";
 const DEVICE: &str = "org.bluez.Device1";
 const SEARCH_DURATION: Duration = Duration::from_secs(30);
 
-#[derive(Clone, Copy)]
-pub(crate) enum ScanTransport {
-    Auto,
-    Classic,
-}
-
-impl ScanTransport {
-    fn bluez_value(self) -> &'static str {
-        match self {
-            Self::Auto => "auto",
-            Self::Classic => "bredr",
-        }
-    }
-}
-
-type ScanKey = (String, String);
-type Searches = Arc<Mutex<HashMap<ScanKey, async_channel::Sender<()>>>>;
-
 #[derive(Default)]
 pub struct Service {
     system: Mutex<Option<Connection>>,
@@ -65,24 +53,6 @@ struct DeviceLock<'a> {
 impl Drop for DeviceLock<'_> {
     fn drop(&mut self) {
         self.devices.lock().unwrap().remove(&self.key);
-    }
-}
-
-struct SearchLease {
-    searches: Searches,
-    key: ScanKey,
-    stop: async_channel::Sender<()>,
-}
-
-impl Drop for SearchLease {
-    fn drop(&mut self) {
-        let mut searches = self.searches.lock().unwrap();
-        if searches
-            .get(&self.key)
-            .is_some_and(|stop| stop.same_channel(&self.stop))
-        {
-            searches.remove(&self.key);
-        }
     }
 }
 
@@ -125,123 +95,6 @@ impl Service {
             pairing_enabled,
             ..Self::default()
         }
-    }
-
-    fn lock_device(&self, target: &DeviceTarget<'_>) -> Result<DeviceLock<'_>, ApiError> {
-        if target.path.len() > 192 || target.owner.len() > 255 || target.address.is_empty() {
-            return Err(ApiError::InvalidArgument(
-                "invalid Bluetooth device identity".into(),
-            ));
-        }
-        let key = (target.owner.into(), target.path.into());
-        if !self.devices.lock().unwrap().insert(key.clone()) {
-            return Err(ApiError::Conflict(
-                "operation already pending on this Bluetooth device".into(),
-            ));
-        }
-        Ok(DeviceLock {
-            devices: &self.devices,
-            key,
-        })
-    }
-
-    async fn device_target(
-        &self,
-        bus: &Connection,
-        target: &DeviceTarget<'_>,
-    ) -> Result<(OwnedUniqueName, Adapter, Device), ApiError> {
-        let (owner, adapter) = self.adapter(bus, target.owner, target.adapter).await?;
-        let device = adapter
-            .devices
-            .iter()
-            .find(|device| device.path == target.path && device.address == target.address)
-            .cloned()
-            .ok_or_else(|| ApiError::Conflict("Bluetooth device changed".into()))?;
-        Ok((owner, adapter, device))
-    }
-
-    pub async fn change_device(
-        &self,
-        target: DeviceTarget<'_>,
-        action: &str,
-    ) -> Result<(), ApiError> {
-        if !matches!(action, "connect" | "disconnect" | "remove") {
-            return Err(ApiError::InvalidArgument(
-                "unknown Bluetooth device action".into(),
-            ));
-        }
-        let _lock = self.lock_device(&target)?;
-        let state_bus = self.bus().await?;
-        let (owner, adapter, device) = self.device_target(&state_bus, &target).await?;
-        let bus = zbus::connection::Builder::system()?
-            .method_timeout(Duration::from_secs(30))
-            .build()
-            .await?;
-        let flags = MethodFlags::NoAutoStart.into();
-        let reply = if action == "remove" {
-            if !device.paired && !device.connected {
-                return Err(ApiError::Conflict(
-                    "Bluetooth device has no saved pairing".into(),
-                ));
-            }
-            let path = ObjectPath::try_from(device.path.as_str()).map_err(zbus::Error::from)?;
-            Proxy::new(&bus, owner.as_str(), target.adapter, ADAPTER)
-                .await?
-                .call_with_flags::<_, _, ()>("RemoveDevice", flags, &(path,))
-                .await
-        } else {
-            if !adapter.powered || (action == "connect" && !device.paired) {
-                return Err(ApiError::Conflict("Bluetooth device state changed".into()));
-            }
-            let connect = action == "connect";
-            if device.connected == connect {
-                return Ok(());
-            }
-            let method = if connect { "Connect" } else { "Disconnect" };
-            let reply = Proxy::new(&bus, owner.as_str(), device.path.as_str(), DEVICE)
-                .await?
-                .call_with_flags::<_, _, ()>(method, flags, &())
-                .await;
-            if connect
-                && matches!(&reply, Err(zbus::Error::MethodError(name, _, _))
-                    if matches!(name.as_str(),
-                        "org.bluez.Error.InProgress" | "org.bluez.Error.AlreadyConnected"))
-            {
-                return self.wait_for_connection(&state_bus, &target).await;
-            }
-            reply
-        };
-        reply
-            .map_err(bluez_error)?
-            .ok_or_else(|| zbus::Error::InvalidReply.into())
-    }
-
-    async fn wait_for_connection(
-        &self,
-        state_bus: &Connection,
-        target: &DeviceTarget<'_>,
-    ) -> Result<(), ApiError> {
-        future::race(
-            async {
-                loop {
-                    let (_, adapter, device) = self.device_target(state_bus, target).await?;
-                    if !adapter.powered || !device.paired {
-                        return Err(ApiError::Conflict("Bluetooth device state changed".into()));
-                    }
-                    if device.connected {
-                        return Ok(());
-                    }
-                    async_io::Timer::after(Duration::from_millis(200)).await;
-                }
-            },
-            async {
-                async_io::Timer::after(Duration::from_secs(6)).await;
-                Err(ApiError::Timeout(
-                    "Bluetooth device still did not connect".into(),
-                ))
-            },
-        )
-        .await
     }
 
     async fn bus(&self) -> zbus::Result<Connection> {
@@ -351,103 +204,6 @@ impl Service {
             self.cancel_scan(expected_owner, path);
         }
         Ok(())
-    }
-
-    pub(crate) async fn scan(
-        &self,
-        expected_owner: &str,
-        path: &str,
-        transport: ScanTransport,
-    ) -> Result<(), ApiError> {
-        // This connection owns only this scan. Closing it releases the lease even if StopDiscovery fails.
-        let bus = system_bus().await.map_err(bluez_error)?;
-        let (owner, adapter) = self.adapter(&bus, expected_owner, path).await?;
-        if !adapter.powered {
-            return Err(ApiError::Conflict("Bluetooth adapter is off".into()));
-        }
-        let key = (owner.to_string(), path.to_owned());
-        let (stop, cancelled) = async_channel::bounded(1);
-        {
-            let mut searches = self.searches.lock().unwrap();
-            match searches.entry(key.clone()) {
-                Entry::Vacant(entry) => {
-                    entry.insert(stop.clone());
-                }
-                Entry::Occupied(_) => {
-                    return Err(ApiError::Conflict(
-                        "Bluetooth search is already running".into(),
-                    ));
-                }
-            }
-        }
-        let lease = SearchLease {
-            searches: self.searches.clone(),
-            key,
-            stop,
-        };
-        let proxy = Proxy::new_owned(bus.clone(), owner, path.to_owned(), ADAPTER).await?;
-        // BlueZ binds both the filter and discovery to the caller's connection.
-        let filter = HashMap::from([("Transport", Value::from(transport.bluez_value()))]);
-        proxy
-            .call_with_flags::<_, _, ()>(
-                "SetDiscoveryFilter",
-                MethodFlags::NoAutoStart.into(),
-                &(filter,),
-            )
-            .await
-            .map_err(bluez_error)?
-            .ok_or(zbus::Error::InvalidReply)?;
-        proxy
-            .call_with_flags::<_, _, ()>("StartDiscovery", MethodFlags::NoAutoStart.into(), &())
-            .await
-            .map_err(bluez_error)?
-            .ok_or(zbus::Error::InvalidReply)?;
-        let executor = bus.executor().clone();
-        executor
-            .spawn(
-                async move {
-                    futures_lite::future::race(
-                        async {
-                            let _ = cancelled.recv().await;
-                        },
-                        async {
-                            async_io::Timer::after(SEARCH_DURATION).await;
-                        },
-                    )
-                    .await;
-                    let _ = proxy
-                        .call_with_flags::<_, _, ()>(
-                            "StopDiscovery",
-                            MethodFlags::NoAutoStart.into(),
-                            &(),
-                        )
-                        .await;
-                    drop(proxy);
-                    let _ = bus.close().await;
-                    drop(lease);
-                    drop(cancelled);
-                },
-                "bluetooth discovery",
-            )
-            .detach();
-        Ok(())
-    }
-
-    fn cancel_scan(&self, owner: &str, path: &str) -> Option<async_channel::Sender<()>> {
-        let stop = self
-            .searches
-            .lock()
-            .unwrap()
-            .get(&(owner.into(), path.into()))?
-            .clone();
-        let _ = stop.try_send(());
-        Some(stop)
-    }
-
-    pub async fn stop_scan(&self, owner: &str, path: &str) {
-        if let Some(stop) = self.cancel_scan(owner, path) {
-            stop.closed().await;
-        }
     }
 }
 
