@@ -4,16 +4,17 @@ set -euo pipefail
 result=${1:-result}
 destination=${2:-dist}
 package=$(readlink -f -- "$result")
-if [[ $package != /nix/store/* || ! -x $package/bin/mosaic-shell ]]; then
+if [[ $package != /nix/store/* || ! -x $package/bin/mosaic-shell || ! -x $package/bin/mosaic-services || ! -x $package/bin/mosaic-session ]]; then
     echo "Not a built Mosaic/VibeShell package: $result" >&2
     exit 1
 fi
 mkdir -p -- "$destination"
-mapfile -t closure < <(nix-store --query --requisites "$package")
-if (( ${#closure[@]} == 0 )); then
+closure_paths=$(nix-store --query --requisites "$package")
+if [[ -z "$closure_paths" ]]; then
     echo 'Nix returned an empty runtime closure' >&2
     exit 1
 fi
+mapfile -t closure <<< "$closure_paths"
 nix-store --export "${closure[@]}" | zstd -T2 -10 -o "$destination/VibeShell-x86_64-linux.nix-export.zst"
 printf '%s\n' "$package" > "$destination/package-path.txt"
 cat > "$destination/install.sh" <<'INSTALL'
@@ -23,11 +24,11 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 sha256sum --check SHA256SUMS
 zstd --decompress --stdout VibeShell-x86_64-linux.nix-export.zst | nix-store --import
 IFS= read -r package < package-path.txt
-if [[ $package != /nix/store/* || $package == *$'\n'* || ! -x $package/bin/mosaic-shell ]]; then
-    echo 'Imported application executable was not found' >&2
+if [[ $package != /nix/store/* || $package == *$'\n'* || ! -x $package/bin/mosaic-shell || ! -x $package/bin/mosaic-services || ! -x $package/bin/mosaic-session ]]; then
+    echo 'One or more imported session executables were not found' >&2
     exit 1
 fi
-printf 'Installed Nix store package: %s\nRun inside your Labwc session as its normal user:\n  %s/bin/mosaic-shell\n' "$package" "$package"
+printf 'Installed Nix store package: %s\nRun inside your Labwc session as its normal user:\n  %s/bin/mosaic-session\n' "$package" "$package"
 INSTALL
 chmod +x "$destination/install.sh"
 cat > "$destination/README.txt" <<'README'

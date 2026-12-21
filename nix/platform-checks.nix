@@ -375,9 +375,40 @@ let
     run_wallpaper --wallpaper-video ${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg --report $out/video.json
     run_wallpaper --wallpaper-video ${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg --wallpaper-shared-video --report $out/shared-video.json
   '';
+  isolationCheck = pkgs.runCommand "mosaic-session-isolation-fixtures" {
+    nativeBuildInputs = [ pkgs.python3 ];
+  } ''
+    python3 -B ${src}/tests/platform/test_session_isolation.py
+    mkdir -p "$out"
+    printf '%s\n' '{"passed":true,"synthetic":true}' > "$out/isolation.json"
+  '';
+  results = name: checks:
+    pkgs.linkFarm name (lib.mapAttrsToList (name: path: { inherit name path; }) checks);
+  labwcSmoke = results "mosaic-labwc-smoke" {
+    session = verticalCheck;
+    files = filesCheck;
+    desktop-drop = dropCheck;
+    notification-history = notificationHistoryCheck;
+    isolation = isolationCheck;
+  };
+  labwcDevices = results "mosaic-labwc-devices" {
+    audio = audioCheck;
+    wifi = wifiCheck;
+    bluetooth = bluetoothCheck;
+    brightness = brightnessCheck;
+    power = powerCheck;
+    isolation = isolationCheck;
+  };
+
 in {
-  packages = { layer-smoke = layerProbe; labwc-headless = headlessLabwc; labwc-force-headless = forceHeadlessLabwc; };
-  checks = { inherit tools; layer-build = layerProbe; scales = scaleCheck; vertical = verticalCheck; monitors = monitorCheck; dock-cards = cardsCheck; dock-close = dockCloseCheck; dock-edges = edgeCheck; desktop-drop = dropCheck; desktop-icons = desktopIconsCheck; dock-trash = trashCheck; panel-calendar = calendarCheck; control-center = controlCenterCheck; notifications = notificationsCheck; notification-history = notificationHistoryCheck; session-actions = sessionActionsCheck; audio = audioCheck; wifi = wifiCheck; bluetooth = bluetoothCheck; brightness = brightnessCheck; power = powerCheck; temperatures = temperaturesCheck; alt-tab = altTabCheck; files = filesCheck; panel-overflow = overflowCheck; tray-registry = trayRegistry; }
+  packages = {
+    layer-smoke = layerProbe;
+    labwc-headless = headlessLabwc;
+    labwc-force-headless = forceHeadlessLabwc;
+    labwc-smoke = labwcSmoke;
+    labwc-devices = labwcDevices;
+  };
+  checks = { inherit tools; session-isolation = isolationCheck; layer-build = layerProbe; scales = scaleCheck; vertical = verticalCheck; monitors = monitorCheck; dock-cards = cardsCheck; dock-close = dockCloseCheck; dock-edges = edgeCheck; desktop-drop = dropCheck; desktop-icons = desktopIconsCheck; dock-trash = trashCheck; panel-calendar = calendarCheck; control-center = controlCenterCheck; notifications = notificationsCheck; notification-history = notificationHistoryCheck; session-actions = sessionActionsCheck; audio = audioCheck; wifi = wifiCheck; bluetooth = bluetoothCheck; brightness = brightnessCheck; power = powerCheck; temperatures = temperaturesCheck; alt-tab = altTabCheck; files = filesCheck; panel-overflow = overflowCheck; tray-registry = trayRegistry; }
         // { wallpaper = wallpaperCheck; }
         // lib.mapAttrs' (scale: check: lib.nameValuePair "dock-${scale}" check) dockChecks
         // lib.mapAttrs' (mode: check: lib.nameValuePair "tray-${mode}" check) trayChecks

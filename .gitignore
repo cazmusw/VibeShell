@@ -2,3 +2,6 @@ target/
 __pycache__/
 /result*
 /dist/
+
+/platform-reports/
+/ci-platform-reports/

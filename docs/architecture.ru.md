@@ -106,23 +106,55 @@ nix build . --no-write-lock-file
 Сборка с `control` не запускает сервер и не создаёт графическую сессию.
 Для `dialog state` нужен работающий Mosaic на пользовательской шине D-Bus.
 
-## Проверки
+## Проверки без рабочего стола
 
 ```sh
 python3 tests/architecture.py
 python3 tests/desktop_boundaries.py
 python3 tests/session_entry.py
+python3 tests/test_platform_runner.py
+python3 -B tests/platform/test_session_isolation.py
 cargo test --locked --workspace --features devices
 nix develop . --command cargo check --locked --workspace --all-targets --features desktop
-nix build .#checks.x86_64-linux.vertical --no-write-lock-file
 ```
 
-Проверка `architecture.py` читает метаданные Cargo: проверяет зависимости пакетов,
-флаги сборки и имена исполняемых файлов. Проверка `desktop_boundaries.py` защищает границы точек входа и правил ядра.
-`session_entry.py` запускает настоящий скрипт
-`mosaic-session` с тестовыми дочерними процессами и проверяет код возврата и
-остановку службы. Она не заменяет тест интерфейса в Labwc. Проверка
-`vertical` запускает отдельный сценарий с композитором.
+Первые две команды защищают границы пакетов и точек входа.
+`session_entry.py` запускает настоящий скрипт `mosaic-session` с
+контролируемыми дочерними процессами. Остальные Python-тесты проверяют
+передачу параметров Nix, изоляцию и отказ стенда запускаться на
+унаследованной пользовательской шине. Эти проверки не запускают Labwc.
+Сокетный Rust-тест требует права привязать локальный Unix-сокет; он не
+отключается в CI.
+
+## Проверки в Labwc
+
+Из корня Git-репозитория на x86_64 с Nix и flakes:
+
+```sh
+bash scripts/check-platform.sh smoke
+bash scripts/check-platform.sh devices
+# Или оба набора с отдельным каталогом для отчётов:
+bash scripts/check-platform.sh all platform-results
+```
+
+| Набор | Что запускает |
+| --- | --- |
+| `smoke` | Сеанс, запуск и управление окнами, проводник, перенос ярлыка в Dock, история уведомлений |
+| `devices` | Звук через временный сервер PulseAudio; тестовые реализации NetworkManager, BlueZ, logind и UPower |
+
+Скрипт копирует JSON-отчёты и доступные снимки из результата Nix в
+`platform-reports/smoke/` и `platform-reports/devices/`. Для повторного
+прогона укажите новый каталог. Ошибка сборки или сценария даёт ненулевой
+код возврата. Эти наборы не входят в обычный `nix build .`. Можно проверить
+отдельный сценарий, например `nix build .#checks.x86_64-linux.files`.
+
+Стенд запускает настоящий Labwc без физического дисплея. Он создаёт
+временные HOME, XDG и сеансовую шину D-Bus; запросы к системной шине и звуку
+не уходят в текущий пользовательский сеанс. Проверка штатного
+`mosaic-session` дожидается ответа от Shell1 и Services1 до выхода, а затем
+подтверждает исчезновение обеих служб. Этот запуск не проверяет
+совместимость GPU, драйверов и реального оборудования. Для такой проверки
+используйте отдельный тестовый сеанс с доступом к нужным устройствам.
 
 `flake.nix` связывает компоненты и сохраняет внешние имена. Правила сборки
 и установки пакета находятся в `nix/package.nix`; окружение Labwc и

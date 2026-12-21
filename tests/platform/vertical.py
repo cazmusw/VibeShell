@@ -8,10 +8,13 @@ import sys
 import tempfile
 import time
 import tomllib
+from urllib.parse import quote
+
+from session_isolation import exercise_session, fixture_environment
 
 p=argparse.ArgumentParser()
 for name in ['labwc','shell','services','ctl','probe','report']:p.add_argument('--'+name,required=True)
-p.add_argument('--inside',action='store_true')
+p.add_argument('--fixture-bus-dir', type=Path, help=argparse.SUPPRESS)
 p.add_argument('--grim')
 p.add_argument('--swaybg')
 p.add_argument('--screenshot')
@@ -76,11 +79,24 @@ if a.wallpaper and not a.grim:
     p.error('--wallpaper requires --grim')
 if a.wallpaper_shared_video and not (a.wallpaper and a.wallpaper_video):
     p.error('--wallpaper-shared-video requires --wallpaper and --wallpaper-video')
-if not a.inside:
+if a.fixture_bus_dir is None:
     with tempfile.TemporaryDirectory(prefix='mosaic-private-bus-') as bus_dir:
-        config=Path(bus_dir)/'bus.conf'
-        config.write_text('<busconfig><type>session</type><listen>unix:tmpdir='+bus_dir+'</listen><auth>EXTERNAL</auth><policy context="default"><allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/></policy></busconfig>')
-        raise SystemExit(subprocess.call(['dbus-run-session','--config-file='+str(config),'--',sys.executable,__file__,*sys.argv[1:],'--inside']))
+        config = Path(bus_dir) / 'bus.conf'
+        address = 'unix:path=' + quote(str(Path(bus_dir) / 'bus'), safe='/')
+        config.write_text(
+            '<busconfig><type>session</type><listen>' + address
+            + '</listen><auth>EXTERNAL</auth><policy context="default">'
+              '<allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/>'
+              '</policy></busconfig>'
+        )
+        env = os.environ.copy()
+        for key in ("DBUS_SESSION_BUS_ADDRESS", "DBUS_SYSTEM_BUS_ADDRESS"):
+            env.pop(key, None)
+        raise SystemExit(subprocess.call(
+            ['dbus-run-session', '--config-file=' + str(config), '--', sys.executable,
+             __file__, *sys.argv[1:], '--fixture-bus-dir', bus_dir],
+            env=env,
+        ))
 
 def wait(check,seconds=12):
     end=time.monotonic()+seconds
@@ -140,18 +156,14 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         launcher.write_text(f'[Desktop Entry]\nType=Application\nName=Drop test editor\nExec="{sys.executable}" "{canary}"\n')
     config=root/'config/mosaic-shell';config.mkdir(parents=True)
     config_file=config/'config.toml';config_file.write_text('schema_version=1\nrevision=0\npins=[]\n')
-    env=dict(os.environ,XDG_RUNTIME_DIR=str(runtime),WAYLAND_DISPLAY='wayland-0',WLR_BACKENDS='headless',WLR_HEADLESS_OUTPUTS='2' if (a.monitors or a.wallpaper) else '1',WLR_RENDERER='pixman',GDK_BACKEND='wayland',GSK_RENDERER='cairo',GTK_A11Y='none',GSETTINGS_BACKEND='memory',GTK_USE_PORTAL='0',XDG_CONFIG_HOME=str(root/'config'),XDG_CACHE_HOME=str(root/'cache'),XDG_DATA_HOME=str(root/'share'),XDG_DATA_DIRS=str(root/'empty'))
-    # Desktop drop targets can write to XDG Desktop even in checks that only
-    # exercise another application. Always give the test session its own home.
-    home = root / 'home'
-    home.mkdir()
-    env['HOME'] = str(home)
-    env.pop('WAYLAND_SOCKET',None)
-    env['XDG_STATE_HOME'] = str(root/'state')
+    # Even a graphical smoke test loads providers and desktop integration.
+    # Isolate all implicit bus and audio connections before starting any binaries.
+    (root / 'home').mkdir()
+    (root / 'empty').mkdir()
+    env = fixture_environment(os.environ, root, a.fixture_bus_dir,
+                              outputs=2 if (a.monitors or a.wallpaper) else 1)
     if a.files:
         env['PATH'] = f'{Path(a.files).parent}:{env["PATH"]}'
-    if a.control_center or a.notifications or a.notification_history or a.session_actions or a.wifi_fixture or a.bluetooth_fixture or a.brightness_fixture or a.power_fixture:
-        env['DBUS_SYSTEM_BUS_ADDRESS']=env['DBUS_SESSION_BUS_ADDRESS']
     if a.bluetooth_fixture:
         env['MOSAIC_BLUETOOTH_PAIRING']='1'
     if a.brightness_fixture:
@@ -188,7 +200,12 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
     try:
         log=(root/'labwc.log').open('w+');logs.append(log)
         compositor=subprocess.Popen([a.labwc,'--config-dir',str(cfg)],env=env,stdout=log,stderr=log);children.append(compositor)
-        wait(lambda:(runtime/'wayland-0').exists())
+        def compositor_ready():
+            if compositor.poll() is not None:
+                raise RuntimeError(f"Labwc exited before starting ({compositor.returncode})")
+            return (runtime / 'wayland-0').is_socket()
+
+        wait(compositor_ready)
         if a.monitors:
             subprocess.run([a.randr,'--output','HEADLESS-1','--custom-mode','1280x720@60Hz','--pos=-1280,0','--output','HEADLESS-2','--custom-mode','1920x1080@60Hz','--scale','1.5','--pos','0,0'],env=env,check=True,timeout=6)
         if a.overflow:
@@ -389,10 +406,17 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
                 return bus('org.mosaic.Services1','/org/mosaic/Services1','org.mosaic.Services1','GetHealth').returncode==0
             run(a,env,root,ctl,wait,windows,ui_ready,backend_ready)
         if a.session:
-            session=spawn(a.session)
-            wait(lambda:bus('org.mosaic.Shell1','/org/mosaic/Shell1','org.mosaic.Shell1','GetHealth').returncode==0)
-            ctl('quit');session.wait(timeout=5);assert session.returncode==0
-            wait(lambda:bus('org.mosaic.Services1','/org/mosaic/Services1','org.mosaic.Services1','GetHealth').returncode!=0)
+            session = spawn(a.session)
+            def same_session_ready(name):
+                return bus(name, '/' + name.replace('.', '/'), name, 'GetHealth').returncode == 0
+
+            exercise_session(
+                session,
+                lambda: same_session_ready('org.mosaic.Shell1'),
+                lambda: same_session_ready('org.mosaic.Services1'),
+                lambda: ctl('quit'),
+                wait,
+            )
             assert '\tsession\tui_exit\t0' in ctl('logs').stdout
         if a.session and a.files:
             from shutil import copyfile

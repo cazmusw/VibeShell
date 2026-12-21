@@ -31,4 +31,16 @@ nix build . --no-write-lock-file --max-jobs 1 --cores 2
 Тег `v*` запускает сборку и создаёт черновик GitHub Release с этими же
 файлами. Черновик можно опубликовать после проверки.
 
+## Проверка с Labwc
+
+```sh
+bash scripts/check-platform.sh smoke
+bash scripts/check-platform.sh devices
+```
+
+Это отдельные проверки, не часть установки. Первый набор запускает сеанс
+без физического дисплея и проверяет основные действия оболочки; второй
+подключает имитаторы оборудования. Отчёты сохраняются в
+`platform-reports/`. Подробности в [описании проверок](docs/architecture.ru.md#проверки-в-labwc).
+
 [Лицензия MIT](LICENSE)

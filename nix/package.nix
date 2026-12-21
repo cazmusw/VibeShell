@@ -57,6 +57,7 @@ pkgs.rustPlatform.buildRustPackage {
     python3 tests/architecture.py
     python3 tests/desktop_boundaries.py
     python3 tests/session_entry.py
+    python3 tests/test_platform_runner.py
     cargo fmt --all --check
     cargo test --offline --locked -p mosaic-ipc -p mosaic-devices -p mosaic-core
     cargo clippy --offline --locked --workspace --all-targets --features desktop -- -D warnings

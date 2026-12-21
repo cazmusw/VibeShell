@@ -59,11 +59,25 @@ fn full_compositor_accept_queue_cannot_hang_doctor() {
         },
         time::{Duration, Instant},
     };
-    let directory = std::env::temp_dir().join(format!("mosaic-backlog-{}", std::process::id()));
+    struct Directory(std::path::PathBuf);
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("mosaic-backlog-{}-{nonce}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();
-    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let socket = directory.join("wl");
-    let listener = UnixListener::bind(&socket).unwrap();
+    let directory = Directory(directory);
+    std::fs::set_permissions(&directory.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = directory.0.join("wl");
+    let listener = UnixListener::bind(&socket)
+        .expect("test requires permission to bind a private AF_UNIX socket");
     let count = Arc::new(AtomicUsize::new(0));
     let count_worker = Arc::clone(&count);
     let connect_path = socket.clone();
@@ -99,7 +113,6 @@ fn full_compositor_accept_queue_cannot_hang_doctor() {
     };
     drop(listener);
     filler.join().unwrap();
-    std::fs::remove_dir_all(directory).unwrap();
     assert!(
         count.load(Ordering::SeqCst) >= 100,
         "test failed to fill the queue"
