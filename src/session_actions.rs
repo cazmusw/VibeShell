@@ -3,15 +3,12 @@ mod commands;
 use commands::Action;
 pub(crate) use commands::quick_lock;
 
-use gtk::{gio, glib, prelude::*};
-use std::{
-    cell::Cell,
-    ffi::OsStr,
-    future::Future,
-    path::{Path, PathBuf},
-    rc::Rc,
-    time::Duration,
-};
+use gtk::{glib, prelude::*};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
+
+thread_local! {
+    static ACTION_PENDING: Cell<bool> = const { Cell::new(false) };
+}
 
 pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box, socket: Option<PathBuf>) {
     // Keep the confirmation on the layer surface that already owns keyboard focus.

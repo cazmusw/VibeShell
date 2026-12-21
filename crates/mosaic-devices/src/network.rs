@@ -1,3 +1,7 @@
+mod activation;
+
+use activation::ActivationWatch;
+
 mod profiles;
 mod snapshot;
 use mosaic_core::network::{ConnectionTarget, connection_target};
@@ -8,16 +12,16 @@ pub use mosaic_core::network::{
 pub use snapshot::decode_snapshot;
 use snapshot::{Properties, property};
 
-use futures_lite::{StreamExt, future};
+use futures_lite::future;
 pub use profiles::{WifiProfile, WifiProfiles};
 use std::{
     collections::{HashMap, HashSet},
     ffi::OsString,
-    sync::{Arc, Mutex},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use zbus::{
-    Connection, Proxy, Task,
+    Connection, Proxy,
     fdo::{DBusProxy, ManagedObjects},
     names::OwnedUniqueName,
     proxy::MethodFlags,
@@ -29,7 +33,6 @@ const NM_ROOT: &str = "/org/freedesktop/NetworkManager";
 const DEVICE: &str = "org.freedesktop.NetworkManager.Device";
 const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
 const SCAN_INTERVAL: Duration = Duration::from_secs(8);
-const ACTIVATION_WATCH: Duration = Duration::from_secs(125);
 const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
@@ -39,13 +42,6 @@ pub struct NetworkService {
     connection_actions: Mutex<HashSet<String>>,
     activations: Mutex<HashMap<String, ActivationWatch>>,
     login_user: Option<OsString>,
-}
-
-struct ActivationWatch {
-    active: String,
-    started: Instant,
-    reason: Arc<Mutex<Option<u32>>>,
-    _task: Task<()>,
 }
 
 struct ActionGuard<'a>(&'a Mutex<HashSet<String>>, &'a str);
@@ -114,36 +110,6 @@ impl NetworkService {
         .await?
         .ok_or(zbus::Error::InvalidReply)?;
         Ok(decode_snapshot(&reply))
-    }
-
-    pub async fn snapshot(&self) -> WifiSnapshot {
-        let Ok(connection) = self.connection().await else {
-            return WifiSnapshot::default();
-        };
-        match self.query(&connection, NM).await {
-            Ok(mut snapshot) => {
-                let mut watches = self.activations.lock().unwrap();
-                watches.retain(|_, watch| watch.started.elapsed() < ACTIVATION_WATCH);
-                for adapter in &mut snapshot.adapters {
-                    if let Some(watch) = watches.get(&adapter.path)
-                        && let Some(reason) = *watch.reason.lock().unwrap()
-                    {
-                        adapter.activation_failure = Some(WifiActivationFailure {
-                            active: watch.active.clone(),
-                            reason,
-                        });
-                    }
-                }
-                snapshot
-            }
-            Err(error) => {
-                self.activations.lock().unwrap().clear();
-                if !matches!(error, zbus::Error::MethodError(..)) {
-                    self.connection.lock().unwrap().take();
-                }
-                WifiSnapshot::default()
-            }
-        }
     }
 
     async fn action_target(
@@ -275,56 +241,6 @@ impl NetworkService {
         let active = active.to_string();
         self.watch_activation(&connection, path, &active, changes);
         Ok(active)
-    }
-
-    fn watch_activation(
-        &self,
-        connection: &Connection,
-        path: &str,
-        active: &str,
-        changes: zbus::proxy::SignalStream<'static>,
-    ) {
-        let reason = Arc::new(Mutex::new(None));
-        let task_reason = reason.clone();
-        let task = connection.executor().spawn(
-            async move {
-                // A failed device state can last less than one snapshot interval.
-                let read_changes = async move {
-                    let mut changes = changes;
-                    while let Some(change) = changes.next().await {
-                        let Ok((state, previous, reason)) =
-                            change.body().deserialize::<(u32, u32, u32)>()
-                        else {
-                            continue;
-                        };
-                        match state {
-                            100 => break,
-                            120 if (40..=90).contains(&previous) => {
-                                *task_reason.lock().unwrap() = Some(reason);
-                                break;
-                            }
-                            _ => (),
-                        }
-                    }
-                };
-                future::race(read_changes, async {
-                    async_io::Timer::after(ACTIVATION_WATCH).await;
-                })
-                .await;
-            },
-            "wifi activation",
-        );
-        let mut watches = self.activations.lock().unwrap();
-        watches.retain(|_, watch| watch.started.elapsed() < ACTIVATION_WATCH);
-        watches.insert(
-            path.to_owned(),
-            ActivationWatch {
-                active: active.to_owned(),
-                started: Instant::now(),
-                reason,
-                _task: task,
-            },
-        );
     }
 
     pub async fn disconnect(&self, path: &str, expected: &str) -> Result<(), mosaic_ipc::ApiError> {

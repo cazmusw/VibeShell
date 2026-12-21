@@ -32,7 +32,7 @@ impl From<rustix::io::Errno> for ScanError {
     }
 }
 
-const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
+pub(super) const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC)
