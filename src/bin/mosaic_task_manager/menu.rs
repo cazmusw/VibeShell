@@ -1,4 +1,7 @@
-use crate::{Process, confirm_termination, details, processes};
+use crate::{
+    actions::{confirm_termination, details},
+    processes::{self, Process},
+};
 use gtk::{gio, glib, prelude::*};
 
 pub fn install(label: &gtk::Label, item: &gtk::ListItem) {

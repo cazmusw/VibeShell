@@ -1,4 +1,7 @@
-use crate::{Browser, browser_window, home, properties};
+use crate::{
+    browser::{Browser, browser_window, home},
+    properties,
+};
 use gtk::{gio, glib, prelude::*};
 use std::{
     cell::RefCell,

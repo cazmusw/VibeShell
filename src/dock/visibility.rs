@@ -1,0 +1,51 @@
+use super::*;
+
+impl Inner {
+    pub(super) fn now(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+    pub(super) fn emit(&self, action: Action) {
+        let callback = self.callback.borrow().clone();
+        if let Some(callback) = callback {
+            callback(action);
+        }
+    }
+    pub(super) fn event(self: &Rc<Self>, event: Event) {
+        self.model.borrow_mut().event(event, self.now());
+        self.sync();
+        if matches!(event, Event::Drag(_)) {
+            self.schedule_hover();
+            self.kick();
+        }
+    }
+    pub(super) fn sync(self: &Rc<Self>) {
+        let (visible, trigger, deadline) = {
+            let m = self.model.borrow();
+            (m.visible, m.enabled && !m.fullscreen, m.deadline)
+        };
+        self.window.set_visible(visible && self.available.get());
+        self.trigger.set_visible(trigger && self.available.get());
+        if self.timer_deadline.replace(deadline) != deadline {
+            if let Some(timer) = self.timer.borrow_mut().take() {
+                timer.remove();
+            }
+            if let Some(deadline) = deadline {
+                let weak = Rc::downgrade(self);
+                let timer = glib::timeout_add_local_once(
+                    Duration::from_millis(deadline.saturating_sub(self.now())),
+                    move || {
+                        if let Some(i) = weak.upgrade() {
+                            i.timer.borrow_mut().take();
+                            i.timer_deadline.set(None);
+                            i.event(Event::Timer);
+                        }
+                    },
+                );
+                *self.timer.borrow_mut() = Some(timer);
+            }
+        }
+        if visible {
+            self.kick();
+        }
+    }
+}

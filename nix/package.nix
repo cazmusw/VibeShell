@@ -55,6 +55,7 @@ pkgs.rustPlatform.buildRustPackage {
   '';
   postCheck = ''
     python3 tests/architecture.py
+    python3 tests/desktop_boundaries.py
     python3 tests/session_entry.py
     cargo fmt --all --check
     cargo test --offline --locked -p mosaic-ipc

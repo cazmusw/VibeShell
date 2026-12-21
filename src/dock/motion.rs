@@ -1,0 +1,163 @@
+use super::*;
+
+impl Inner {
+    pub(super) fn reset_hover(&self) {
+        self.hover.borrow_mut().reset();
+        self.body.set_scale(1.);
+        self.body.set_backdrop_extension(0.);
+        self.divider_slot.set_offset(0.);
+        self.tail_slot.set_offset(0.);
+        for b in self.buttons.borrow().iter() {
+            b.icon.set_scale(1.);
+            b.slot.set_offset(0.);
+            b.slot.set_overhang(0);
+        }
+    }
+    pub(super) fn hover_enabled(&self) -> bool {
+        let config = self.config.borrow();
+        !self.reduced.get()
+            && !self.model.borrow().dragging()
+            && config.magnification
+            && (config.hover.zoom_percent > 0 || config.hover.background_percent > 0)
+    }
+    pub(super) fn schedule_hover(self: &Rc<Self>) {
+        if self.hover_enabled() {
+            self.ensure_tick();
+        } else {
+            self.reset_hover();
+        }
+    }
+    fn paint_hover(
+        &self,
+        frame: HoverFrame,
+        hover: &settings::DockHover,
+        visual_percent: u32,
+    ) -> bool {
+        let mut changed = self
+            .body
+            .set_scale(1. + frame.amount * f64::from(hover.background_percent) / 100.);
+        let buttons = self.buttons.borrow();
+        let Some(axis) = frame.axis else {
+            changed |= self.body.set_backdrop_extension(0.);
+            changed |= self.divider_slot.set_offset(0.);
+            changed |= self.tail_slot.set_offset(0.);
+            for button in buttons.iter() {
+                changed |= button.icon.set_scale(1.);
+                changed |= button.slot.set_offset(0.);
+                changed |= button.slot.set_overhang(0);
+            }
+            return changed;
+        };
+        let mut positions: Vec<_> = buttons
+            .iter()
+            .filter_map(|button| {
+                let rect = button.slot.compute_bounds(&self.root)?;
+                let center = self.along_axis(
+                    f64::from(rect.x() + rect.width() / 2.),
+                    f64::from(rect.y() + rect.height() / 2.),
+                );
+                Some((center, button))
+            })
+            .collect();
+        let reverse = positions
+            .first()
+            .zip(positions.last())
+            .is_some_and(|(first, last)| first.0 > last.0)
+            || positions.len() == 1
+                && !self.config.borrow().edge.vertical()
+                && self.items.direction() == gtk::TextDirection::Rtl;
+        if reverse {
+            positions.reverse();
+        }
+        let centers: Vec<_> = positions.iter().map(|(center, _)| *center).collect();
+        let size = self.actual_size.get();
+        let visual = dock_model::visual_icon_size(size, visual_percent);
+        let lens = dock_model::dock_lens(
+            &centers,
+            axis,
+            f64::from(size),
+            f64::from(visual),
+            frame.amount,
+            hover,
+        );
+        let (extension, tail_offset) =
+            lens.first()
+                .zip(lens.last())
+                .map_or((0., 0.), |(first, last)| {
+                    let leading = f64::from(visual) * (first.scale - 1.) / 2. - first.offset;
+                    let trailing = f64::from(visual) * (last.scale - 1.) / 2. + last.offset;
+                    let tail_offset = if reverse {
+                        -(leading - 5.).max(0.)
+                    } else {
+                        (trailing - 5.).max(0.)
+                    };
+                    (leading.max(trailing) - 5., tail_offset)
+                });
+        changed |= self.tail_slot.set_offset(tail_offset.clamp(-28., 28.));
+        if self.divider_slot.parent().is_some()
+            && let Some(bounds) = self.divider_slot.compute_bounds(&self.root)
+        {
+            let center = self.along_axis(
+                f64::from(bounds.x() + bounds.width() / 2.),
+                f64::from(bounds.y() + bounds.height() / 2.),
+            );
+            let split = centers.partition_point(|value| *value < center);
+            if split > 0 && split < lens.len() {
+                let (before, after) = (lens[split - 1], lens[split]);
+                let offset = (before.offset + after.offset) / 2.
+                    + (before.scale - after.scale) * f64::from(visual) / 4.;
+                changed |= self.divider_slot.set_offset(offset);
+            }
+        }
+        changed |= self.body.set_backdrop_extension(extension);
+        for ((_, button), placement) in positions.into_iter().zip(lens) {
+            changed |= button.slot.set_offset(placement.offset);
+            changed |= button.icon.set_scale(placement.scale);
+            let overhang = (f64::from(visual) * (placement.scale - 1.)).ceil() as i32;
+            changed |= button.slot.set_overhang(overhang);
+        }
+        changed
+    }
+    pub(super) fn kick(self: &Rc<Self>) {
+        self.settle.set(2);
+        self.ensure_tick();
+    }
+    fn ensure_tick(self: &Rc<Self>) {
+        if self.tick.borrow().is_some() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        let id = self.root.add_tick_callback(move |_, clock| {
+            let Some(i) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            i.frames.set(i.frames.get() + 1);
+            let active = if i.hover_enabled() {
+                let config = i.config.borrow();
+                let frame =
+                    i.hover
+                        .borrow_mut()
+                        .frame(clock.frame_time(), i.pointer.get(), &config.hover);
+                let active = frame.active;
+                if i.paint_hover(frame, &config.hover, config.icon_visual_percent) {
+                    i.settle.set(2);
+                }
+                active
+            } else {
+                false
+            };
+            let settle = i.settle.get();
+            if settle > 0 {
+                i.input_region();
+                i.settle.set(settle - 1);
+            }
+            if !active && settle == 0 {
+                i.tick.borrow_mut().take();
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+        *self.tick.borrow_mut() = Some(id);
+    }
+}

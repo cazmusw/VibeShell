@@ -1,7 +1,4 @@
-#[path = "../src/bin/mosaic_files/navigation.rs"]
-mod navigation;
-
-use navigation::{History, Navigation};
+use mosaic_core::files::navigation::{History, Navigation};
 
 #[test]
 fn unsuccessful_navigation_leaves_the_current_directory_and_forward_history_intact() {
