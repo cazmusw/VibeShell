@@ -1,3 +1,8 @@
+//! Desktop composition and the stable module paths shared by Mosaic executables.
+
+pub use mosaic_core::{dock_model, outputs, share_sources, tray_model};
+pub use mosaic_platform::{diagnostics, doctor, process, temperatures, wayland};
+
 #[cfg(feature = "desktop")]
 pub mod audio;
 #[cfg(feature = "desktop")]
@@ -15,13 +20,10 @@ pub mod desktop;
 mod desktop_icons;
 #[cfg(feature = "desktop")]
 pub mod desktop_layout;
-pub mod diagnostics;
 #[cfg(feature = "desktop")]
 pub mod dock;
 pub mod dock_icons;
-pub mod dock_model;
 pub mod dock_preview;
-pub mod doctor;
 #[cfg(feature = "desktop")]
 pub mod file_actions;
 #[cfg(feature = "desktop")]
@@ -36,7 +38,7 @@ pub mod file_templates;
 pub mod file_transfer;
 #[cfg(feature = "desktop")]
 pub mod files_locale;
-#[cfg(feature = "desktop")]
+#[cfg(feature = "control")]
 pub mod ipc;
 #[cfg(feature = "desktop")]
 pub mod media;
@@ -51,34 +53,26 @@ mod notifications;
 pub mod power;
 #[cfg(feature = "desktop")]
 mod power_ui;
-pub mod process;
 #[cfg(feature = "desktop")]
 mod session_actions;
 pub mod settings;
 #[cfg(feature = "desktop")]
 pub mod share_picker;
-pub mod share_sources;
 #[cfg(feature = "desktop")]
 pub mod shell_style;
-pub mod temperatures;
 #[cfg(feature = "desktop")]
 pub mod toplevel;
 #[cfg(feature = "desktop")]
 pub mod ui;
 #[cfg(feature = "desktop")]
 pub mod wallpaper;
-pub mod wayland;
 #[cfg(feature = "desktop")]
 pub mod windows_launch;
 #[cfg(feature = "desktop")]
 pub mod zoom_icon;
 
-pub mod outputs;
-
 #[cfg(feature = "desktop")]
 pub mod panel;
-
-pub mod tray_model;
 
 #[cfg(feature = "desktop")]
 pub mod trash;

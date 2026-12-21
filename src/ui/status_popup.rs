@@ -22,19 +22,19 @@ impl View {
         }
         match menu.kind {
             DialogKind::Wifi => {
-                self.wifi_pane.borrow_mut().take();
+                self.panes.wifi.borrow_mut().take();
             }
             DialogKind::Bluetooth => {
-                self.bluetooth_pane.borrow_mut().take();
+                self.panes.bluetooth.borrow_mut().take();
             }
             DialogKind::Audio => {
-                self.audio_pane.borrow_mut().take();
+                self.panes.audio.borrow_mut().take();
             }
             DialogKind::Power => {
-                self.power_pane.borrow_mut().take();
+                self.panes.power.borrow_mut().take();
             }
             DialogKind::Temperatures => {
-                self.temperature_pane.borrow_mut().take();
+                self.thermal.pane.borrow_mut().take();
             }
             _ => {}
         }
@@ -56,6 +56,7 @@ impl View {
             return;
         }
         let Some((window, anchor)) = self
+            .outputs
             .panels
             .borrow()
             .iter()
@@ -70,7 +71,7 @@ impl View {
             dock.close_popup();
         }
         self.tray.close_popovers();
-        for panel in self.panels.borrow().iter() {
+        for panel in self.outputs.panels.borrow().iter() {
             panel.close_calendar();
         }
 
@@ -78,7 +79,7 @@ impl View {
         let (title, link, pane) = match kind {
             DialogKind::Wifi => {
                 let pane = crate::network_ui::WifiPane::menu();
-                self.wifi_pane.replace(Some(pane.clone()));
+                self.panes.wifi.replace(Some(pane.clone()));
                 (
                     "Беспроводная сеть",
                     "Настройки сети…",
@@ -87,23 +88,23 @@ impl View {
             }
             DialogKind::Bluetooth => {
                 let pane = crate::bluetooth_ui::BluetoothPane::menu();
-                self.bluetooth_pane.replace(Some(pane.clone()));
+                self.panes.bluetooth.replace(Some(pane.clone()));
                 ("Bluetooth", "Настройки Bluetooth…", pane.widget.clone())
             }
             DialogKind::Audio => {
                 let pane = crate::audio_ui::AudioPane::menu();
-                self.audio_pane.replace(Some(pane.clone()));
+                self.panes.audio.replace(Some(pane.clone()));
                 ("Звук", "Настройки звука…", pane.widget().clone())
             }
             DialogKind::Power => {
                 let pane = crate::power_ui::PowerPane::menu();
-                self.power_pane.replace(Some(pane.clone()));
+                self.panes.power.replace(Some(pane.clone()));
                 ("Питание", "Питание и сеанс…", pane.widget.clone())
             }
             DialogKind::Temperatures => {
                 let rows = gtk::Box::new(gtk::Orientation::Vertical, 8);
                 rows.add_css_class("temperature-menu");
-                self.temperature_pane.replace(Some(rows.clone()));
+                self.thermal.pane.replace(Some(rows.clone()));
                 self.render_temperatures();
                 ("Температуры", "Все датчики…", rows)
             }
@@ -202,7 +203,7 @@ impl View {
     }
 
     pub(super) fn record_cpu(&self, value: Option<i32>) {
-        let mut history = self.cpu_history.borrow_mut();
+        let mut history = self.thermal.history.borrow_mut();
         if history.len() == SAMPLES {
             history.pop_front();
         }
@@ -210,7 +211,7 @@ impl View {
     }
 
     pub(super) fn append_cpu_graph(&self, card: &gtk::Box) {
-        let history = self.cpu_history.borrow();
+        let history = self.thermal.history.borrow();
         if !history.iter().any(Option::is_some) {
             return;
         }

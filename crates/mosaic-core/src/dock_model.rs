@@ -49,7 +49,7 @@ impl AutoHide {
     fn held(&self) -> bool {
         self.menu || self.drag || self.keyboard
     }
-    pub(crate) fn dragging(&self) -> bool {
+    pub fn dragging(&self) -> bool {
         self.drag
     }
     fn clear(&mut self) {

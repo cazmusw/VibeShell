@@ -14,6 +14,7 @@ nix build . --no-write-lock-file --max-jobs 1 --cores 2
 
 Запускайте оболочку обычным пользователем внутри сессии Labwc.
 
+- [Архитектура и сборка shellctl без GTK](docs/architecture.ru.md)
 - [Руководство Mosaic](README.ru.md)
 - [Настройка NixOS и дополнительные службы](docs/nixos-requirements.ru.md)
 - [Техническое задание](docs/spec.ru.md)

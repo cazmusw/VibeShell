@@ -40,7 +40,7 @@ fn main() -> ExitCode {
                 }
             }
         }
-        #[cfg(feature = "desktop")]
+        #[cfg(feature = "control")]
         [
             "launcher" | "applications" | "settings" | "quit" | "windows" | "outputs"
             | "window-outputs" | "control-center",

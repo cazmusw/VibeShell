@@ -17,7 +17,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .inspect_err(|_| diagnostics::event("services", "dbus_start_failed", 1))?
         .method_timeout(std::time::Duration::from_secs(3))
         .serve_at(
-            "/org/mosaic/Services1",
+            mosaic_ipc::SERVICES_PATH,
             Services {
                 epoch,
                 stop: tx,
@@ -33,7 +33,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .build()
         .inspect_err(|_| diagnostics::event("services", "dbus_start_failed", 2))?;
     bus.request_name_with_flags(
-        "org.mosaic.Services1",
+        mosaic_ipc::SERVICES_BUS,
         zbus::fdo::RequestNameFlags::DoNotQueue.into(),
     )
     .inspect_err(|_| diagnostics::event("services", "dbus_name_failed", 1))?;

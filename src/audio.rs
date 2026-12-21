@@ -12,8 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const BUS: &str = "org.mosaic.Services1";
-pub const PATH: &str = "/org/mosaic/Services1";
+pub use mosaic_ipc::{SERVICES_BUS as BUS, SERVICES_PATH as PATH};
 const COMMAND_LIMIT: Duration = Duration::from_millis(700);
 const NORMAL_VOLUME: u32 = 65536;
 

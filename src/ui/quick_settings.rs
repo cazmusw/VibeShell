@@ -33,6 +33,7 @@ impl View {
             return;
         }
         let Some((panel, anchor)) = self
+            .outputs
             .panels
             .borrow()
             .iter()
@@ -49,7 +50,7 @@ impl View {
             dock.close_popup();
         }
         self.tray.close_popovers();
-        for panel in self.panels.borrow().iter() {
+        for panel in self.outputs.panels.borrow().iter() {
             panel.close_calendar();
         }
 

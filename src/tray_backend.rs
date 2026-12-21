@@ -4,13 +4,12 @@ mod menu;
 use crate::tray_model::{self, TrayItem, Wire};
 use glib::variant::ToVariant;
 use gtk::{gio, glib};
+pub use mosaic_ipc::{TRAY_BUS as API, TRAY_PATH as PATH};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     rc::Rc,
 };
-pub const PATH: &str = "/org/mosaic/Tray1";
-pub const API: &str = "org.mosaic.Tray1";
 pub const WATCH_PATH: &str = "/StatusNotifierWatcher";
 pub const WATCHERS: [&str; 2] = [
     "org.kde.StatusNotifierWatcher",

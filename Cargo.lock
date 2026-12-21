@@ -1123,6 +1123,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "mosaic-core"
+version = "0.4.10"
+dependencies = [
+ "serde",
+ "toml 0.9.8",
+]
+
+[[package]]
+name = "mosaic-ipc"
+version = "0.4.10"
+dependencies = [
+ "async-channel",
+ "mosaic-core",
+ "rustix",
+ "serde",
+ "toml 0.9.8",
+ "zbus",
+]
+
+[[package]]
+name = "mosaic-platform"
+version = "0.4.10"
+dependencies = [
+ "mosaic-core",
+ "serde",
+ "toml 0.9.8",
+]
+
+[[package]]
 name = "mosaic-shell-tools"
 version = "0.4.10"
 dependencies = [
@@ -1134,6 +1163,9 @@ dependencies = [
  "gtk4",
  "gtk4-layer-shell",
  "image",
+ "mosaic-core",
+ "mosaic-ipc",
+ "mosaic-platform",
  "nvml-wrapper",
  "rustix",
  "serde",

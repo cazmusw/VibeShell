@@ -16,12 +16,12 @@ pub fn capture(
     capture_command(Command::new(program).args(args), timeout)
 }
 
-pub(crate) fn capture_command(command: &mut Command, timeout: Duration) -> io::Result<String> {
+pub fn capture_command(command: &mut Command, timeout: Duration) -> io::Result<String> {
     String::from_utf8(capture_bytes(command, timeout, LIMIT)?)
         .map_err(|_| io::Error::other("command output is not UTF-8"))
 }
 
-pub(crate) fn capture_bytes(
+pub fn capture_bytes(
     command: &mut Command,
     timeout: Duration,
     limit: usize,

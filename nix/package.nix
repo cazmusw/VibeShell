@@ -1,0 +1,64 @@
+{ pkgs, lib, src, system }:
+pkgs.rustPlatform.buildRustPackage {
+  pname = "mosaic-shell-tools";
+  version = "0.4.10";
+  # Python integration scripts are check inputs, not Rust compilation inputs.
+  src = lib.cleanSourceWith {
+    inherit src;
+    filter = path: type: !(lib.hasInfix "/tests/platform" path);
+  };
+  cargoLock.lockFile = ../Cargo.lock;
+  nativeBuildInputs = [ pkgs.rustfmt pkgs.clippy pkgs.pkg-config ];
+  nativeCheckInputs = [ pkgs.python3 pkgs.util-linux ];
+  buildInputs = [ pkgs.gtk4 pkgs.gtk4-layer-shell ];
+  MOSAIC_PACTL = "${pkgs.pulseaudio}/bin/pactl";
+  MOSAIC_SETPRIV = "${pkgs.util-linux}/bin/setpriv";
+  MOSAIC_GTK_ICON_DIR = "${pkgs.adwaita-icon-theme}/share/icons";
+  MOSAIC_GTK_SCHEMA_DIR = "${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}/glib-2.0/schemas";
+  MOSAIC_GRIM = "${pkgs.grim}/bin/grim";
+  MOSAIC_FFMPEG = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg";
+  MOSAIC_FFPROBE = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffprobe";
+  MOSAIC_SWAYLOCK = "${pkgs.swaylock}/bin/swaylock";
+  buildFeatures = [ "desktop" ];
+  checkFeatures = [ "desktop" ];
+  postBuild = ''
+    cargo build --offline --features desktop --example tray-fixture --example desktop-drop-fixture --example wifi-fixture --example bluetooth-fixture --example brightness-fixture --example power-fixture --release --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget}
+  '';
+  postInstall = ''
+    install -Dm755 target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/examples/tray-fixture $out/libexec/tray-fixture
+    install -Dm755 target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/examples/desktop-drop-fixture $out/libexec/desktop-drop-fixture
+    install -Dm755 target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/examples/wifi-fixture $out/libexec/wifi-fixture
+    install -Dm755 target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/examples/bluetooth-fixture $out/libexec/bluetooth-fixture
+    install -Dm755 target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/examples/brightness-fixture $out/libexec/brightness-fixture
+    install -Dm755 target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/examples/power-fixture $out/libexec/power-fixture
+    install -m755 scripts/mosaic-session $out/bin/mosaic-session
+    substituteInPlace $out/bin/mosaic-session \
+      --replace-fail 'setsid=setsid' 'setsid=${pkgs.util-linux}/bin/setsid'
+    install -Dm755 scripts/mosaic-alt-tab $out/bin/mosaic-alt-tab
+    substituteInPlace $out/bin/mosaic-alt-tab \
+      --replace-fail '/usr/bin/env python3' '${pkgs.python3}/bin/python3'
+    install -Dm644 assets/org.mosaic.Files.desktop $out/share/applications/org.mosaic.Files.desktop
+    substituteInPlace $out/share/applications/org.mosaic.Files.desktop \
+      --replace-fail 'Exec=mosaic-files' "Exec=$out/bin/mosaic-files"
+    install -Dm644 assets/org.freedesktop.FileManager1.service $out/share/dbus-1/services/org.freedesktop.FileManager1.service
+    substituteInPlace $out/share/dbus-1/services/org.freedesktop.FileManager1.service \
+      --replace-fail 'Exec=mosaic-files' "Exec=$out/bin/mosaic-files"
+    install -Dm644 assets/org.mosaic.TaskManager.desktop $out/share/applications/org.mosaic.TaskManager.desktop
+    substituteInPlace $out/share/applications/org.mosaic.TaskManager.desktop \
+      --replace-fail 'Exec=mosaic-task-manager' "Exec=$out/bin/mosaic-task-manager"
+    test -x $out/bin/mosaic-shell
+    test -x $out/bin/mosaic-services
+    test -x $out/bin/shellctl
+    test -x $out/bin/mosaic-files
+    test -x $out/bin/mosaic-task-manager
+    test -x $out/bin/mosaic-share-picker
+  '';
+  postCheck = ''
+    python3 tests/architecture.py
+    python3 tests/session_entry.py
+    cargo fmt --all --check
+    cargo test --offline --locked -p mosaic-ipc
+    cargo clippy --offline --locked --workspace --all-targets --features desktop -- -D warnings
+  '';
+  meta.platforms = [ system ];
+}
