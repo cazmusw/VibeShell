@@ -1,3 +1,6 @@
+mod services;
+mod tray_commands;
+
 use crate::{DialogInfo, DockInfo, OutputInfo};
 use std::time::Duration;
 
@@ -6,114 +9,11 @@ struct OutputSnapshot {
     outputs: Vec<OutputInfo>,
 }
 
-// DBusMenu timestamps are monotonic milliseconds modulo 2^32, not Unix time.
-fn event_timestamp() -> u32 {
-    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
-    (now.tv_sec as u32)
-        .wrapping_mul(1000)
-        .wrapping_add((now.tv_nsec / 1_000_000) as u32)
-}
-
 pub fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let connection = zbus::blocking::connection::Builder::session()?
         .method_timeout(Duration::from_secs(5))
         .build()?;
-    match args {
-        [domain, status]
-            if matches!(
-                domain.as_str(),
-                "wifi" | "bluetooth" | "brightness" | "power"
-            ) && status == "status" =>
-        {
-            let proxy = zbus::blocking::Proxy::new(
-                &connection,
-                crate::SERVICES_BUS,
-                crate::SERVICES_PATH,
-                crate::SERVICES_BUS,
-            )?;
-            let method = match domain.as_str() {
-                "wifi" => "GetWifi",
-                "bluetooth" => "GetBluetooth",
-                "power" => "GetPower",
-                _ => "GetBrightness",
-            };
-            let text: String = proxy.call(method, &())?;
-            print!("{text}");
-            return Ok(());
-        }
-        [domain, action, owner, expected, target] if domain == "power" && action == "set" => {
-            let proxy = zbus::blocking::Proxy::new(
-                &connection,
-                crate::SERVICES_BUS,
-                crate::SERVICES_PATH,
-                crate::SERVICES_BUS,
-            )?;
-            proxy.call::<_, _, ()>("SetPowerProfile", &(owner, expected, target))?;
-            return Ok(());
-        }
-        [wifi, scan, adapter] if wifi == "wifi" && scan == "scan" => {
-            let proxy = zbus::blocking::Proxy::new(
-                &connection,
-                crate::SERVICES_BUS,
-                crate::SERVICES_PATH,
-                crate::SERVICES_BUS,
-            )?;
-            proxy.call::<_, _, ()>("ScanWifi", &(adapter,))?;
-            return Ok(());
-        }
-        [wifi, connect, adapter, protection, ssid] if wifi == "wifi" && connect == "connect" => {
-            let secured = match protection.as_str() {
-                "open" => false,
-                "secured" => true,
-                _ => return Err("use open or secured".into()),
-            };
-            let proxy = zbus::blocking::Proxy::new(
-                &connection,
-                crate::SERVICES_BUS,
-                crate::SERVICES_PATH,
-                crate::SERVICES_BUS,
-            )?;
-            let active: String = proxy.call("ConnectWifi", &(adapter, ssid.as_bytes(), secured))?;
-            println!("{active}");
-            return Ok(());
-        }
-        [wifi, disconnect, adapter, active] if wifi == "wifi" && disconnect == "disconnect" => {
-            let proxy = zbus::blocking::Proxy::new(
-                &connection,
-                crate::SERVICES_BUS,
-                crate::SERVICES_PATH,
-                crate::SERVICES_BUS,
-            )?;
-            proxy.call::<_, _, ()>("DisconnectWifi", &(adapter, active))?;
-            return Ok(());
-        }
-        _ => (),
-    }
-    if args.first().is_some_and(|command| command == "audio") {
-        let proxy = zbus::blocking::Proxy::new(
-            &connection,
-            crate::SERVICES_BUS,
-            crate::SERVICES_PATH,
-            crate::SERVICES_BUS,
-        )?;
-        match args {
-            [_, status] if status == "status" => {
-                let output: String = proxy.call("GetAudio", &())?;
-                print!("{output}");
-            }
-            [_, set, revision, action, device, value] if set == "set" => {
-                proxy.call::<_, _, ()>(
-                    "SetAudio",
-                    &(
-                        revision.parse::<u64>()?,
-                        action,
-                        device,
-                        value.parse::<u32>()?,
-                    ),
-                )?;
-            }
-            _ => return Err("invalid audio command".into()),
-        }
+    if services::handle(&connection, args)? {
         return Ok(());
     }
     let proxy = zbus::blocking::Proxy::new(
@@ -122,92 +22,11 @@ pub fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         crate::SHELL_PATH,
         crate::SHELL_BUS,
     )?;
-    match args
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .as_slice()
-    {
-        ["tray", "state"] => {
-            let text: String = proxy.call("GetTrayState", &())?;
-            print!("{text}");
-        }
-        ["tray", "menu", key] => {
-            #[derive(serde::Serialize)]
-            struct Reply {
-                available: bool,
-                token: u64,
-                revision: u32,
-                rows: Vec<mosaic_core::menu::MenuRow>,
-            }
-            let tray = zbus::blocking::Proxy::new(
-                &connection,
-                crate::TRAY_BUS,
-                crate::TRAY_PATH,
-                crate::TRAY_BUS,
-            )?;
-            let (available, token, revision, rows): (
-                bool,
-                u64,
-                u32,
-                Vec<mosaic_core::menu::RowWire>,
-            ) = tray.call("GetMenu", &(key, 0i32, true))?;
-            print!(
-                "{}",
-                toml::to_string(&Reply {
-                    available,
-                    token,
-                    revision,
-                    rows: rows
-                        .into_iter()
-                        .map(mosaic_core::menu::MenuRow::from_wire)
-                        .collect()
-                })?
-            );
-        }
-        ["tray", "menu-event", key, token, id] => {
-            let tray = zbus::blocking::Proxy::new(
-                &connection,
-                crate::TRAY_BUS,
-                crate::TRAY_PATH,
-                crate::TRAY_BUS,
-            )?;
-            tray.call::<_, _, ()>(
-                "MenuEvent",
-                &(
-                    key,
-                    token.parse::<u64>()?,
-                    id.parse::<i32>()?,
-                    "clicked",
-                    event_timestamp(),
-                ),
-            )?;
-        }
-        ["tray", "snapshot"] => {
-            #[derive(serde::Serialize)]
-            struct Snapshot {
-                revision: u64,
-                items: Vec<mosaic_core::tray_model::TrayItem>,
-            }
-            let tray = zbus::blocking::Proxy::new(
-                &connection,
-                crate::TRAY_BUS,
-                crate::TRAY_PATH,
-                crate::TRAY_BUS,
-            )?;
-            let (revision, items): (u64, Vec<mosaic_core::tray_model::Wire>) =
-                tray.call("GetSnapshot", &())?;
-            print!(
-                "{}",
-                toml::to_string(&Snapshot {
-                    revision,
-                    items: items
-                        .into_iter()
-                        .map(mosaic_core::tray_model::TrayItem::from_wire)
-                        .collect()
-                })?
-            );
-        }
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    if tray_commands::handle(&connection, &proxy, &args)? {
+        return Ok(());
+    }
+    match args.as_slice() {
         ["outputs"] => {
             let outputs: Vec<OutputInfo> = proxy.call("GetOutputs", &())?;
             print!("{}", toml::to_string(&OutputSnapshot { outputs })?);

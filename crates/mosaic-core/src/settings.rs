@@ -1,5 +1,11 @@
+mod validation;
+mod codec;
+
+pub use codec::{decode, patched};
+pub use validation::validate;
+
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io};
+use std::collections::BTreeMap;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Settings {
@@ -239,154 +245,4 @@ impl Default for Settings {
             dock_icons: BTreeMap::new(),
         }
     }
-}
-pub fn validate(s: &Settings) -> io::Result<()> {
-    if s.schema_version != 2
-        || s.pins.len() > 256
-        || s.pins.iter().any(|p| {
-            p.len() > 256
-                || !p.ends_with(".desktop")
-                || p.contains('/')
-                || p.chars().any(char::is_control)
-        })
-    {
-        return Err(io::Error::other("unsupported schema or invalid pins"));
-    }
-    if s.dock_icons.len() > 128
-        || s.dock_icons.iter().any(|(key, asset)| {
-            !crate::dock_icons::valid_key(key) || !crate::dock_icons::valid_asset(asset)
-        })
-    {
-        return Err(io::Error::other("invalid Dock icon overrides"));
-    }
-    if s.dock.preferred_output.len() > 256 || s.dock.preferred_output.chars().any(char::is_control)
-    {
-        return Err(io::Error::other("invalid preferred output"));
-    }
-    let borderless_apps = &s.general.borderless_fullscreen_apps;
-    if borderless_apps.len() > 128
-        || borderless_apps.iter().enumerate().any(|(index, id)| {
-            id.is_empty()
-                || id.chars().count() > 256
-                || id.trim() != id
-                || id.chars().any(char::is_control)
-                || borderless_apps[..index].contains(id)
-        })
-    {
-        return Err(io::Error::other(
-            "invalid borderless fullscreen application IDs",
-        ));
-    }
-    if s.panel.transparency_percent > 100 || s.dock.transparency_percent > 100 {
-        return Err(io::Error::other(
-            "background transparency must be between 0 and 100",
-        ));
-    }
-    let color = s.dock.background_color.as_bytes();
-    let valid_color = color.is_empty()
-        || (color.len() == 7 && color[0] == b'#' && color[1..].iter().all(u8::is_ascii_hexdigit));
-    if !valid_color {
-        return Err(io::Error::other("Dock color must be empty or #RRGGBB"));
-    }
-    if !(32..=80).contains(&s.dock.icon_size)
-        || !(50..=100).contains(&s.dock.icon_visual_percent)
-        || s.dock.show_delay_ms > 2000
-        || !(100..=5000).contains(&s.dock.hide_delay_ms)
-    {
-        return Err(io::Error::other("dock value out of range"));
-    }
-    let hover = &s.dock.hover;
-    if hover.zoom_percent > 100
-        || !(25..=200).contains(&hover.radius_percent)
-        || hover.background_percent > 25
-        || hover.grow_ms > 1_000
-        || hover.shrink_ms > 1_000
-        || hover.cards_show_delay_ms > 2_000
-        || hover.cards_hide_delay_ms > 2_000
-    {
-        return Err(io::Error::other("dock hover value out of range"));
-    }
-    if PanelItem::BUILT_IN
-        .iter()
-        .any(|item| !s.panel.order.contains(item))
-        || s.panel
-            .order
-            .iter()
-            .enumerate()
-            .any(|(i, item)| s.panel.order[..i].contains(item))
-        || s.panel
-            .hidden
-            .iter()
-            .enumerate()
-            .any(|(i, item)| !item.can_hide() || s.panel.hidden[..i].contains(item))
-    {
-        return Err(io::Error::other("invalid panel layout"));
-    }
-    Ok(())
-}
-pub fn patched(base: &Settings, patch: &str) -> io::Result<Settings> {
-    if patch.len() > 8192 {
-        return Err(io::Error::other("patch exceeds 8 KiB"));
-    }
-    let mut patch: toml::Table =
-        toml::from_str(patch).map_err(|_| io::Error::other("invalid TOML patch"))?;
-    if patch.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "pins" | "general" | "theme" | "dock" | "panel" | "dock_icons"
-        )
-    }) {
-        return Err(io::Error::other("unknown or read-only patch field"));
-    }
-    fn merge(target: &mut toml::Value, value: toml::Value) {
-        if let (Some(dst), Some(src)) = (target.as_table_mut(), value.as_table()) {
-            for (key, value) in src {
-                if let Some(old) = dst.get_mut(key) {
-                    merge(old, value.clone());
-                } else {
-                    dst.insert(key.clone(), value.clone());
-                }
-            }
-        } else {
-            *target = value;
-        }
-    }
-    let icons = patch.remove("dock_icons");
-    let mut value = toml::Value::try_from(base).map_err(io::Error::other)?;
-    if let Some(icons) = icons {
-        value
-            .as_table_mut()
-            .ok_or_else(|| io::Error::other("invalid config table"))?
-            .insert("dock_icons".into(), icons);
-    }
-    merge(&mut value, toml::Value::Table(patch));
-    let result: Settings = value.try_into().map_err(io::Error::other)?;
-    validate(&result)?;
-    Ok(result)
-}
-
-pub fn decode(text: &str) -> io::Result<Settings> {
-    let mut value: toml::Value =
-        toml::from_str(text).map_err(|_| io::Error::other("invalid config schema"))?;
-    if value
-        .get("schema_version")
-        .and_then(toml::Value::as_integer)
-        == Some(1)
-    {
-        let table = value
-            .as_table_mut()
-            .ok_or_else(|| io::Error::other("invalid config table"))?;
-        if table
-            .keys()
-            .any(|key| !matches!(key.as_str(), "schema_version" | "revision" | "pins"))
-        {
-            return Err(io::Error::other("unknown schema 1 field"));
-        }
-        table.insert("schema_version".into(), toml::Value::Integer(2));
-    }
-    let s: Settings = value
-        .try_into()
-        .map_err(|_| io::Error::other("invalid config schema"))?;
-    validate(&s)?;
-    Ok(s)
 }
