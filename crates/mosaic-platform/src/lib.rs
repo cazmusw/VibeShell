@@ -3,6 +3,7 @@
 pub mod config;
 pub mod diagnostics;
 pub mod doctor;
+pub mod file_search;
 pub mod process;
 pub mod temperatures;
 pub mod wayland;

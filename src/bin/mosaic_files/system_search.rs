@@ -1,7 +1,6 @@
 use crate::locale::tr;
 use gtk::{glib, pango, prelude::*};
 use std::{
-    fs,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -9,7 +8,6 @@ use std::{
     },
 };
 
-const LIMIT: usize = 200;
 static SEARCH_RUNNING: AtomicBool = AtomicBool::new(false);
 
 struct SearchPermit;
@@ -166,62 +164,24 @@ fn search(
     query: &str,
     hidden: bool,
     cancel: &AtomicBool,
-    mut found: impl FnMut(PathBuf) -> bool,
+    found: impl FnMut(PathBuf) -> bool,
 ) -> bool {
     let query = glib::casefold(query);
     let home = (root == Path::new("/")).then(glib::home_dir);
-    let mut walk = Vec::new();
-    if let Ok(entries) = fs::read_dir(root) {
-        walk.push(entries);
-    }
-    if let Some(home) = &home
-        && let Ok(entries) = fs::read_dir(home)
-    {
-        walk.push(entries);
-    }
-    let mut count = 0;
-    while let Some(entries) = walk.last_mut() {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        let Some(entry) = entries.next() else {
-            walk.pop();
-            continue;
-        };
-        let Ok(entry) = entry else { continue };
-        let name = entry.file_name();
-        if !hidden && name.as_encoded_bytes().starts_with(b".") {
-            continue;
-        }
-        let path = entry.path();
-        if ["/dev", "/proc", "/sys"]
-            .iter()
-            .any(|skip| path == Path::new(skip))
-        {
-            continue;
-        }
-        if entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && home.as_ref() != Some(&path)
-            && let Ok(entries) = fs::read_dir(&path)
-        {
-            walk.push(entries);
-        }
-        if glib::casefold(name.to_string_lossy()).contains(query.as_str()) {
-            if !found(path) {
-                break;
-            }
-            count += 1;
-            if count == LIMIT {
-                return true;
-            }
-        }
-    }
-    false
+    mosaic_platform::file_search::search_names(
+        root,
+        home.as_deref(),
+        hidden,
+        cancel,
+        |name| glib::casefold(name.to_string_lossy()).contains(query.as_str()),
+        found,
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn runs_only_one_worker_until_its_permit_is_released() {
