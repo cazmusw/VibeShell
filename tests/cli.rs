@@ -95,14 +95,17 @@ fn full_compositor_accept_queue_cannot_hang_doctor() {
     std::thread::sleep(Duration::from_millis(50));
     let mut child = Command::new(env!("CARGO_BIN_EXE_shellctl"))
         .arg("doctor")
+        .env_remove("WAYLAND_SOCKET")
         .env("WAYLAND_DISPLAY", &socket)
-        .stdout(std::process::Stdio::null())
+        // Keep version and D-Bus helpers out of this Wayland timing test.
+        .env("PATH", &directory.0)
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let completed = loop {
-        if let Some(status) = child.try_wait().unwrap() {
-            break status.code() == Some(1);
+        if child.try_wait().unwrap().is_some() {
+            break true;
         }
         if Instant::now() >= deadline {
             child.kill().unwrap();
@@ -118,4 +121,13 @@ fn full_compositor_accept_queue_cannot_hang_doctor() {
         "test failed to fill the queue"
     );
     assert!(completed, "doctor hung on a full compositor accept queue");
+    let output = child.wait_with_output().unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert!(
+        report
+            .lines()
+            .any(|line| line == "[ОШИБКА] Wayland: command deadline exceeded"),
+        "doctor did not report the Wayland worker deadline:\n{report}"
+    );
 }
