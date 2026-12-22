@@ -51,9 +51,30 @@ class WorkspaceBoundaryTest(unittest.TestCase):
                 for t in host["targets"] if "bin" in t["kind"]}
         self.assertEqual(bins.pop("shellctl"), [])
         self.assertEqual(bins, {n: ["desktop"] for n in (
-            "mosaic-shell", "mosaic-files", "mosaic-services",
+            "mosaic-shell", "mosaic-services",
             "mosaic-task-manager", "mosaic-share-picker",
         )})
+
+    def test_file_manager_builds_without_the_shell_or_device_services(self):
+        files = PACKAGES["mosaic-files"]
+        self.assertIn(files["id"], metadata["workspace_default_members"])
+        self.assertEqual({t["name"]: t["required-features"] for t in files["targets"]
+                          if "bin" in t["kind"]}, {"mosaic-files": ["desktop"]})
+        self.assertEqual(files["features"]["default"], [])
+        self.assertIn("file-ui", files["features"]["desktop"])
+        self.assertEqual(set(files["features"]["file-ui"]), {
+            "dep:futures-lite", "dep:gtk", "dep:mosaic-platform", "dep:rustix", "dep:tempfile",
+        })
+        self.assertTrue(all(dep["optional"] for dep in files["dependencies"]))
+        dependencies = {dep["name"] for dep in files["dependencies"]}
+        self.assertTrue(dependencies.isdisjoint({
+            "mosaic-shell-tools", "mosaic-devices", "mosaic-ipc", "gtk4-layer-shell",
+            "wayland-client", "zbus",
+        }))
+        host = PACKAGES["mosaic-shell-tools"]
+        dependency = next(dep for dep in host["dependencies"] if dep["name"] == "mosaic-files")
+        self.assertTrue(dependency["optional"])
+        self.assertEqual(dependency["features"], ["file-ui"])
 
 
 if __name__ == "__main__":

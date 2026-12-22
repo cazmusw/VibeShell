@@ -162,7 +162,7 @@ impl Tab {
                         .kind::<gio::IOErrorEnum>()
                         .map_or(-1, IntoGlib::into_glib),
                 };
-                mosaic_shell_tools::diagnostics::event("files", "paste_failed", code);
+                mosaic_platform::diagnostics::event("files", "paste_failed", code);
                 if let Some(tab) = tab.upgrade() {
                     tab.show_error(
                         &format!(

@@ -10,7 +10,7 @@ use crate::locale::tr;
 use crate::tab::icon_button;
 use gtk::{gdk, gio, glib, graphene, prelude::*};
 use image::{ImageDecoder, ImageFormat, ImageReader};
-use mosaic_shell_tools::diagnostics;
+use mosaic_platform::diagnostics;
 use std::{
     cell::{Cell, RefCell},
     fs::File,

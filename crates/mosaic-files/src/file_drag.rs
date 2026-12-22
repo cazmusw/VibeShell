@@ -6,7 +6,8 @@ pub fn source(widget: &impl IsA<gtk::Widget>, files: impl Fn() -> Vec<gio::File>
     source_with_start(widget, files, |_, _| {});
 }
 
-pub(crate) fn source_with_start(
+#[doc(hidden)]
+pub fn source_with_start(
     widget: &impl IsA<gtk::Widget>,
     files: impl Fn() -> Vec<gio::File> + 'static,
     begin: impl Fn(&gdk::Drag, &[gio::File]) + 'static,

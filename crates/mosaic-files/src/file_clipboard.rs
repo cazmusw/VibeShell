@@ -12,7 +12,8 @@ use std::{
     rc::Rc,
 };
 
-pub(crate) const URI_LIST: &str = "text/uri-list";
+#[doc(hidden)]
+pub const URI_LIST: &str = "text/uri-list";
 const COPIED_FILES: &str = "x-special/gnome-copied-files";
 const KDE_CUT_SELECTION: &str = "application/x-kde-cutselection";
 

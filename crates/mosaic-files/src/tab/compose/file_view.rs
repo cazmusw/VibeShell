@@ -1,0 +1,72 @@
+use crate::tab::{
+    ItemContext,
+    list_view::{
+        MODIFIED_WIDTH, SIZE_WIDTH, TABLE_RESIZE_MARGIN, TYPE_WIDTH, file_factory, file_list,
+        fit_table_columns,
+    },
+    widgets::file_scroller,
+};
+use gtk::{gio, glib, prelude::*};
+use std::rc::Rc;
+
+pub(super) struct FileView {
+    pub(super) rows: gio::ListStore,
+    pub(super) filter: gtk::CustomFilter,
+    pub(super) filtered: gtk::FilterListModel,
+    pub(super) item_context: ItemContext,
+    pub(super) list: gtk::ColumnView,
+    pub(super) selection: gtk::MultiSelection,
+    pub(super) size_sorter: gtk::CustomSorter,
+    pub(super) grid: gtk::GridView,
+    pub(super) empty: gtk::Label,
+    pub(super) content: gtk::Stack,
+}
+
+impl FileView {
+    pub(super) fn new(window_width: i32, sort: &gtk::MenuButton) -> Self {
+        let rows = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let filter = gtk::CustomFilter::new(|_| true);
+        let filtered = gtk::FilterListModel::new(Some(rows.clone()), Some(filter.clone()));
+        let item_context: ItemContext = Rc::default();
+        let name_width = (window_width
+            - crate::PLACES_WIDTH
+            - 3
+            - MODIFIED_WIDTH
+            - TYPE_WIDTH
+            - SIZE_WIDTH
+            - TABLE_RESIZE_MARGIN)
+            .max(150);
+        let (list, selection, size_sorter) = file_list(&filtered, &item_context, name_width);
+        crate::commands::install_sort(sort, &list);
+        let grid = gtk::GridView::new(
+            Some(selection.clone()),
+            Some(file_factory(true, &item_context)),
+        );
+        grid.add_css_class("files-grid");
+        grid.set_min_columns(1);
+        grid.set_max_columns(14);
+        grid.set_enable_rubberband(true);
+        let empty = gtk::Label::new(None);
+        empty.add_css_class("files-empty");
+        empty.set_wrap(true);
+        empty.set_justify(gtk::Justification::Center);
+        let content = gtk::Stack::builder().vexpand(true).focusable(true).build();
+        let details = file_scroller(&list, gtk::PolicyType::External);
+        fit_table_columns(&list, &details.hadjustment());
+        content.add_named(&details, Some("details"));
+        content.add_named(&file_scroller(&grid, gtk::PolicyType::Never), Some("icons"));
+        content.add_named(&empty, Some("empty"));
+        Self {
+            rows,
+            filter,
+            filtered,
+            item_context,
+            list,
+            selection,
+            size_sorter,
+            grid,
+            empty,
+            content,
+        }
+    }
+}

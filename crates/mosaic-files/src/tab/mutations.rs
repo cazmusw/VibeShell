@@ -149,7 +149,7 @@ impl Tab {
         let name = self.selected().map(|(_, name)| name);
         let tab = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if mosaic_shell_tools::trash::confirm_move(&parent, name.as_deref(), files.len()).await
+            if mosaic_files::trash::confirm_move(&parent, name.as_deref(), files.len()).await
                 && let Some(tab) = tab.upgrade()
             {
                 tab.perform(directory, Operation::Trash(files));
@@ -207,7 +207,7 @@ impl Tab {
                 ),
                 Operation::Trash(files) => {
                     let total = files.len();
-                    let (succeeded, result) = mosaic_shell_tools::trash::move_files(files).await;
+                    let (succeeded, result) = mosaic_files::trash::move_files(files).await;
                     trashed = Some((succeeded, total));
                     (
                         result,

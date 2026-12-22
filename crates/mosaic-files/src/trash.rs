@@ -15,7 +15,8 @@ pub enum TrashState {
     Clearing,
 }
 impl TrashState {
-    pub(crate) fn name(self) -> &'static str {
+    #[doc(hidden)]
+    pub fn name(self) -> &'static str {
         match self {
             Self::Unavailable => "unavailable",
             Self::Empty => "empty",

@@ -1,6 +1,6 @@
 #![cfg(feature = "desktop")]
 
-#[path = "../src/bin/mosaic_files/filesystem.rs"]
+#[path = "../crates/mosaic-files/src/filesystem.rs"]
 mod filesystem;
 
 use filesystem::{display_location, location_components, read_directory, resolve_location};

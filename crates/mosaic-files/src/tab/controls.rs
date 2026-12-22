@@ -220,7 +220,7 @@ impl Tab {
         let code = error
             .kind::<gio::IOErrorEnum>()
             .map_or(-1, IntoGlib::into_glib);
-        mosaic_shell_tools::diagnostics::event("files", event, code);
+        mosaic_platform::diagnostics::event("files", event, code);
         self.show_error(message, error);
     }
 

@@ -18,12 +18,28 @@ class DesktopBoundaryTest(unittest.TestCase):
                 self.assertNotIn("gtk::", path.read_text())
 
     def test_file_browser_and_task_manager_entry_points_only_launch(self):
-        for binary in ("mosaic-files", "mosaic-task-manager", "mosaic-services"):
-            with self.subTest(binary=binary):
-                source = (ROOT / "src/bin" / f"{binary}.rs").read_text()
+        for relative in (
+            "crates/mosaic-files/src/main.rs",
+            "src/bin/mosaic-task-manager.rs",
+            "src/bin/mosaic-services.rs",
+        ):
+            with self.subTest(path=relative):
+                source = (ROOT / relative).read_text()
                 self.assertNotIn("connect_", source)
                 self.assertNotIn("serve_at(", source)
                 self.assertLessEqual(len(source.splitlines()), 70)
+
+    def test_file_browser_composes_gui_components_without_owning_their_widgets(self):
+        files = ROOT / "crates/mosaic-files/src"
+        for owner, component, declaration in (
+            ("tab/compose.rs", "tab/compose/navigation_bar.rs", "files-toolbar"),
+            ("tab/compose.rs", "tab/compose/action_bar.rs", "files-actions"),
+            ("tab/compose.rs", "tab/compose/file_view.rs", "files-grid"),
+            ("browser/window.rs", "browser/window/chrome.rs", "files-tabs"),
+        ):
+            with self.subTest(component=component):
+                self.assertIn(declaration, (files / component).read_text())
+                self.assertNotIn(declaration, (files / owner).read_text())
 
 
 if __name__ == "__main__":

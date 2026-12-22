@@ -1148,6 +1148,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "mosaic-files"
+version = "0.4.10"
+dependencies = [
+ "async-channel",
+ "futures-lite",
+ "gtk4",
+ "image",
+ "mosaic-core",
+ "mosaic-platform",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.9.8",
+ "walkdir",
+ "zip",
+]
+
+[[package]]
 name = "mosaic-ipc"
 version = "0.4.10"
 dependencies = [
@@ -1182,6 +1201,7 @@ dependencies = [
  "image",
  "mosaic-core",
  "mosaic-devices",
+ "mosaic-files",
  "mosaic-ipc",
  "mosaic-platform",
  "nvml-wrapper",
@@ -1190,13 +1210,11 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.9.8",
- "walkdir",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
  "wayland-scanner",
  "zbus",
- "zip",
 ]
 
 [[package]]

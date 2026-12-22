@@ -141,7 +141,7 @@ fn editor(file: gio::File, document: Document, parent: &gtk::Window) {
                     *version.borrow_mut() = next;
                 }
                 Err(error) => {
-                    mosaic_shell_tools::diagnostics::event("files", "admin_save_failed", -1);
+                    mosaic_platform::diagnostics::event("files", "admin_save_failed", -1);
                     notice.set_text(error.message());
                     *version.borrow_mut() = Some(current);
                     input.set_editable(true);

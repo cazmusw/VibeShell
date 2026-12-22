@@ -1,0 +1,26 @@
+mod address;
+mod admin;
+mod app;
+mod archive_io;
+mod archives;
+mod bookmarks;
+mod browser;
+mod commands;
+mod file_manager_bus;
+mod filesystem;
+mod folder_sizes;
+mod inspector;
+mod photos;
+mod system_search;
+mod tab;
+
+use browser::{Browser, PLACES_WIDTH, settings_button};
+use mosaic_files::{
+    file_properties as properties, file_templates as templates, file_transfer as transfer,
+    files_locale as locale,
+};
+use mosaic_platform::diagnostics;
+
+fn main() -> gtk::glib::ExitCode {
+    app::run()
+}

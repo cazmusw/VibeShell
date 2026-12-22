@@ -353,7 +353,7 @@ impl Tab {
     }
 
     pub fn bookmark_error(&self, error: &str) {
-        mosaic_shell_tools::diagnostics::event("files", "bookmark_save_failed", -1);
+        mosaic_platform::diagnostics::event("files", "bookmark_save_failed", -1);
         self.show_error(tr("Не удалось изменить закрепления"), &error);
     }
 }

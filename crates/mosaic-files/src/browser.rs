@@ -14,10 +14,8 @@ mod window;
 use crate::{archives, bookmarks::Bookmarks, folder_sizes, locale, tab};
 use gtk::{gdk, gio, glib, graphene, prelude::*};
 use locale::{Language, tr};
-use mosaic_shell_tools::{
-    diagnostics,
-    trash::{self, Trash, TrashState},
-};
+use mosaic_files::trash::{self, Trash, TrashState};
+use mosaic_platform::diagnostics;
 use std::{
     cell::{Cell, RefCell},
     path::Path,

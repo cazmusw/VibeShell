@@ -19,10 +19,10 @@ pkgs.rustPlatform.buildRustPackage {
   MOSAIC_FFMPEG = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg";
   MOSAIC_FFPROBE = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffprobe";
   MOSAIC_SWAYLOCK = "${pkgs.swaylock}/bin/swaylock";
-  buildFeatures = [ "desktop" ];
-  checkFeatures = [ "desktop" ];
+  buildFeatures = [ "mosaic-shell-tools/desktop" "mosaic-files/desktop" ];
+  checkFeatures = [ "mosaic-shell-tools/desktop" "mosaic-files/desktop" ];
   postBuild = ''
-    cargo build --offline --features desktop --example tray-fixture --example desktop-drop-fixture --example wifi-fixture --example bluetooth-fixture --example brightness-fixture --example power-fixture --release --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget}
+    cargo build --offline --locked -p mosaic-shell-tools --features desktop --example tray-fixture --example desktop-drop-fixture --example wifi-fixture --example bluetooth-fixture --example brightness-fixture --example power-fixture --release --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget}
   '';
   postInstall = ''
     install -Dm755 target/${pkgs.stdenv.hostPlatform.rust.rustcTarget}/release/examples/tray-fixture $out/libexec/tray-fixture

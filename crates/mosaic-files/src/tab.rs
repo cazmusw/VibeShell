@@ -6,11 +6,11 @@ use crate::{Browser, admin, archives, folder_sizes, photos, properties, system_s
 use glib::translate::IntoGlib;
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use mosaic_core::files::navigation::{History, Navigation};
-use mosaic_shell_tools::file_actions::{
+use mosaic_files::file_actions::{
     CreateKind, create_entry, open_terminal, rename_selection_end, valid_name,
 };
-use mosaic_shell_tools::trash::TrashState;
-use mosaic_shell_tools::{file_clipboard, file_drag, windows_launch};
+use mosaic_files::trash::TrashState;
+use mosaic_files::{file_clipboard, file_drag, windows_launch};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},

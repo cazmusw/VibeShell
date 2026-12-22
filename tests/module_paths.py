@@ -45,6 +45,7 @@ class ModulePathsTest(unittest.TestCase):
             ROOT / "src" / "main.rs",
             *(ROOT / "src" / "bin").glob("*.rs"),
             *(ROOT / "crates").glob("*/src/lib.rs"),
+            *(ROOT / "crates").glob("*/src/main.rs"),
         }
         seen = set()
         queue = list(crate_roots)

@@ -3,10 +3,10 @@ mod worker;
 
 use worker::work;
 
-#[path = "folder_sizes/scan.rs"]
-mod scan;
 #[path = "folder_sizes/cache.rs"]
 mod cache;
+#[path = "folder_sizes/scan.rs"]
+mod scan;
 
 #[cfg(test)]
 use cache::{read_cache, write_cache};
@@ -16,7 +16,7 @@ use scan::{DIRECTORY_FLAGS, ScanError, directory_stamp, scan};
 use worker::RECHECK_AFTER;
 
 use gtk::{gio, glib};
-use mosaic_shell_tools::diagnostics;
+use mosaic_platform::diagnostics;
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
 use serde::{Deserialize, Serialize};
 use std::{

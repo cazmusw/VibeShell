@@ -42,12 +42,12 @@ const BUILTINS: [Builtin; 4] = [
     Builtin {
         label: "Документ Word",
         extension: "doc",
-        bytes: include_bytes!("../assets/templates/blank.doc"),
+        bytes: include_bytes!("../../../assets/templates/blank.doc"),
     },
     Builtin {
         label: "Презентация PowerPoint",
         extension: "pptx",
-        bytes: include_bytes!("../assets/templates/blank.pptx"),
+        bytes: include_bytes!("../../../assets/templates/blank.pptx"),
     },
 ];
 

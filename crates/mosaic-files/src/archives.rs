@@ -3,13 +3,14 @@ mod dialog;
 #[path = "archives/viewer.rs"]
 mod viewer;
 
-use dialog::{content, dialog, error_dialog, job, prompt};
+use dialog::{dialog, error_dialog, job, prompt};
 use viewer::viewer;
 
 use crate::archive_io::{self, Error, Member};
 use crate::locale::tr;
 use gtk::{gdk, gio, glib, pango, prelude::*};
-use mosaic_shell_tools::{diagnostics, windows_launch};
+use mosaic_files::windows_launch;
+use mosaic_platform::diagnostics;
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},

@@ -1,0 +1,34 @@
+[package]
+name = "mosaic-files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mosaic-files"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[features]
+default = []
+file-ui = ["dep:futures-lite", "dep:gtk", "dep:mosaic-platform", "dep:rustix", "dep:tempfile"]
+desktop = ["file-ui", "dep:async-channel", "dep:image", "dep:mosaic-core", "dep:serde", "dep:serde_json", "dep:toml", "dep:walkdir", "dep:zip"]
+
+[dependencies]
+async-channel = { workspace = true, optional = true }
+futures-lite = { workspace = true, optional = true }
+gtk = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+mosaic-core = { workspace = true, optional = true }
+mosaic-platform = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }
+rustix = { workspace = true, features = ["fs", "process"], optional = true }
+walkdir = { version = "=2.5.0", optional = true }
+zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz", "ppmd", "zstd"], optional = true }

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices"]
+members = ["crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices", "crates/mosaic-files"]
+default-members = [".", "crates/mosaic-files"]
 exclude = ["probes/pointer"]
 
 [workspace.package]
@@ -13,6 +14,10 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
+mosaic-files = { path = "crates/mosaic-files" }
+gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_20"] }
+image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+tempfile = { version = "=3.27.0" }
 mosaic-devices = { path = "crates/mosaic-devices" }
 async-io = "=2.6.0"
 futures-lite = "=2.6.1"
@@ -49,9 +54,10 @@ workspace = true
 default = []
 control = ["dep:mosaic-ipc"]
 devices = ["control", "dep:mosaic-devices", "dep:zbus"]
-desktop = ["devices", "mosaic-devices/glib-user", "dep:gtk", "dep:gtk4-layer-shell", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:wayland-scanner", "dep:async-channel", "dep:async-io", "dep:futures-lite", "dep:zbus", "dep:gio-unix", "dep:glib-unix", "dep:serde_json", "dep:image", "dep:zip", "dep:walkdir", "dep:tempfile", "dep:rustix", "dep:nvml-wrapper"]
+desktop = ["devices", "dep:mosaic-files", "mosaic-devices/glib-user", "dep:gtk", "dep:gtk4-layer-shell", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:wayland-scanner", "dep:async-channel", "dep:async-io", "dep:futures-lite", "dep:zbus", "dep:gio-unix", "dep:glib-unix", "dep:serde_json", "dep:image", "dep:tempfile", "dep:rustix", "dep:nvml-wrapper"]
 
 [dependencies]
+mosaic-files = { workspace = true, features = ["file-ui"], optional = true }
 mosaic-devices = { workspace = true, optional = true }
 mosaic-ipc = { workspace = true, optional = true }
 mosaic-core.workspace = true
@@ -59,7 +65,7 @@ mosaic-platform.workspace = true
 nvml-wrapper = { version = "0.12", optional = true }
 serde.workspace = true
 toml.workspace = true
-gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_20"], optional = true }
+gtk = { workspace = true, optional = true }
 gtk4-layer-shell = { version = "=0.8.1", features = ["v1_3"], optional = true }
 wayland-client = { version = "=0.31.15", optional = true }
 wayland-protocols = { version = "=0.32.13", features = ["client", "staging"], optional = true }
@@ -72,10 +78,8 @@ zbus = { workspace = true, optional = true }
 gio-unix = { version = "=0.22.11", optional = true }
 glib-unix = { version = "=0.22.8", optional = true }
 serde_json = { workspace = true, optional = true }
-image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"], optional = true }
-zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz", "ppmd", "zstd"], optional = true }
-walkdir = { version = "=2.5.0", optional = true }
-tempfile = { version = "=3.27.0", optional = true }
+image = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 rustix = { workspace = true, features = ["fs", "process"], optional = true }
 
 [[bin]]
@@ -86,11 +90,6 @@ required-features = ["desktop"]
 [[bin]]
 name = "mosaic-services"
 path = "src/bin/mosaic-services.rs"
-required-features = ["desktop"]
-
-[[bin]]
-name = "mosaic-files"
-path = "src/bin/mosaic-files.rs"
 required-features = ["desktop"]
 
 [[bin]]
