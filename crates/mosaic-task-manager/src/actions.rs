@@ -1,6 +1,7 @@
 use crate::{
+    display_values::{mem, pct},
     processes::{self, Process},
-    table::{Table, mem, selected_process},
+    table::{Table, selected_process},
 };
 use gtk::{gio, glib, pango, prelude::*};
 
@@ -96,7 +97,7 @@ pub(super) fn details(window: &gtk::ApplicationWindow, p: &Process) {
         p.parent,
         p.user,
         p.state,
-        crate::dashboard::pct(p.cpu),
+        pct(p.cpu),
         mem(p.rss_kib),
         p.threads,
         p.nice,

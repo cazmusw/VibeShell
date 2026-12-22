@@ -1204,7 +1204,6 @@ dependencies = [
  "mosaic-files",
  "mosaic-ipc",
  "mosaic-platform",
- "nvml-wrapper",
  "rustix",
  "serde",
  "serde_json",
@@ -1215,6 +1214,18 @@ dependencies = [
  "wayland-protocols-wlr",
  "wayland-scanner",
  "zbus",
+]
+
+[[package]]
+name = "mosaic-task-manager"
+version = "0.4.10"
+dependencies = [
+ "async-channel",
+ "futures-lite",
+ "gtk4",
+ "mosaic-core",
+ "nvml-wrapper",
+ "rustix",
 ]
 
 [[package]]

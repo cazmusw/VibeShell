@@ -20,7 +20,7 @@ class DesktopBoundaryTest(unittest.TestCase):
     def test_file_browser_and_task_manager_entry_points_only_launch(self):
         for relative in (
             "crates/mosaic-files/src/main.rs",
-            "src/bin/mosaic-task-manager.rs",
+            "crates/mosaic-task-manager/src/main.rs",
             "src/bin/mosaic-services.rs",
         ):
             with self.subTest(path=relative):
@@ -40,6 +40,19 @@ class DesktopBoundaryTest(unittest.TestCase):
             with self.subTest(component=component):
                 self.assertIn(declaration, (files / component).read_text())
                 self.assertNotIn(declaration, (files / owner).read_text())
+
+    def test_task_manager_window_and_table_delegate_widget_construction(self):
+        task = ROOT / "crates/mosaic-task-manager/src"
+        for owner, component, declaration in (
+            ("window.rs", "window/header.rs", "tasks-search"),
+            ("window.rs", "window/toolbar.rs", "Приостановить обновление"),
+            ("dashboard.rs", "dashboard/meter.rs", "metric-name"),
+            ("table.rs", "table/columns.rs", "ColumnViewColumn::new"),
+        ):
+            with self.subTest(component=component):
+                self.assertIn(declaration, (task / component).read_text())
+                self.assertNotIn(declaration, (task / owner).read_text())
+        self.assertNotIn("gtk::", (task / "display_values.rs").read_text())
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
-use crate::{
-    dashboard, menu,
-    processes::{Identity, Process},
-};
-use gtk::{gio, glib, pango, prelude::*};
+#[path = "table/columns.rs"]
+mod columns;
+
+use crate::processes::{Identity, Process};
+use gtk::{gio, glib, prelude::*};
 use mosaic_core::process_list::{changed_rows, matches_query};
 use std::{cell::RefCell, rc::Rc};
 
@@ -47,52 +47,7 @@ impl Table {
             filter.changed(gtk::FilterChange::Different);
         });
         let view = gtk::ColumnView::new(None::<gtk::SingleSelection>);
-        let name = text_column("Процесс", 0, |p| p.name.clone(), |a, b| a.name.cmp(&b.name));
-        view.append_column(&name);
-        view.append_column(&text_column(
-            "PID",
-            82,
-            |p| p.identity.pid.to_string(),
-            |a, b| a.identity.pid.cmp(&b.identity.pid),
-        ));
-        view.append_column(&text_column(
-            "Состояние",
-            -122,
-            |p| p.state.into(),
-            |a, b| a.state.cmp(b.state),
-        ));
-        let cpu = text_column(
-            "ЦП",
-            90,
-            |p| dashboard::pct(p.cpu),
-            |a, b| a.cpu.cmp(&b.cpu),
-        );
-        view.append_column(&cpu);
-        view.append_column(&text_column(
-            "Память",
-            124,
-            |p| mem(p.rss_kib),
-            |a, b| a.rss_kib.cmp(&b.rss_kib),
-        ));
-        view.append_column(&text_column(
-            "Диск",
-            118,
-            |p| p.disk.map(dashboard::rate).unwrap_or_else(|| "—".into()),
-            |a, b| a.disk.cmp(&b.disk),
-        ));
-        view.append_column(&text_column(
-            "Потоки",
-            94,
-            |p| p.threads.to_string(),
-            |a, b| a.threads.cmp(&b.threads),
-        ));
-        view.append_column(&text_column(
-            "Пользователь",
-            -158,
-            |p| p.user.clone(),
-            |a, b| a.user.cmp(&b.user),
-        ));
-        view.sort_by_column(Some(&cpu), gtk::SortType::Descending);
+        columns::install(&view);
         let sorted = gtk::SortListModel::new(Some(filtered.clone()), view.sorter());
         let selection = gtk::SingleSelection::new(None::<gio::ListModel>);
         selection.set_autoselect(false);
@@ -146,65 +101,6 @@ impl Table {
     }
 }
 
-fn text_column(
-    title: &'static str,
-    width: i32,
-    text: impl Fn(&Process) -> String + 'static,
-    compare: fn(&Process, &Process) -> std::cmp::Ordering,
-) -> gtk::ColumnViewColumn {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(move |_, item| {
-        let item = item
-            .downcast_ref::<gtk::ListItem>()
-            .expect("column list item");
-        let label = gtk::Label::builder()
-            .xalign(if width > 0 { 1. } else { 0. })
-            .ellipsize(pango::EllipsizeMode::End)
-            .margin_top(3)
-            .margin_bottom(3)
-            .margin_start(5)
-            .margin_end(5)
-            .build();
-        menu::install(&label, item);
-        item.set_child(Some(&label));
-    });
-    factory.connect_bind(move |_, item| {
-        let item = item
-            .downcast_ref::<gtk::ListItem>()
-            .expect("column list item");
-        let label = item
-            .child()
-            .and_downcast::<gtk::Label>()
-            .expect("column label");
-        let object = item
-            .item()
-            .and_downcast::<glib::BoxedAnyObject>()
-            .expect("process row");
-        let process = object.borrow::<Process>();
-        let value = text(&process);
-        label.set_text(&value);
-        label.set_tooltip_text(Some(&value));
-        if title == "ЦП" && process.cpu.unwrap_or_default() >= 30 {
-            label.add_css_class("busy");
-        } else {
-            label.remove_css_class("busy");
-        }
-    });
-    let col = gtk::ColumnViewColumn::new(Some(title), Some(factory));
-    if width == 0 {
-        col.set_expand(true);
-    } else {
-        col.set_fixed_width(width.abs());
-    }
-    col.set_resizable(true);
-    col.set_sorter(Some(&gtk::CustomSorter::new(move |a, b| {
-        let a = a.downcast_ref::<glib::BoxedAnyObject>().unwrap();
-        let b = b.downcast_ref::<glib::BoxedAnyObject>().unwrap();
-        compare(&a.borrow(), &b.borrow()).into()
-    })));
-    col
-}
-
 pub(super) fn selected_process(selection: &gtk::SingleSelection) -> Option<Process> {
     let item = selection
         .selected_item()
@@ -221,12 +117,4 @@ fn select_identity(selection: &gtk::SingleSelection, identity: Identity) {
             .is_some_and(|item| item.borrow::<Process>().identity == identity)
     });
     selection.set_selected(position.unwrap_or(gtk::INVALID_LIST_POSITION));
-}
-
-pub(super) fn mem(rss: Option<u64>) -> String {
-    match rss {
-        Some(kib) if kib >= 1024 => format!("{:.1} МиБ", kib as f64 / 1024.).replace('.', ","),
-        Some(kib) => format!("{kib} КиБ"),
-        None => "—".into(),
-    }
 }

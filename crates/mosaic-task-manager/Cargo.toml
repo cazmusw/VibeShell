@@ -1,0 +1,26 @@
+[package]
+name = "mosaic-task-manager"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "mosaic-task-manager"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[features]
+default = []
+desktop = ["dep:async-channel", "dep:futures-lite", "dep:gtk", "dep:mosaic-core", "dep:nvml-wrapper", "dep:rustix"]
+
+[dependencies]
+async-channel = { workspace = true, optional = true }
+futures-lite = { workspace = true, optional = true }
+gtk = { workspace = true, optional = true }
+mosaic-core = { workspace = true, optional = true }
+nvml-wrapper = { version = "0.12", optional = true }
+rustix = { workspace = true, features = ["fs", "process"], optional = true }

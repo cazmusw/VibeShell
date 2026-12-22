@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices", "crates/mosaic-files"]
-default-members = [".", "crates/mosaic-files"]
+members = ["crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices", "crates/mosaic-files", "crates/mosaic-task-manager"]
+default-members = [".", "crates/mosaic-files", "crates/mosaic-task-manager"]
 exclude = ["probes/pointer"]
 
 [workspace.package]
@@ -54,7 +54,7 @@ workspace = true
 default = []
 control = ["dep:mosaic-ipc"]
 devices = ["control", "dep:mosaic-devices", "dep:zbus"]
-desktop = ["devices", "dep:mosaic-files", "mosaic-devices/glib-user", "dep:gtk", "dep:gtk4-layer-shell", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:wayland-scanner", "dep:async-channel", "dep:async-io", "dep:futures-lite", "dep:zbus", "dep:gio-unix", "dep:glib-unix", "dep:serde_json", "dep:image", "dep:tempfile", "dep:rustix", "dep:nvml-wrapper"]
+desktop = ["devices", "dep:mosaic-files", "mosaic-devices/glib-user", "dep:gtk", "dep:gtk4-layer-shell", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:wayland-scanner", "dep:async-channel", "dep:async-io", "dep:futures-lite", "dep:zbus", "dep:gio-unix", "dep:glib-unix", "dep:serde_json", "dep:image", "dep:tempfile", "dep:rustix"]
 
 [dependencies]
 mosaic-files = { workspace = true, features = ["file-ui"], optional = true }
@@ -62,7 +62,6 @@ mosaic-devices = { workspace = true, optional = true }
 mosaic-ipc = { workspace = true, optional = true }
 mosaic-core.workspace = true
 mosaic-platform.workspace = true
-nvml-wrapper = { version = "0.12", optional = true }
 serde.workspace = true
 toml.workspace = true
 gtk = { workspace = true, optional = true }
@@ -90,11 +89,6 @@ required-features = ["desktop"]
 [[bin]]
 name = "mosaic-services"
 path = "src/bin/mosaic-services.rs"
-required-features = ["desktop"]
-
-[[bin]]
-name = "mosaic-task-manager"
-path = "src/bin/mosaic-task-manager.rs"
 required-features = ["desktop"]
 
 [[bin]]
