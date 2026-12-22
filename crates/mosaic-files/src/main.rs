@@ -13,6 +13,7 @@ mod inspector;
 mod photos;
 mod system_search;
 mod tab;
+mod virtual_pages;
 
 use browser::{Browser, PLACES_WIDTH, settings_button};
 use mosaic_files::{

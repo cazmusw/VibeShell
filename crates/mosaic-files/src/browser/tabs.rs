@@ -1,68 +1,91 @@
+#[path = "tabs/header.rs"]
+mod header;
+
+pub(super) use header::TabChip;
+
 use super::*;
-use crate::inspector;
 
 impl Browser {
-    pub(super) fn install_tab_menu(self: &Rc<Self>) {
-        let menu = gtk::GestureClick::new();
-        menu.set_button(gdk::BUTTON_SECONDARY);
-        menu.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let weak = Rc::downgrade(self);
-        menu.connect_pressed(move |gesture, _, x, y| {
-            let Some(browser) = weak.upgrade() else {
-                return;
-            };
-            let point = graphene::Point::new(x as f32, y as f32);
-            let tab = browser
-                .tabs
-                .borrow()
-                .iter()
-                .find(|tab| {
-                    browser.notebook.tab_label(&tab.page).is_some_and(|label| {
-                        let header = label
-                            .parent()
-                            .filter(|parent| parent.css_name() == "tab")
-                            .unwrap_or(label);
-                        header.is_mapped()
-                            && header
-                                .compute_bounds(&browser.notebook)
-                                .is_some_and(|bounds| bounds.contains_point(&point))
-                    })
-                })
-                .cloned();
-            if let Some(tab) = tab {
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                browser.show_tab_menu(&tab, point);
+    pub(super) fn install_tab_switching(self: &Rc<Self>, window: &gtk::ApplicationWindow) {
+        let browser = Rc::downgrade(self);
+        self.notebook.connect_page_notify(move |_| {
+            if let Some(browser) = browser.upgrade() {
+                browser.sync_tab_strip();
             }
         });
-        self.notebook.add_controller(menu);
+        let browser = Rc::downgrade(self);
+        self.notebook.connect_page_reordered(move |_, _, _| {
+            if let Some(browser) = browser.upgrade() {
+                browser.sync_tab_strip();
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let browser = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let mods = state
+                & (gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::SHIFT_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SUPER_MASK);
+            let ctrl = gdk::ModifierType::CONTROL_MASK;
+            let ctrl_shift = ctrl | gdk::ModifierType::SHIFT_MASK;
+            let backwards = match key {
+                gdk::Key::Tab | gdk::Key::KP_Tab if mods == ctrl => false,
+                gdk::Key::Tab | gdk::Key::ISO_Left_Tab if mods == ctrl_shift => true,
+                gdk::Key::Page_Up if mods == ctrl => true,
+                gdk::Key::Page_Down if mods == ctrl => false,
+                _ => return glib::Propagation::Proceed,
+            };
+            let Some(browser) = browser.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let len = browser.notebook.n_pages();
+            let Some(current) = browser.notebook.current_page().filter(|_| len > 1) else {
+                return glib::Propagation::Proceed;
+            };
+            let next = if backwards {
+                (current + len - 1) % len
+            } else {
+                (current + 1) % len
+            };
+            browser.notebook.set_current_page(Some(next));
+            glib::Propagation::Stop
+        });
+        window.add_controller(keys);
     }
 
     pub(crate) fn add_tab(self: &Rc<Self>, directory: gio::File) -> Rc<Tab> {
         let tab = Tab::new(&directory, self.clipboard.clone(), Rc::downgrade(self));
-        let label = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let folder = gtk::Image::new();
-        inspector::set_folder(&folder);
-        label.append(&folder);
-        label.append(&tab.title);
-        let close = icon_button("window-close-symbolic", tr("Закрыть вкладку (Ctrl+W)"));
-        close.add_css_class("flat");
-        close.add_css_class("files-tab-close");
-        label.append(&close);
-        let browser = Rc::downgrade(self);
-        let weak_tab = Rc::downgrade(&tab);
-        close.connect_clicked(move |_| {
-            if let (Some(browser), Some(tab)) = (browser.upgrade(), weak_tab.upgrade()) {
-                browser.close_tab(&tab);
-            }
-        });
+        let chip = TabChip::new(self, &tab);
         self.tabs.borrow_mut().push(tab.clone());
-        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        label.add_css_class("files-tab");
-        slot.append(&label);
-        let page = self.notebook.append_page(&tab.page, Some(&slot));
-        self.notebook.set_tab_reorderable(&tab.page, true);
+        self.tab_strip.append(&chip.widget);
+        self.tab_chips.borrow_mut().push(chip);
+        let page = self.notebook.append_page(&tab.page, None::<&gtk::Widget>);
         self.notebook.set_current_page(Some(page));
+        self.sync_tab_strip();
         tab
+    }
+
+    fn sync_tab_strip(&self) {
+        let tabs = self.tab_chips.borrow();
+        let active = self.notebook.current_page();
+        let mut previous = None;
+        for index in 0..self.notebook.n_pages() {
+            let Some(page) = self.notebook.nth_page(Some(index)) else {
+                continue;
+            };
+            let Some(chip) = tabs.iter().find(|chip| chip.page == page) else {
+                continue;
+            };
+            self.tab_strip.order_after(&chip.widget, previous);
+            let selected = active == Some(index);
+            chip.set_active(selected);
+            if selected {
+                self.tab_strip.reveal(&chip.widget);
+            }
+            previous = Some(&chip.widget);
+        }
     }
 
     pub(crate) fn current_tab(&self) -> Option<Rc<Tab>> {
@@ -89,6 +112,14 @@ impl Browser {
 
     fn remove_page(&self, page: u32) {
         if let Some(widget) = self.notebook.nth_page(Some(page)) {
+            self.tab_chips.borrow_mut().retain(|chip| {
+                if chip.page == widget {
+                    self.tab_strip.remove(&chip.widget);
+                    false
+                } else {
+                    true
+                }
+            });
             self.notebook.remove_page(Some(page));
             self.tabs
                 .borrow_mut()
@@ -96,7 +127,7 @@ impl Browser {
         }
     }
 
-    fn show_tab_menu(self: &Rc<Self>, tab: &Rc<Tab>, point: graphene::Point) {
+    fn show_tab_menu(self: &Rc<Self>, tab: &Rc<Tab>, anchor: &gtk::Box, point: gdk::Rectangle) {
         let Some(index) = self.notebook.page_num(&tab.page) else {
             return;
         };
@@ -112,14 +143,9 @@ impl Browser {
         popup.add_css_class("files-context-menu");
         popup.set_has_arrow(false);
         popup.set_position(gtk::PositionType::Bottom);
-        popup.set_pointing_to(Some(&gdk::Rectangle::new(
-            point.x() as i32,
-            point.y() as i32,
-            1,
-            1,
-        )));
+        popup.set_pointing_to(Some(&point));
         popup.set_child(Some(&menu));
-        popup.set_parent(&self.notebook);
+        popup.set_parent(anchor);
 
         for (section_number, items) in [
             &[

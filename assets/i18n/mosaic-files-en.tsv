@@ -28,3 +28,44 @@
 Закрыть другие вкладки	Close Other Tabs
 Закрыть вкладки слева	Close Tabs to the Left
 Закрыть вкладки справа	Close Tabs to the Right
+
+# Fluent file browser
+Вкладки	Tabs
+Прокрутить вкладки влево	Scroll tabs left
+Прокрутить вкладки вправо	Scroll tabs right
+Галерея	Gallery
+Личные папки	Personal folders
+Домашний каталог	Home directory
+Система	System
+Открыть папку изображений в виде значков	Open the pictures folder in icon view
+Текущее расположение	Current location
+Вложенные папки	Subfolders
+Нет вложенных папок	No subfolders
+Открыть папку целиком	Open folder to see all items
+Не удалось прочитать папку	Could not read folder
+Перетащите папку сюда	Drop a folder here
+Не удалось загрузить закладки	Could not load bookmarks
+Недопустимое количество папок	Invalid number of folders
+Можно закрепить только локальные папки	Only local folders can be pinned
+Вид	View
+Вставить	Paste
+Дополнительные действия	More actions
+Не удалось открыть почтовое приложение	Could not open the mail application
+Панель навигации	Navigation pane
+Поделиться	Share
+Поиск	Search
+Родительские папки	Parent folders
+Скопировать адреса	Copy file URIs
+Создать письмо	Compose email
+Сортировка	Sort
+Фильтр по имени в этой папке. Enter — поиск по системе.	Filter names in this folder. Press Enter to search the system.
+Компактный список	Compact list
+Список	List
+Мелкие значки	Small icons
+Средние значки	Medium icons
+Крупные значки	Large icons
+Очень крупные значки	Extra large icons
+Создан	Created
+Даты	Dates
+Нет данных о размере	Size unavailable
+Известный размер	Known size

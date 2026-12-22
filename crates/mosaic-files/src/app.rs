@@ -64,7 +64,9 @@ pub(super) fn run() -> glib::ExitCode {
     app.connect_activate(move |app| {
         let (browser, window) = browser_window(app, &current);
         if browser.current_tab().is_none() {
-            browser.add_tab(home()).command(Command::Refresh);
+            browser
+                .add_tab(crate::virtual_pages::Page::Home.location())
+                .command(Command::Refresh);
         }
         window.present();
     });

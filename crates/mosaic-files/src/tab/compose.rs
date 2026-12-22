@@ -1,5 +1,7 @@
 #[path = "compose/action_bar.rs"]
 mod action_bar;
+#[path = "compose/adaptive_sidebar.rs"]
+mod adaptive_sidebar;
 #[path = "compose/bindings.rs"]
 mod bindings;
 #[path = "compose/file_view.rs"]
@@ -20,12 +22,14 @@ impl Tab {
         browser: Weak<Browser>,
     ) -> Rc<Self> {
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let title = gtk::Label::new(Some(&display_location(directory)));
-        title.set_width_chars((title.text().chars().count() as i32).clamp(8, 28));
+        let title_text = crate::virtual_pages::Page::from_uri(directory.uri().as_str())
+            .map_or_else(|| display_location(directory), |page| page.title().into());
+        let title = gtk::Label::new(Some(&title_text));
+        title.set_width_chars((title.text().chars().count() as i32).clamp(7, 22));
         title.connect_label_notify(|title| {
-            title.set_width_chars((title.text().chars().count() as i32).clamp(8, 28));
+            title.set_width_chars((title.text().chars().count() as i32).clamp(7, 22));
         });
-        title.set_max_width_chars(29);
+        title.set_max_width_chars(24);
         title.set_ellipsize(pango::EllipsizeMode::Middle);
 
         let navigation = NavigationBar::append_to(&page);
@@ -88,10 +92,8 @@ impl Tab {
             .places(&pinned);
         let inspector = crate::inspector::Inspector::new();
         info.set_active(window_width >= 1100);
-        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         content.set_hexpand(true);
-        body.append(&content);
-        body.append(&inspector.panel);
+        let body = inspector.split(&content, window_width);
         let split = gtk::Paned::builder()
             .orientation(gtk::Orientation::Horizontal)
             .start_child(&places)
@@ -100,33 +102,43 @@ impl Tab {
             .position(crate::PLACES_WIDTH)
             .resize_start_child(false)
             .shrink_start_child(false)
-            .shrink_end_child(true)
+            .shrink_end_child(false)
             .build();
-        page.append(&split);
+        let (workspace, sidebar_layout) =
+            adaptive_sidebar::install(&split, &places, &navigation.places_toggle, &title);
+        page.append(&workspace);
         // Preserve the menu buttons when a narrow window cannot fit their captions.
         let captions =
             [create_title, sort_title, view_title, info_title].map(|label| label.downgrade());
-        let panel = inspector.panel.downgrade();
+        let visibility = inspector.visibility.clone();
+        let file_context = Rc::new(Cell::new(
+            crate::virtual_pages::Page::from_uri(directory.uri().as_str()).is_none(),
+        ));
+        let can_inspect = file_context.clone();
         let toggle = info.downgrade();
         let layout = move |width: i32| {
-            if let (Some(panel), Some(toggle)) = (panel.upgrade(), toggle.upgrade()) {
+            sidebar_layout(width);
+            if let Some(toggle) = toggle.upgrade() {
                 for label in captions.iter().filter_map(glib::WeakRef::upgrade) {
-                    label.set_visible(width >= 615);
+                    label.set_visible(width >= 820);
                 }
-                toggle.set_sensitive(width >= 760);
-                panel.set_visible(width >= 760 && toggle.is_active());
-                panel.set_width_request((width / 4).clamp(236, 340));
+                toggle.set_visible(width >= 650);
+                toggle.set_sensitive(width >= 650 && can_inspect.get());
+                visibility.set_layout(width >= 650 && toggle.is_active());
             }
         };
         layout(window_width);
         let resize = layout.clone();
-        actions_viewport
-            .hadjustment()
-            .connect_page_size_notify(move |a| resize(a.page_size() as i32));
         let viewport = actions_viewport.downgrade();
+        super::widgets::on_viewport_width(&actions_viewport, move |width| {
+            let outer = viewport.upgrade().and_then(|view| view.parent());
+            resize(outer.map_or(width, |row| row.width().max(width)));
+        });
+        let viewport = actions_viewport.downgrade();
+        let redraw = layout.clone();
         info.connect_toggled(move |_| {
-            if let Some(viewport) = viewport.upgrade() {
-                layout(viewport.hadjustment().page_size() as i32);
+            if let Some(row) = viewport.upgrade().and_then(|view| view.parent()) {
+                redraw(row.width());
             }
         });
 
@@ -137,8 +149,15 @@ impl Tab {
         let footer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         footer.add_css_class("files-status");
         footer.append(&status);
-        footer.append(&table_mode);
-        footer.append(&icon_mode);
+        let group = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        group.add_css_class("files-view-switches");
+        let row_mode = crate::commands::view_button("view-list-symbolic", tr("Список"));
+        row_mode.set_group(Some(&table_mode));
+        table_mode.set_icon_name("x-office-spreadsheet-symbolic");
+        group.append(&table_mode);
+        group.append(&row_mode);
+        group.append(&icon_mode);
+        footer.append(&group);
         page.append(&footer);
         let NavigationBar {
             address,
@@ -179,6 +198,9 @@ impl Tab {
             notice,
             empty,
             content,
+            item_context: item_context.clone(),
+            view_mode: Cell::new(ViewMode::Details),
+            row_mode,
             list: list.clone(),
             grid: grid.clone(),
             table_mode,
@@ -191,11 +213,17 @@ impl Tab {
             resort_pending: Cell::new(false),
         });
         *item_context.borrow_mut() = Rc::downgrade(&tab);
-        let weak = Rc::downgrade(&tab);
-        crate::commands::install_view(&view, move || {
-            weak.upgrade()
-                .map(|tab| (tab.icon_mode.is_active(), tab.hidden.get()))
+        let owner = Rc::downgrade(&tab);
+        let viewport = actions_viewport.downgrade();
+        tab.title.connect_label_notify(move |_| {
+            if let Some(tab) = owner.upgrade() {
+                file_context.set(tab.virtual_page().is_none());
+            }
+            if let Some(row) = viewport.upgrade().and_then(|view| view.parent()) {
+                layout(row.width());
+            }
         });
+        crate::commands::install_view(&view, Rc::downgrade(&tab));
         tab.connect(&list, &grid);
         tab.sync_address();
         tab.clipboard.tabs.borrow_mut().push(Rc::downgrade(&tab));

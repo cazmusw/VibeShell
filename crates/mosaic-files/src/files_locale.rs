@@ -15,6 +15,7 @@ static ENGLISH: LazyLock<Catalog> = LazyLock::new(|| {
         include_str!("../../../assets/i18n/mosaic-files-en.tsv"),
         include_str!("../../../assets/i18n/mosaic-files-tab.tsv"),
         include_str!("../../../assets/i18n/mosaic-files-dialogs.tsv"),
+        include_str!("virtual_pages/labels-en.tsv"),
     ])
 });
 static LANGUAGE: OnceLock<Language> = OnceLock::new();

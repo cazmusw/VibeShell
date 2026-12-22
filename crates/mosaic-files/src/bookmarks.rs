@@ -12,7 +12,7 @@ use std::{
 };
 
 const MAX_FILE_BYTES: usize = 64 * 1024;
-const MAX_BOOKMARKS: usize = 128;
+pub(crate) const MAX_BOOKMARKS: usize = 128;
 
 pub struct Bookmarks {
     config: PathBuf,
@@ -75,6 +75,42 @@ impl Bookmarks {
                 "bookmarks require absolute local paths",
             ));
         }
+        self.edit(|paths| {
+            if let Some(index) = paths.iter().position(|saved| saved == path) {
+                paths.remove(index);
+                Ok(true)
+            } else if add_if_missing {
+                paths.push(path.to_path_buf());
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        })
+    }
+
+    /// Pin a whole drop without toggling an existing bookmark or partially saving it.
+    pub fn pin_all(&mut self, incoming: &[PathBuf]) -> io::Result<()> {
+        if incoming.len() > MAX_BOOKMARKS || incoming.iter().any(|path| !valid_path(path)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid bookmark drop",
+            ));
+        }
+        self.edit(|paths| {
+            let before = paths.len();
+            for path in incoming {
+                if !paths.contains(path) {
+                    paths.push(path.clone());
+                }
+            }
+            Ok(paths.len() != before)
+        })
+    }
+
+    fn edit(
+        &mut self,
+        change: impl FnOnce(&mut Vec<PathBuf>) -> io::Result<bool>,
+    ) -> io::Result<()> {
         let parent = self.config.parent().expect("bookmarks file has a parent");
         DirBuilder::new()
             .recursive(true)
@@ -91,18 +127,12 @@ impl Bookmarks {
         lock.lock()?;
 
         let mut paths = read_paths(&self.config)?;
-        if let Some(index) = paths.iter().position(|saved| saved == path) {
-            paths.remove(index);
-        } else if add_if_missing {
-            if paths.len() >= MAX_BOOKMARKS {
+        if change(&mut paths)? {
+            if paths.len() > MAX_BOOKMARKS {
                 return Err(io::Error::other("bookmark limit reached"));
             }
-            paths.push(path.to_path_buf());
-        } else {
-            self.paths = paths;
-            return Ok(());
+            write_paths(&self.config, parent, &paths)?;
         }
-        write_paths(&self.config, parent, &paths)?;
         self.paths = paths;
         Ok(())
     }
@@ -258,6 +288,24 @@ mod tests {
                 PathBuf::from("/home/test/Documents"),
                 PathBuf::from("/home/test/Downloads"),
             ]
+        );
+    }
+
+    #[test]
+    fn dropping_pins_is_idempotent_and_over_limit_drops_are_atomic() {
+        let directory = TestDirectory::new();
+        let mut bookmarks = Bookmarks::load_from(directory.config()).unwrap();
+        let paths = [PathBuf::from("/first"), PathBuf::from("/second")];
+        bookmarks.pin_all(&paths).unwrap();
+        bookmarks.pin_all(&paths).unwrap();
+        assert_eq!(bookmarks.paths(), paths);
+        let excessive: Vec<_> = (0..MAX_BOOKMARKS)
+            .map(|i| PathBuf::from(format!("/extra{i}")))
+            .collect();
+        assert!(bookmarks.pin_all(&excessive).is_err());
+        assert_eq!(
+            Bookmarks::load_from(directory.config()).unwrap().paths(),
+            paths
         );
     }
 

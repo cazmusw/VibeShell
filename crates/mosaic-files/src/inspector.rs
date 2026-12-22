@@ -3,7 +3,40 @@ use crate::{
     locale::tr,
 };
 use gtk::{gio, glib, pango, prelude::*};
-use std::cell::RefCell;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+type Selected = Rc<RefCell<Option<glib::BoxedAnyObject>>>;
+
+#[derive(Clone)]
+pub(super) struct Visibility {
+    panel: glib::WeakRef<gtk::ScrolledWindow>,
+    layout: Rc<Cell<bool>>,
+    file_context: Rc<Cell<bool>>,
+}
+impl Visibility {
+    pub(super) fn set_layout(&self, visible: bool) {
+        self.layout.set(visible);
+        self.apply();
+    }
+    fn apply(&self) {
+        if let Some(panel) = self.panel.upgrade() {
+            panel.set_visible(self.layout.get() && self.file_context.get());
+        }
+    }
+}
+
+fn preview_selected(icon: &gtk::Image, selected: &Selected) {
+    if let Some(row) = selected.borrow().as_ref() {
+        let weak = Rc::downgrade(selected);
+        crate::photos::preview(row, icon, move |row| {
+            weak.upgrade()
+                .is_some_and(|s| s.borrow().as_ref() == Some(row))
+        });
+    }
+}
 
 pub struct Inspector {
     pub panel: gtk::ScrolledWindow,
@@ -17,13 +50,19 @@ pub struct Inspector {
     modified: gtk::Label,
     permissions: gtk::Label,
     size_binding: RefCell<Option<glib::Binding>>,
+    created: gtk::Label,
+    selected: Selected,
+    pub(super) visibility: Visibility,
 }
 
 impl Inspector {
     pub fn new() -> Self {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let icon = gtk::Image::new();
-        icon.set_pixel_size(88);
+        icon.set_pixel_size(112);
+        let selected = Selected::default();
+        let selection = selected.clone();
+        icon.connect_map(move |icon| preview_selected(icon, &selection));
         icon.add_css_class("files-preview");
         body.append(&icon);
         let title = gtk::Label::new(None);
@@ -44,13 +83,17 @@ impl Inspector {
         properties.add_css_class("files-properties");
         let heading = gtk::Label::new(Some(tr("Сведения")));
         heading.set_xalign(0.);
-        heading.add_css_class("heading");
+        heading.add_css_class("files-inspector-header");
         properties.attach(&heading, 0, 0, 2, 1);
+        let dates = gtk::Label::new(Some(tr("Даты")));
+        dates.set_xalign(0.0);
+        dates.add_css_class("files-inspector-header");
+        properties.attach(&dates, 0, 5, 2, 1);
         let open_properties = gtk::Button::with_label(tr("Свойства"));
         open_properties.set_halign(gtk::Align::Start);
         open_properties.set_tooltip_text(Some("Alt+Enter"));
         open_properties.set_action_name(Some("win.properties"));
-        properties.attach(&open_properties, 0, 6, 2, 1);
+        properties.attach(&open_properties, 0, 8, 2, 1);
         body.append(&properties);
         let field = |row, key| {
             let label = gtk::Label::new(Some(tr(key)));
@@ -71,19 +114,51 @@ impl Inspector {
             .child(&body)
             .build();
         panel.add_css_class("files-inspector");
+        panel.set_width_request(240);
+        panel.set_min_content_width(216);
+        let visibility = Visibility {
+            panel: panel.downgrade(),
+            layout: Rc::new(Cell::new(false)),
+            file_context: Rc::new(Cell::new(true)),
+        };
         Self {
             panel,
+            selected,
+            visibility,
             icon,
             title,
             hint,
             kind: field(1, "Тип"),
             location: field(3, "Расположение"),
             size: field(2, "Размер"),
-            modified: field(4, "Изменён"),
-            permissions: field(5, "Права доступа"),
+            permissions: field(4, "Права доступа"),
+            created: field(6, "Создан"),
+            modified: field(7, "Изменён"),
             properties,
             size_binding: RefCell::default(),
         }
+    }
+
+    pub fn set_file_context(&self, available: bool) {
+        self.visibility.file_context.set(available);
+        self.visibility.apply();
+    }
+
+    pub fn split(&self, content: &gtk::Stack, width: i32) -> gtk::Paned {
+        let paned = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(content)
+            .end_child(&self.panel)
+            .resize_start_child(true)
+            .resize_end_child(false)
+            .shrink_start_child(false)
+            .shrink_end_child(false)
+            .position((width - if width >= 816 { crate::PLACES_WIDTH } else { 0 } - 264).max(100))
+            .wide_handle(true)
+            .vexpand(true)
+            .build();
+        paned.add_css_class("files-inspector-split");
+        paned
     }
 
     pub fn update(
@@ -91,18 +166,29 @@ impl Inspector {
         directory: &gio::File,
         count: u32,
         selected: u64,
-        entry: Option<&FileEntry>,
+        active_row: Option<&glib::BoxedAnyObject>,
+        selected_size: Option<&str>,
     ) {
         if let Some(binding) = self.size_binding.take()
             && binding.source().is_some()
         {
             binding.unbind();
         }
+        let changed = self.selected.borrow().as_ref() != active_row;
+        if changed {
+            self.selected.replace(active_row.cloned());
+        }
+        let entry = active_row.map(|r| r.borrow::<FileEntry>());
         self.title
             .set_xalign(if entry.is_some() { 0.0 } else { 0.5 });
         self.properties.set_visible(entry.is_some());
         self.hint.set_visible(entry.is_none());
         let Some(entry) = entry else {
+            self.hint.set_text(if selected > 0 {
+                selected_size.unwrap_or(tr("Нет данных о размере"))
+            } else {
+                tr("Выберите один объект, чтобы увидеть его свойства.")
+            });
             if selected > 0 {
                 self.icon.set_icon_name(Some("edit-select-all-symbolic"));
             } else {
@@ -121,12 +207,15 @@ impl Inspector {
             self.title.set_tooltip_text(Some(&title));
             return;
         };
-        if entry.is_directory {
-            set_folder(&self.icon);
-        } else if let Some(source) = &entry.icon {
-            self.icon.set_from_gicon(source);
-        } else {
-            self.icon.set_icon_name(Some("text-x-generic-symbolic"));
+        if changed {
+            if let Some(source) = &entry.icon {
+                self.icon.set_from_gicon(source);
+            } else if entry.is_directory {
+                set_folder(&self.icon);
+            } else {
+                self.icon.set_icon_name(Some("text-x-generic-symbolic"));
+            }
+            preview_selected(&self.icon, &self.selected);
         }
         self.title.set_text(&entry.name);
         self.title.set_tooltip_text(Some(&entry.name));
@@ -157,6 +246,14 @@ impl Inspector {
                 .as_deref()
                 .unwrap_or("—"),
         );
+        self.created.set_text(
+            entry
+                .created
+                .as_ref()
+                .and_then(|d| d.format("%d.%m.%Y %H:%M").ok())
+                .as_deref()
+                .unwrap_or("—"),
+        );
         self.permissions.set_text(
             &entry
                 .mode
@@ -166,40 +263,10 @@ impl Inspector {
     }
 }
 
-// One immutable paintable shared by tabs, recycled list cells and the inspector.
+// Use the system's scalable folder glyph, including its high-contrast variants.
 pub fn set_folder(image: &gtk::Image) {
     thread_local! {
-        static FOLDER: gtk::gdk::Paintable = {
-            let snapshot = gtk::Snapshot::new();
-            let cr = snapshot.append_cairo(&gtk::graphene::Rect::new(0.,0.,96.,96.));
-            cr.set_line_join(gtk::cairo::LineJoin::Round);
-            cr.set_line_width(7.);
-            cr.set_source_rgb(1.,0.72,0.09);
-            cr.move_to(6.,81.);
-            cr.line_to(6.,15.);
-            cr.line_to(34.,15.);
-            cr.line_to(45.,26.);
-            cr.line_to(90.,26.);
-            cr.line_to(90.,81.);
-            cr.close_path();
-            let _ = cr.stroke_preserve();
-            let _ = cr.fill();
-            cr.set_source_rgb(1.,0.94,0.75);
-            cr.rectangle(10.,31.,76.,39.);
-            let _ = cr.fill();
-            cr.set_source_rgb(1.,1.,1.);
-            cr.rectangle(14.,35.,68.,34.);
-            let _ = cr.fill();
-            let front = gtk::cairo::LinearGradient::new(0.,44.,0.,85.);
-            front.add_color_stop_rgb(0.,1.,0.92,0.61);
-            front.add_color_stop_rgb(1.,1.,0.79,0.23);
-            let _ = cr.set_source(&front);
-            cr.rectangle(6.,48.,84.,32.);
-            let _ = cr.stroke_preserve();
-            let _ = cr.fill();
-            drop(cr);
-            snapshot.to_paintable(Some(&gtk::graphene::Size::new(96.,96.))).unwrap()
-        };
+        static FOLDER: gio::ThemedIcon = gio::ThemedIcon::from_names(&["folder", "folder-symbolic"]);
     }
-    FOLDER.with(|folder| image.set_paintable(Some(folder)));
+    FOLDER.with(|folder| image.set_from_gicon(folder));
 }

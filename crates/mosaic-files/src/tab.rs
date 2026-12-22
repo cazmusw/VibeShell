@@ -38,6 +38,7 @@ mod opening;
 mod widgets;
 
 pub use clipboard::Clipboard;
+pub(crate) use list_view::ViewMode;
 pub use widgets::icon_button;
 pub(crate) use widgets::unparent_popup;
 
@@ -97,6 +98,9 @@ pub struct Tab {
     content: gtk::Stack,
     list: gtk::ColumnView,
     grid: gtk::GridView,
+    view_mode: Cell<ViewMode>,
+    item_context: ItemContext,
+    row_mode: gtk::ToggleButton,
     table_mode: gtk::ToggleButton,
     icon_mode: gtk::ToggleButton,
     rows: gio::ListStore,

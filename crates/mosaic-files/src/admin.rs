@@ -54,6 +54,7 @@ fn editor(file: gio::File, document: Document, parent: &gtk::Window) {
         .default_width(680)
         .default_height(480)
         .build();
+    window.add_css_class("files-dialog");
     let heading = gtk::HeaderBar::new();
     let save = gtk::Button::with_label(tr("Сохранить"));
     save.add_css_class("suggested-action");

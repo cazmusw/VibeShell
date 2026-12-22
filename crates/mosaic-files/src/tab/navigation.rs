@@ -1,11 +1,43 @@
 use super::*;
 
 impl Tab {
+    pub(crate) fn virtual_page(&self) -> Option<crate::virtual_pages::Page> {
+        crate::virtual_pages::Page::from_uri(self.history.borrow().current())
+    }
+
+    pub(crate) fn open_home(self: &Rc<Self>) {
+        self.open_directory(crate::virtual_pages::Page::Home.location());
+    }
+
+    pub(crate) fn open_computer(self: &Rc<Self>) {
+        self.open_directory(crate::virtual_pages::Page::Computer.location());
+    }
+
+    pub(crate) fn open_dashboard_file(self: &Rc<Self>, file: gio::File) {
+        self.open_file(file);
+    }
+
+    pub(crate) fn refresh_virtual_page(self: &Rc<Self>) {
+        if let Some(page) = self.virtual_page() {
+            if let Some(previous) = self.content.child_by_name("dashboard") {
+                self.content.remove(&previous);
+            }
+            let actions = crate::virtual_pages::Actions {
+                tab: Rc::downgrade(self),
+                browser: self.browser.clone(),
+            };
+            let dashboard = crate::virtual_pages::build(page, actions);
+            self.content.add_named(&dashboard, Some("dashboard"));
+            self.content.set_visible_child_name("dashboard");
+        }
+    }
+
     pub fn finish_address(&self) {
         self.address.finish();
     }
 
     pub(super) fn sync_address(self: &Rc<Self>) {
+        crate::browser::sync_place_selection(&self.pinned, &self.directory());
         let tab = Rc::downgrade(self);
         self.address.update(&self.directory(), move |target| {
             if let Some(tab) = tab.upgrade()
@@ -65,6 +97,20 @@ impl Tab {
         if let Some(browser) = self.active_browser() {
             browser.folder_sizes.cancel();
         }
+        if let Some(page) = crate::virtual_pages::Page::from_uri(&uri) {
+            self.history.borrow_mut().commit(navigation);
+            self.loaded.set(true);
+            self.title.set_text(page.title());
+            self.title.set_tooltip_text(Some(page.title()));
+            self.notice.set_visible(false);
+            self.search.set_text("");
+            self.refresh_virtual_page();
+            self.rows.remove_all();
+            self.sync_address();
+            self.update_controls();
+            self.update_status();
+            return;
+        }
         let file = gio::File::for_uri(&uri);
         if file.has_uri_scheme("trash")
             && let Some(browser) = self.browser.upgrade()
@@ -83,6 +129,9 @@ impl Tab {
                     let changed = tab.history.borrow().current() != uri;
                     tab.history.borrow_mut().commit(navigation);
                     tab.loaded.set(true);
+                    if let Some(previous) = tab.content.child_by_name("dashboard") {
+                        tab.content.remove(&previous);
+                    }
                     tab.title.set_text(&display_location(&file));
                     tab.title.set_tooltip_text(Some(&file.parse_name()));
                     if changed {
@@ -138,7 +187,11 @@ impl Tab {
         let Some(browser) = self.active_browser() else {
             return;
         };
-        if !self.loaded.get() || self.loading() || self.mutating.get() {
+        if self.virtual_page().is_some()
+            || !self.loaded.get()
+            || self.loading()
+            || self.mutating.get()
+        {
             browser.folder_sizes.cancel();
             return;
         }
@@ -173,12 +226,6 @@ impl Tab {
                     Value::Partial(bytes) => (None, format!("≥ {}", glib::format_size(bytes))),
                 };
                 let changed = size.update(bytes, &text);
-                if tab
-                    .selected_row()
-                    .is_some_and(|row| row.borrow::<FileEntry>().folder_size.as_ref() == Some(size))
-                {
-                    tab.update_status();
-                }
                 if changed && !tab.resort_pending.replace(true) {
                     let tab = Rc::downgrade(&tab);
                     glib::timeout_add_local_once(
@@ -187,6 +234,9 @@ impl Tab {
                             if let Some(tab) = tab.upgrade() {
                                 tab.resort_pending.set(false);
                                 tab.size_sorter.changed(gtk::SorterChange::Different);
+                                if tab.selection.selection().size() != 0 {
+                                    tab.update_status();
+                                }
                             }
                         },
                     );

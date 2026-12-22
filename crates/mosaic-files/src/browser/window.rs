@@ -1,5 +1,5 @@
 #[path = "window/chrome.rs"]
-mod chrome;
+pub(super) mod chrome;
 
 use super::*;
 
@@ -14,16 +14,18 @@ impl Browser {
             .build();
         window.add_css_class("mosaic-files");
 
-        let titlebar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        titlebar.set_visible(false);
-        window.set_titlebar(Some(&titlebar));
+        let tab_strip = chrome::TabStrip::new();
+        window.set_titlebar(Some(&tab_strip.widget));
         install_language_action(&window);
 
-        let (notebook, handle) = chrome::notebook();
+        let notebook = chrome::notebook();
+        window.set_child(Some(&notebook));
 
         let browser = Rc::new_cyclic(|browser: &Weak<Self>| Self {
             window: window.downgrade(),
             notebook,
+            tab_strip,
+            tab_chips: RefCell::default(),
             tabs: RefCell::new(Vec::new()),
             clipboard: Rc::default(),
             bookmarks: RefCell::new(Bookmarks::load()),
@@ -40,7 +42,6 @@ impl Browser {
             }),
             confirming_trash: Cell::new(false),
         });
-        let add_button = chrome::bind_add_tab(&browser.notebook);
         let owner = Rc::downgrade(&browser);
         window.connect_is_active_notify(move |window| {
             if !window.is_active()
@@ -50,7 +51,6 @@ impl Browser {
             }
         });
         browser.clipboard.watch(window.clipboard());
-        window.set_child(Some(&chrome::frame(&browser.notebook, handle, add_button)));
         let keep_alive = browser.clone();
         window.connect_close_request(move |_| {
             // The window owns the controller, and the controller holds the window weakly.
@@ -66,7 +66,7 @@ impl Browser {
         });
         browser.install_actions(&window);
         browser.install_file_keys(&window);
-        browser.install_tab_menu();
+        browser.install_tab_switching(&window);
         browser.install_folder_sizes();
         (browser, window)
     }

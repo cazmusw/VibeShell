@@ -1,5 +1,5 @@
 use crate::tab::{
-    ItemContext,
+    ItemContext, ViewMode,
     list_view::{
         MODIFIED_WIDTH, SIZE_WIDTH, TABLE_RESIZE_MARGIN, TYPE_WIDTH, file_factory, file_list,
         fit_table_columns,
@@ -40,7 +40,7 @@ impl FileView {
         crate::commands::install_sort(sort, &list);
         let grid = gtk::GridView::new(
             Some(selection.clone()),
-            Some(file_factory(true, &item_context)),
+            Some(file_factory(ViewMode::Medium, &item_context)),
         );
         grid.add_css_class("files-grid");
         grid.set_min_columns(1);
@@ -50,7 +50,15 @@ impl FileView {
         empty.add_css_class("files-empty");
         empty.set_wrap(true);
         empty.set_justify(gtk::Justification::Center);
-        let content = gtk::Stack::builder().vexpand(true).focusable(true).build();
+        let content = gtk::Stack::builder()
+            .vexpand(true)
+            .focusable(true)
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
+        // GTK respects the desktop reduced-motion preference for stack transitions.
+        content.set_transition_type(gtk::StackTransitionType::Crossfade);
+        content.set_transition_duration(140);
         let details = file_scroller(&list, gtk::PolicyType::External);
         fit_table_columns(&list, &details.hadjustment());
         content.add_named(&details, Some("details"));

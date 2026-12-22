@@ -2,6 +2,7 @@
 mod actions;
 #[path = "browser/places.rs"]
 mod places;
+pub(crate) use places::sync_place_selection;
 #[path = "browser/sizes.rs"]
 mod sizes;
 #[path = "browser/tabs.rs"]
@@ -12,7 +13,7 @@ mod trash_controls;
 mod window;
 
 use crate::{archives, bookmarks::Bookmarks, folder_sizes, locale, tab};
-use gtk::{gdk, gio, glib, graphene, prelude::*};
+use gtk::{gdk, gio, glib, prelude::*};
 use locale::{Language, tr};
 use mosaic_files::trash::{self, Trash, TrashState};
 use mosaic_platform::diagnostics;
@@ -23,7 +24,7 @@ use std::{
 };
 use tab::{Clipboard, Command, Tab, icon_button, unparent_popup};
 
-pub(crate) const PLACES_WIDTH: i32 = 166;
+pub(crate) const PLACES_WIDTH: i32 = 232;
 
 pub(crate) fn browser_window(
     app: &gtk::Application,
@@ -43,6 +44,8 @@ pub(crate) fn browser_window(
 pub(crate) struct Browser {
     pub(crate) window: glib::WeakRef<gtk::ApplicationWindow>,
     notebook: gtk::Notebook,
+    tab_strip: window::chrome::TabStrip,
+    tab_chips: RefCell<Vec<tabs::TabChip>>,
     tabs: RefCell<Vec<Rc<Tab>>>,
     pub(crate) clipboard: Rc<Clipboard>,
     bookmarks: RefCell<Result<Bookmarks, std::io::Error>>,

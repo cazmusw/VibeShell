@@ -2,13 +2,20 @@ use crate::filesystem::{display_location, location_components};
 use crate::locale::tr;
 use gtk::{gdk, gio, glib, pango, prelude::*};
 
+#[path = "address_folders.rs"]
+mod folders;
+
 pub struct AddressBar {
     pub widget: gtk::Box,
     pub entry: gtk::Entry,
     pub edit: gtk::Button,
     stack: gtk::Stack,
+    location_icon: gtk::Image,
+    show_hidden: std::rc::Rc<std::cell::Cell<bool>>,
     scroller: gtk::ScrolledWindow,
-    segments: gtk::Box,
+    trail: gtk::Box,
+    ancestors: gtk::Box,
+    current: gtk::Box,
 }
 
 impl AddressBar {
@@ -16,25 +23,38 @@ impl AddressBar {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 3);
         widget.add_css_class("files-address");
         widget.set_hexpand(true);
+        let location_icon = gtk::Image::from_icon_name("folder-symbolic");
+        location_icon.set_pixel_size(16);
+        location_icon.add_css_class("files-location-icon");
+        location_icon.set_margin_start(6);
+        widget.append(&location_icon);
         let stack = gtk::Stack::new();
         stack.set_hexpand(true);
         stack.set_hhomogeneous(false);
-        let segments = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Automatic)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .overlay_scrolling(true)
-            .child(&segments)
+        stack.set_vhomogeneous(false);
+        let trail = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let ancestors = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let viewport = gtk::Viewport::builder()
+            .hscroll_policy(gtk::ScrollablePolicy::Natural)
+            .child(&ancestors)
             .build();
-        stack.add_named(&scroller, Some("segments"));
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .child(&viewport)
+            .build();
+        let current = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        trail.append(&scroller);
+        trail.append(&current);
+        stack.add_named(&trail, Some("segments"));
 
         let entry = gtk::Entry::builder()
             .placeholder_text(tr("Путь к папке"))
-            .width_chars(10)
+            .width_chars(2)
             .hexpand(true)
             .build();
-        entry.set_icon_from_icon_name(gtk::EntryIconPosition::Primary, Some("folder-symbolic"));
-        entry.set_icon_activatable(gtk::EntryIconPosition::Primary, false);
+        entry.update_property(&[gtk::accessible::Property::Label(tr("Путь к папке"))]);
         stack.add_named(&entry, Some("text"));
         widget.append(&stack);
 
@@ -44,11 +64,15 @@ impl AddressBar {
         widget.append(&edit);
         let keys = gtk::EventControllerKey::new();
         let weak_stack = stack.downgrade();
+        let edit_focus = edit.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape
                 && let Some(stack) = weak_stack.upgrade()
             {
                 stack.set_visible_child_name("segments");
+                if let Some(edit) = edit_focus.upgrade() {
+                    edit.grab_focus();
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -67,16 +91,28 @@ impl AddressBar {
             entry,
             edit,
             stack,
+            location_icon,
+            show_hidden: Default::default(),
             scroller,
-            segments,
+            trail,
+            ancestors,
+            current,
         }
     }
 
     pub fn begin(&self, file: &gio::File) {
-        self.entry.set_text(&file.parse_name());
+        if crate::virtual_pages::Page::from_uri(file.uri().as_str()).is_some() {
+            self.entry.set_text("");
+        } else {
+            self.entry.set_text(&file.parse_name());
+        }
         self.stack.set_visible_child_name("text");
         self.entry.grab_focus();
         self.entry.select_region(0, -1);
+    }
+
+    pub fn set_show_hidden(&self, hidden: bool) {
+        self.show_hidden.set(hidden);
     }
 
     pub fn finish(&self) {
@@ -95,29 +131,70 @@ impl AddressBar {
                 .is_some_and(|target| {
                     target.is::<gtk::Button>()
                         || target.ancestor(gtk::Button::static_type()).is_some()
+                        || target.is::<gtk::MenuButton>()
+                        || target.ancestor(gtk::MenuButton::static_type()).is_some()
                 })
             {
                 return;
             }
             edit();
         });
-        self.segments.add_controller(click);
+        self.trail.add_controller(click);
     }
 
     pub fn update(&self, file: &gio::File, navigate: impl Fn(&gio::File) + Clone + 'static) {
-        while let Some(child) = self.segments.first_child() {
-            self.segments.remove(&child);
-        }
-        for (index, component) in location_components(file).into_iter().enumerate() {
-            if index != 0 {
-                let separator = gtk::Image::from_icon_name("go-next-symbolic");
-                separator.set_pixel_size(12);
-                separator.add_css_class("files-address-separator");
-                self.segments.append(&separator);
+        for row in [&self.ancestors, &self.current] {
+            while let Some(child) = row.first_child() {
+                row.remove(&child);
             }
-            let name = display_location(&component);
+        }
+        let page = crate::virtual_pages::Page::from_uri(file.uri().as_str());
+        let icon = match &page {
+            Some(crate::virtual_pages::Page::Home) => "user-home-symbolic",
+            Some(crate::virtual_pages::Page::Computer) => "computer-symbolic",
+            None if file.has_uri_scheme("trash") => "user-trash-symbolic",
+            None if file.has_uri_scheme("admin") => "changes-prevent-symbolic",
+            None if file.path().as_deref() == Some(glib::home_dir().as_path()) => {
+                "user-home-symbolic"
+            }
+            None if !file.is_native() => "folder-remote-symbolic",
+            None if file.parent().is_none() => "drive-harddisk-symbolic",
+            None => "folder-symbolic",
+        };
+        self.location_icon.set_icon_name(Some(icon));
+        if let Some(page) = page {
+            let label = gtk::Label::new(Some(page.title()));
+            label.add_css_class("current-segment");
+            label.set_ellipsize(pango::EllipsizeMode::Middle);
+            self.scroller.set_visible(false);
+            self.current.append(&label);
+            self.widget.set_tooltip_text(Some(page.title()));
+            return;
+        }
+        self.widget.set_tooltip_text(Some(&file.parse_name()));
+        let components = location_components(file);
+        self.scroller.set_visible(components.len() > 1);
+        let tail = components.len().saturating_sub(2);
+        for (index, component) in components.iter().enumerate() {
+            if components.len() > 4 && (1..tail).contains(&index) {
+                if index == 1 {
+                    self.ancestors
+                        .append(&folders::ancestors(&components[1..tail], navigate.clone()));
+                }
+                continue;
+            }
+            let is_current = component.equal(file);
+            let row = if is_current {
+                &self.current
+            } else {
+                &self.ancestors
+            };
+            let name = display_location(component);
             let label = gtk::Label::new(Some(&name));
-            label.set_max_width_chars(if component.equal(file) { 32 } else { 22 });
+            label.set_max_width_chars(if is_current { 19 } else { 20 });
+            if is_current {
+                label.set_width_chars(6);
+            }
             label.set_ellipsize(pango::EllipsizeMode::Middle);
             let button = gtk::Button::builder().child(&label).build();
             button.add_css_class("flat");
@@ -125,9 +202,15 @@ impl AddressBar {
             if component.equal(file) {
                 button.add_css_class("current-segment");
             }
-            let navigate = navigate.clone();
-            button.connect_clicked(move |_| navigate(&component));
-            self.segments.append(&button);
+            let target = component.clone();
+            let open = navigate.clone();
+            button.connect_clicked(move |_| open(&target));
+            row.append(&button);
+            row.append(&folders::button(
+                component,
+                self.show_hidden.clone(),
+                navigate.clone(),
+            ));
         }
         let first_frame = std::cell::Cell::new(true);
         self.scroller.add_tick_callback(move |scroller, _| {

@@ -8,9 +8,10 @@ impl Browser {
             }
         });
         self.add_action(window, "new-tab", |browser| {
-            let start = browser
-                .current_tab()
-                .map_or_else(home, |tab| tab.directory());
+            let start = browser.current_tab().map_or_else(
+                || crate::virtual_pages::Page::Home.location(),
+                |tab| tab.directory(),
+            );
             browser.add_tab(start).command(Command::Refresh);
         });
         self.add_action(window, "close-tab", |browser| {

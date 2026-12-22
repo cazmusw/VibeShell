@@ -1,7 +1,11 @@
 use super::*;
 
 impl Tab {
-    pub(super) fn choose_file_application(self: &Rc<Self>, file: gio::File, no_handler: &glib::Error) {
+    pub(super) fn choose_file_application(
+        self: &Rc<Self>,
+        file: gio::File,
+        no_handler: &glib::Error,
+    ) {
         let Some(parent) = self.parent_window() else {
             return;
         };
@@ -31,6 +35,7 @@ impl Tab {
             .modal(true)
             .destroy_with_parent(true)
             .build();
+        dialog.add_css_class("files-dialog");
         dialog.set_application(parent.application().as_ref());
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
         body.set_margin_top(16);

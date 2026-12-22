@@ -42,6 +42,7 @@ impl Tab {
             .default_width(360)
             .resizable(false)
             .build();
+        dialog.add_css_class("files-dialog");
         dialog.set_application(parent.application().as_ref());
         let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
         content.set_margin_top(16);

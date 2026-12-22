@@ -4,7 +4,7 @@ mod decoding;
 mod thumbnail;
 
 use decoding::{DecodeError, decode};
-pub use thumbnail::thumbnail;
+pub use thumbnail::{preview, thumbnail};
 
 use crate::locale::tr;
 use crate::tab::icon_button;

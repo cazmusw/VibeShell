@@ -1,112 +1,183 @@
 use super::*;
-use crate::filesystem;
+use crate::{filesystem, virtual_pages::Page};
+use std::path::PathBuf;
+
+#[path = "places/context.rs"]
+mod context;
+#[path = "places/pins.rs"]
+mod pins;
+#[path = "places/rows.rs"]
+mod rows;
+#[path = "places/tree.rs"]
+mod tree;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Location,
+    Folder,
+    Gallery,
+}
+
+struct Sidebar {
+    browser: Weak<Browser>,
+    entries: RefCell<Vec<rows::Entry>>,
+    current: RefCell<Option<gio::File>>,
+    preferred: RefCell<glib::WeakRef<gtk::Button>>,
+    popup: RefCell<glib::WeakRef<gtk::PopoverMenu>>,
+}
+
+// The pinned widget belongs to this tab, including while its notebook page is inactive.
+pub(crate) fn sync_place_selection(pinned: &gtk::Box, directory: &gio::File) {
+    let _ = pinned.activate_action(
+        "places.select",
+        Some(&directory.uri().as_str().to_variant()),
+    );
+}
 
 impl Browser {
     pub(crate) fn places(self: &Rc<Self>, pinned: &gtk::Box) -> gtk::ScrolledWindow {
-        let places = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let sidebar = Rc::new(Sidebar {
+            browser: Rc::downgrade(self),
+            entries: RefCell::default(),
+            current: RefCell::default(),
+            preferred: RefCell::default(),
+            popup: RefCell::default(),
+        });
+        let places = gtk::Box::new(gtk::Orientation::Vertical, 3);
         places.add_css_class("files-places");
-        let title = gtk::Label::new(Some(tr("Места")));
-        title.set_xalign(0.0);
-        title.add_css_class("files-places-heading");
-        let heading = gtk::WindowHandle::new();
-        heading.set_child(Some(&title));
-        heading.set_cursor_from_name(Some("grab"));
-        places.append(&heading);
-        let home = home();
-        self.add_place(&places, tr("Главная"), "user-home-symbolic", &home);
-        places.append(pinned);
-        self.populate_bookmarks(pinned);
-        for (location, name, icon) in [
+        let user_home = home();
+        sidebar.row(
+            &places,
+            tr("Главная"),
+            "go-home-symbolic",
+            &Page::Home.location(),
+            Kind::Location,
+        );
+        if let Some(path) = glib::user_special_dir(glib::UserDirectory::Pictures)
+            .filter(|p| p.is_absolute() && p != &glib::home_dir())
+        {
+            // XDG may point to a not-yet-created directory or a disconnected home mount.
+            let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            places.append(&slot);
+            let slot = slot.downgrade();
+            let sidebar = sidebar.clone();
+            let file = gio::File::for_path(path);
+            glib::spawn_future_local(async move {
+                let info = file
+                    .query_info_future(
+                        "standard::type",
+                        gio::FileQueryInfoFlags::NONE,
+                        glib::Priority::DEFAULT_IDLE,
+                    )
+                    .await;
+                if info.is_ok_and(|i| i.file_type() == gio::FileType::Directory)
+                    && let Some(slot) = slot.upgrade()
+                {
+                    sidebar.row(
+                        &slot,
+                        tr("Галерея"),
+                        "image-x-generic-symbolic",
+                        &file,
+                        Kind::Gallery,
+                    );
+                    sidebar.restore_selection();
+                }
+            });
+        }
+        let folders = section(&places, tr("Личные папки"));
+        sidebar.row(
+            &folders,
+            tr("Домашний каталог"),
+            "user-home-symbolic",
+            &user_home,
+            Kind::Folder,
+        );
+        let mut seen = std::collections::HashSet::from([user_home.uri()]);
+        for (dir, label, icon) in [
             (
-                glib::UserDirectory::Downloads,
-                tr("Загрузки"),
-                "folder-download-symbolic",
+                glib::UserDirectory::Desktop,
+                "Рабочий стол",
+                "user-desktop-symbolic",
             ),
             (
                 glib::UserDirectory::Documents,
-                tr("Документы"),
+                "Документы",
                 "folder-documents-symbolic",
             ),
             (
+                glib::UserDirectory::Downloads,
+                "Загрузки",
+                "folder-download-symbolic",
+            ),
+            (
                 glib::UserDirectory::Pictures,
-                tr("Изображения"),
+                "Изображения",
                 "folder-pictures-symbolic",
             ),
             (
                 glib::UserDirectory::Music,
-                tr("Музыка"),
+                "Музыка",
                 "folder-music-symbolic",
             ),
             (
                 glib::UserDirectory::Videos,
-                tr("Видео"),
+                "Видео",
                 "folder-videos-symbolic",
             ),
         ] {
-            if let Some(path) = glib::user_special_dir(location) {
-                let file = gio::File::for_path(path);
-                if !file.equal(&home) {
-                    self.add_place(&places, name, icon, &file);
-                }
+            if let Some(path) = glib::user_special_dir(dir).filter(|path| path.is_absolute())
+                && let file = gio::File::for_path(path)
+                && seen.insert(file.uri())
+            {
+                sidebar.row(&folders, tr(label), icon, &file, Kind::Folder);
             }
         }
-        places.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        self.add_place(
-            &places,
-            tr("Диск"),
-            "drive-harddisk-symbolic",
-            &gio::File::for_path("/"),
+        let favorites = section(&places, tr("Закреплённые"));
+        favorites.append(pinned);
+        sidebar.bind_pins(pinned, &favorites);
+        let system = section(&places, tr("Система"));
+        sidebar.row(
+            &system,
+            tr("Этот компьютер"),
+            "computer-symbolic",
+            &Page::Computer.location(),
+            Kind::Location,
         );
-        self.add_place(
-            &places,
+        let drives = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        sidebar.mounts(&drives);
+        system.append(&drives);
+        sidebar.row(
+            &system,
             tr("Корзина"),
             "user-trash-symbolic",
             &gio::File::for_uri(trash::URI),
+            Kind::Location,
         );
-        gtk::ScrolledWindow::builder()
+
+        let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
-            .min_content_width(72)
+            .min_content_width(112)
+            .vexpand(true)
             .child(&places)
-            .build()
+            .build();
+        scroll.add_css_class("files-sidebar");
+        scroll.update_property(&[gtk::accessible::Property::Label(tr("Места"))]);
+        scroll
     }
 
-    fn add_place(self: &Rc<Self>, places: &gtk::Box, name: &str, icon: &str, file: &gio::File) {
-        places.append(&self.place_button(name, icon, file));
-    }
-
-    fn place_button(self: &Rc<Self>, name: &str, icon: &str, file: &gio::File) -> gtk::Button {
-        let place = gtk::Button::new();
-        place.add_css_class("flat");
-        place.set_has_frame(false);
-        place.set_hexpand(true);
-        let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
-        let image = gtk::Image::from_icon_name(icon);
-        image.add_css_class(icon);
-        content.append(&image);
-        let label = gtk::Label::new(Some(name));
-        label.set_xalign(0.0);
-        label.set_max_width_chars(22);
-        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        place.set_tooltip_text(Some(&file.parse_name()));
-        content.append(&label);
-        place.set_child(Some(&content));
-        let browser = Rc::downgrade(self);
-        let file = file.clone();
-        place.connect_clicked(move |_| {
-            if let Some(browser) = browser.upgrade()
-                && let Some(tab) = browser.current_tab()
-            {
-                tab.open_directory(file.clone());
-            }
-        });
-        place
+    pub(crate) fn bookmarked_paths(&self) -> Result<Vec<PathBuf>, String> {
+        self.bookmarks
+            .borrow()
+            .as_ref()
+            .map(|b| b.paths().to_vec())
+            .map_err(ToString::to_string)
     }
 
     pub(crate) fn is_bookmarked(&self, path: &Path) -> bool {
         self.bookmarks
             .borrow()
             .as_ref()
-            .is_ok_and(|bookmarks| bookmarks.contains(path))
+            .is_ok_and(|b| b.contains(path))
     }
 
     pub(crate) fn change_bookmark(
@@ -114,65 +185,64 @@ impl Browser {
         path: &Path,
         remove: bool,
     ) -> Result<(), String> {
+        self.edit_bookmarks(|b| {
+            if remove {
+                b.remove(path)
+            } else {
+                b.toggle(path)
+            }
+        })
+    }
+
+    fn edit_bookmarks(
+        self: &Rc<Self>,
+        change: impl FnOnce(&mut Bookmarks) -> std::io::Result<()>,
+    ) -> Result<(), String> {
         let mut stored = self.bookmarks.borrow_mut();
         if stored.is_err() {
             *stored = Bookmarks::load();
         }
-        let bookmarks = stored.as_mut().map_err(|error| error.to_string())?;
-        if remove {
-            bookmarks.remove(path)
-        } else {
-            bookmarks.toggle(path)
-        }
-        .map_err(|error| error.to_string())?;
+        change(stored.as_mut().map_err(|error| error.to_string())?).map_err(|e| e.to_string())?;
         drop(stored);
         self.refresh_bookmarks();
         Ok(())
     }
 
     fn refresh_bookmarks(self: &Rc<Self>) {
-        for tab in self.tabs.borrow().iter() {
-            self.populate_bookmarks(&tab.pinned);
+        let tabs = self.tabs.borrow().clone();
+        for tab in tabs {
+            let _ = tab.pinned.activate_action("places.reload", None);
+            tab.refresh_virtual_page();
         }
     }
+}
 
-    fn populate_bookmarks(self: &Rc<Self>, pinned: &gtk::Box) {
-        while let Some(child) = pinned.first_child() {
-            pinned.remove(&child);
-        }
-        let stored = self.bookmarks.borrow();
-        let paths = stored.as_ref().map_or(&[][..], Bookmarks::paths);
-        pinned.set_visible(!paths.is_empty());
-        if paths.is_empty() {
-            return;
-        }
-        let title = gtk::Label::new(Some(tr("Закреплённые")));
-        title.set_xalign(0.0);
-        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        title.add_css_class("files-places-heading");
-        pinned.append(&title);
-        for path in paths {
-            let file = gio::File::for_path(path);
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-            row.append(&self.place_button(
-                &filesystem::display_location(&file),
-                "folder-symbolic",
-                &file,
-            ));
-            let remove = icon_button("window-close-symbolic", tr("Открепить папку"));
-            remove.add_css_class("flat");
-            let browser = Rc::downgrade(self);
-            let path = path.clone();
-            remove.connect_clicked(move |_| {
-                if let Some(browser) = browser.upgrade()
-                    && let Err(error) = browser.change_bookmark(&path, true)
-                    && let Some(tab) = browser.current_tab()
-                {
-                    tab.bookmark_error(&error);
-                }
-            });
-            row.append(&remove);
-            pinned.append(&row);
-        }
+fn section(parent: &gtk::Box, name: &str) -> gtk::Box {
+    let title = gtk::Label::builder()
+        .label(name)
+        .accessible_role(gtk::AccessibleRole::Heading)
+        .build();
+    title.set_xalign(0.0);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.add_css_class("files-places-heading");
+    let group = gtk::Box::new(gtk::Orientation::Vertical, 1);
+    group.append(&title);
+    parent.append(&group);
+    group
+}
+
+fn clear(box_: &gtk::Box) {
+    while let Some(child) = box_.first_child() {
+        box_.remove(&child);
     }
+}
+
+fn hint(parent: &gtk::Box, text: &str) {
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("files-place-empty");
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_max_width_chars(23);
+    parent.append(&label);
 }

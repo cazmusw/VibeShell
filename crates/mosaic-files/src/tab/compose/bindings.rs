@@ -1,7 +1,58 @@
 use super::*;
 
+#[path = "share.rs"]
+mod share;
+
 impl Tab {
     pub(super) fn connect(self: &Rc<Self>, list: &gtk::ColumnView, grid: &gtk::GridView) {
+        share::install(self);
+        let update_hint = {
+            let weak = Rc::downgrade(self);
+            move || {
+                if let Some(tab) = weak.upgrade() {
+                    let directory = tab.directory();
+                    let page = crate::virtual_pages::Page::from_uri(directory.uri().as_str());
+                    let (hint, usage) = if let Some(page) = page {
+                        (
+                            format!("{} · {}", tr("Поиск по системе"), page.title()),
+                            tr("Введите имя файла или папки и нажмите Enter."),
+                        )
+                    } else {
+                        (
+                            format!("{}: {}", tr("Поиск"), display_location(&directory)),
+                            tr("Фильтр по имени в этой папке. Enter — поиск по системе."),
+                        )
+                    };
+                    tab.search
+                        .set_tooltip_text(Some(&format!("Ctrl+F · {usage}")));
+                    tab.search.set_placeholder_text(Some(&hint));
+                    tab.search
+                        .update_property(&[gtk::accessible::Property::Label(&hint)]);
+                }
+            }
+        };
+        update_hint();
+        self.title.connect_label_notify(move |_| update_hint());
+        // GtkSearchEntry debounces nonempty queries. Clearing a query has to be
+        // immediate so navigation/reveal can select a target in the new model.
+        let weak = Rc::downgrade(self);
+        self.search.connect_search_changed(move |entry| {
+            if !entry.text().is_empty()
+                && let Some(tab) = weak.upgrade()
+                && tab.virtual_page().is_none()
+            {
+                tab.update_filter();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.search.connect_changed(move |entry| {
+            if entry.text().is_empty()
+                && let Some(tab) = weak.upgrade()
+                && tab.virtual_page().is_none()
+            {
+                tab.update_filter();
+            }
+        });
         // A click in the file area also transfers focus when the folder is empty.
         let focus_files = gtk::GestureClick::new();
         focus_files.set_button(gdk::BUTTON_PRIMARY);
@@ -126,13 +177,18 @@ impl Tab {
                 tab.open_at(position);
             }
         });
-        let tab = Rc::downgrade(self);
-        self.icon_mode.connect_toggled(move |_| {
-            if let Some(tab) = tab.upgrade() {
-                tab.close_context_menu();
-                tab.update_status();
-            }
-        });
+        for (button, mode) in [
+            (&self.table_mode, ViewMode::Details),
+            (&self.row_mode, ViewMode::List),
+            (&self.icon_mode, ViewMode::Medium),
+        ] {
+            let tab = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(tab) = tab.upgrade() {
+                    tab.set_view_mode(mode);
+                }
+            });
+        }
         let tab = Rc::downgrade(self);
         self.page.connect_unmap(move |_| {
             if let Some(tab) = tab.upgrade() {

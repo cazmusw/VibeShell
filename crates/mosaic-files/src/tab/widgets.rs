@@ -40,6 +40,26 @@ pub(super) fn compact_toolbar(
     scroll
 }
 
+pub(super) fn on_viewport_width(viewport: &gtk::ScrolledWindow, apply: impl Fn(i32) + 'static) {
+    let pending = Rc::new(Cell::new(false));
+    let apply = Rc::new(apply);
+    viewport.hadjustment().connect_page_size_notify(move |adj| {
+        if pending.replace(true) {
+            return;
+        }
+        let (pending, apply, adj) = (pending.clone(), apply.clone(), adj.downgrade());
+        glib::idle_add_local_once(move || {
+            pending.set(false);
+            if let Some(adj) = adj.upgrade() {
+                let width = adj.page_size() as i32;
+                if width > 0 {
+                    apply(width);
+                }
+            }
+        });
+    });
+}
+
 pub(crate) fn unparent_popup(popup: &gtk::Popover) {
     let popup = popup.clone();
     glib::idle_add_local_once(move || {

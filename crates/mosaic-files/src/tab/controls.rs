@@ -1,5 +1,9 @@
 use super::*;
 
+#[path = "selection_size.rs"]
+mod selection_size;
+use selection_size::SelectionSize;
+
 use super::{menu::ItemAction, mutations::NamePrompt};
 
 impl Tab {
@@ -23,7 +27,7 @@ impl Tab {
             Command::Back => self.navigate(Navigation::Back),
             Command::Forward => self.navigate(Navigation::Forward),
             Command::Refresh => self.navigate(Navigation::Reload),
-            Command::Up => {
+            Command::Up if self.virtual_page().is_none() => {
                 if let Some(parent) = self.directory().parent() {
                     self.open_directory(parent);
                 }
@@ -86,8 +90,8 @@ impl Tab {
             {
                 self.transfer_batch(None);
             }
-            Command::Details => self.table_mode.set_active(true),
-            Command::Icons => self.icon_mode.set_active(true),
+            Command::Details => self.set_view_mode(ViewMode::Details),
+            Command::Icons => self.set_view_mode(ViewMode::Medium),
             _ => {}
         }
     }
@@ -109,8 +113,9 @@ impl Tab {
         self.forward
             .set_sensitive(can_navigate && history.destination(&Navigation::Forward).is_some());
         let directory = gio::File::for_uri(history.current());
-        self.up
-            .set_sensitive(can_navigate && directory.parent().is_some());
+        self.up.set_sensitive(
+            can_navigate && self.virtual_page().is_none() && directory.parent().is_some(),
+        );
         self.refresh.set_sensitive(can_navigate);
         self.address.widget.set_sensitive(can_navigate);
         let trash_root = directory.has_uri_scheme("trash") && directory.parent().is_none();
@@ -124,7 +129,8 @@ impl Tab {
                     !browser.confirming_trash.get() && browser.trash.state() == TrashState::Full
                 }),
         );
-        let editable = self.loaded.get()
+        let editable = self.virtual_page().is_none()
+            && self.loaded.get()
             && !self.loading()
             && can_navigate
             && !directory.has_uri_scheme("trash");
@@ -143,22 +149,41 @@ impl Tab {
 
     pub(super) fn update_filter(&self) {
         let show_hidden = self.hidden.get();
+        self.address.set_show_hidden(show_hidden);
+        let query = glib::casefold(self.search.text().trim());
         self.filter.set_filter_func(move |row| {
             let item = row
                 .downcast_ref::<glib::BoxedAnyObject>()
                 .expect("file list rows use BoxedAnyObject")
                 .borrow::<FileEntry>();
-            show_hidden || !item.is_hidden
+            (show_hidden || !item.is_hidden)
+                && (query.is_empty() || glib::casefold(item.name.as_str()).contains(query.as_str()))
         });
         self.update_status();
     }
 
     pub(super) fn update_status(&self) {
+        let virtual_page = self.virtual_page();
+        self.inspector.set_file_context(virtual_page.is_none());
+        if let Some(page) = virtual_page {
+            if self.content.child_by_name("dashboard").is_some() {
+                self.content.set_visible_child_name("dashboard");
+            }
+            let status = if self.loading() {
+                tr("Чтение папки…")
+            } else {
+                page.title()
+            };
+            self.status.remove_css_class("files-admin-status");
+            self.status.set_text(status);
+            self.status.set_tooltip_text(Some(status));
+            return;
+        }
         let loading = self.loading();
         let count = self.filtered.n_items();
         if count > 0 {
             self.content
-                .set_visible_child_name(if self.icon_mode.is_active() {
+                .set_visible_child_name(if self.view_mode.get() != ViewMode::Details {
                     "icons"
                 } else {
                     "details"
@@ -168,6 +193,8 @@ impl Tab {
                 tr("Чтение папки…")
             } else if !self.loaded.get() {
                 tr("Выберите место или укажите путь")
+            } else if !self.search.text().trim().is_empty() {
+                tr("По этому запросу ничего не найдено")
             } else if self.rows.n_items() > 0 {
                 tr("В папке только скрытые файлы")
             } else {
@@ -176,26 +203,30 @@ impl Tab {
             self.empty.set_text(text);
             self.content.set_visible_child_name("empty");
         }
-        let selected = self.selection.selection().size();
+        let positions = self.selection.selection();
+        let selected = positions.size();
         let row = self.selected_row();
-        let entry = row.as_ref().map(|row| row.borrow::<FileEntry>());
-        self.inspector
-            .update(&self.directory(), count, selected, entry.as_deref());
+        let size = SelectionSize::from_selection(&self.selection, &positions).label();
+        self.inspector.update(
+            &self.directory(),
+            count,
+            selected,
+            row.as_ref(),
+            size.as_deref(),
+        );
         let status = if loading {
             tr("Чтение папки…").to_owned()
         } else if self.mutating.get() {
             tr("Выполняется операция…").to_owned()
         } else {
-            let mut summary = format!("{}: {count}", tr("Объектов"));
-            if let Some(entry) = entry.as_deref() {
-                summary.push_str(&format!("    │    {}: {}", tr("Выбрано"), entry.name));
-                if let Some(size) = entry.size {
-                    summary.push_str(&format!("    │    {}", glib::format_size(size)));
-                } else if let Some(size) = &entry.folder_size {
-                    summary.push_str(&format!("    │    {}: {}", tr("На диске"), size.text()));
-                }
-            } else if selected > 0 {
-                summary.push_str(&format!("    │    {}: {selected}", tr("Выбрано объектов")));
+            let mut summary = format!(
+                "{}: {count}  ·  {}: {selected}",
+                tr("Объектов"),
+                tr("Выбрано объектов")
+            );
+            if let Some(size) = size {
+                summary.push_str("  ·  ");
+                summary.push_str(&size);
             }
             summary
         };
@@ -300,7 +331,7 @@ impl Tab {
                                 .entry_target(first)
                                 .is_some_and(|(entry, _)| entry.equal(&file))
                         {
-                            if tab.icon_mode.is_active() {
+                            if tab.view_mode.get() != ViewMode::Details {
                                 tab.grid.grab_focus();
                                 tab.grid.scroll_to(first, gtk::ListScrollFlags::FOCUS, None);
                             } else {

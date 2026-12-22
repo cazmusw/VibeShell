@@ -60,12 +60,14 @@ pub struct FileEntry {
     pub size: Option<u64>,
     pub folder_size: Option<FolderSize>,
     pub modified: Option<glib::DateTime>,
+    pub created: Option<glib::DateTime>,
+    pub thumbnail_candidate: bool,
 }
 
 pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, glib::Error> {
     let enumerator = directory
         .enumerate_children_future(
-            "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::icon,standard::size,standard::fast-content-type,time::modified,unix::mode",
+            "standard::name,standard::display-name,standard::type,standard::is-hidden,standard::is-symlink,standard::icon,standard::size,standard::fast-content-type,time::modified,time::created,unix::mode",
             gio::FileQueryInfoFlags::NONE,
             glib::Priority::DEFAULT,
         )
@@ -83,14 +85,18 @@ pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, gli
             let kind = info.file_type();
             let is_directory = kind == gio::FileType::Directory;
             let folded_name = glib::casefold(&name);
+            let mime = info.attribute_string("standard::fast-content-type");
+            let thumbnail_candidate = !is_directory
+                && mime
+                    .as_deref()
+                    .is_some_and(|kind| kind.starts_with("image/") || kind.starts_with("video/"));
             let type_label = if is_directory {
                 tr("Папка").into()
             } else {
-                info.attribute_string("standard::fast-content-type")
-                    .map_or_else(
-                        || tr("Файл").into(),
-                        |mime| gio::content_type_get_description(&mime),
-                    )
+                mime.map_or_else(
+                    || tr("Файл").into(),
+                    |mime| gio::content_type_get_description(&mime),
+                )
             };
             let file = directory.child(info.name());
             let folder_size =
@@ -111,6 +117,14 @@ pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, gli
                     .flatten(),
                 folder_size,
                 modified: info.modification_date_time(),
+                created: info
+                    .has_attribute("time::created")
+                    .then(|| {
+                        let seconds = i64::try_from(info.attribute_uint64("time::created")).ok()?;
+                        glib::DateTime::from_unix_local(seconds).ok()
+                    })
+                    .flatten(),
+                thumbnail_candidate,
             }
         }));
     }

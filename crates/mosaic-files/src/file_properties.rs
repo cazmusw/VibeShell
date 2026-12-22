@@ -29,6 +29,7 @@ pub fn show(parent: &gtk::Window, file: &gio::File, name: &str, details: &str) {
         .modal(true)
         .default_width(560)
         .build();
+    window.add_css_class("files-dialog");
     window.set_application(parent.application().as_ref());
     let panel = gtk::Box::new(gtk::Orientation::Vertical, 12);
     panel.set_margin_top(16);

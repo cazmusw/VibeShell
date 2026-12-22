@@ -2,6 +2,9 @@
 mod width;
 
 pub(super) use width::fit_table_columns;
+#[path = "list_view/presentation.rs"]
+mod presentation;
+pub(crate) use presentation::ViewMode;
 
 use super::*;
 
@@ -66,7 +69,9 @@ fn connect_item_actions(
     widget.insert_action_group("files-row", Some(&actions));
 }
 
-pub(super) fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalListItemFactory {
+pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::SignalListItemFactory {
+    let tile = mode.is_tile();
+    let preview = mode != ViewMode::Details && mode != ViewMode::Compact;
     let factory = gtk::SignalListItemFactory::new();
     let context = context.clone();
     factory.connect_setup(move |_, item| {
@@ -75,10 +80,10 @@ pub(super) fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalList
         };
         let icon = gtk::Image::new();
         let name = gtk::Label::new(None);
+        icon.set_pixel_size(mode.icon_size());
         let row = if tile {
-            icon.set_pixel_size(38);
-            name.set_width_chars(8);
-            name.set_max_width_chars(11);
+            name.set_width_chars(mode.label_width());
+            name.set_max_width_chars(mode.label_width());
             name.set_wrap(true);
             name.set_wrap_mode(pango::WrapMode::WordChar);
             name.set_lines(2);
@@ -88,7 +93,12 @@ pub(super) fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalList
             row
         } else {
             name.set_xalign(0.0);
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            if mode == ViewMode::Compact {
+                row.add_css_class("files-compact-row");
+            } else if mode == ViewMode::List {
+                row.add_css_class("files-ordinary-row");
+            }
             row.add_css_class("files-name");
             row
         };
@@ -98,7 +108,7 @@ pub(super) fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalList
         row.append(&name);
         connect_item_actions(item, &row, &context);
         item.set_child(Some(&row));
-        if tile {
+        if preview {
             let weak_item = item.downgrade();
             icon.connect_map(move |icon| {
                 if let Some(item) = weak_item.upgrade() {
@@ -119,14 +129,14 @@ pub(super) fn file_factory(tile: bool, context: &ItemContext) -> gtk::SignalList
         };
         let entry = data.borrow::<FileEntry>();
         if let Some(icon) = row.first_child().and_downcast::<gtk::Image>() {
-            if entry.is_directory {
-                crate::inspector::set_folder(&icon);
-            } else if let Some(source) = &entry.icon {
+            if let Some(source) = &entry.icon {
                 icon.set_from_gicon(source);
+            } else if entry.is_directory {
+                crate::inspector::set_folder(&icon);
             } else {
                 icon.set_icon_name(Some("text-x-generic-symbolic"));
             }
-            if tile && icon.is_mapped() {
+            if preview && icon.is_mapped() {
                 photos::thumbnail(item, &icon);
             }
         }
@@ -146,8 +156,12 @@ pub(super) fn file_list(
     let view = gtk::ColumnView::new(None::<gtk::SelectionModel>);
     view.add_css_class("files-list");
     view.set_show_column_separators(false);
+    view.set_show_row_separators(false);
     view.set_enable_rubberband(true);
-    let name = gtk::ColumnViewColumn::new(Some(tr("Имя")), Some(file_factory(false, context)));
+    let name = gtk::ColumnViewColumn::new(
+        Some(tr("Имя")),
+        Some(file_factory(ViewMode::Details, context)),
+    );
     name.set_fixed_width(name_width);
     name.set_sorter(Some(&file_sorter(|a, b| a.name_key.cmp(&b.name_key))));
     name.set_resizable(true);
@@ -285,6 +299,8 @@ fn size_column(context: &ItemContext) -> gtk::ColumnViewColumn {
             return;
         };
         let label = detail_label();
+        label.set_xalign(1.0);
+        label.add_css_class("files-size");
         connect_item_actions(item, &label, &context);
         item.set_child(Some(&label));
         let label = label.downgrade();

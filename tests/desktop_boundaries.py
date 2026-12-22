@@ -35,7 +35,7 @@ class DesktopBoundaryTest(unittest.TestCase):
             ("tab/compose.rs", "tab/compose/navigation_bar.rs", "files-toolbar"),
             ("tab/compose.rs", "tab/compose/action_bar.rs", "files-actions"),
             ("tab/compose.rs", "tab/compose/file_view.rs", "files-grid"),
-            ("browser/window.rs", "browser/window/chrome.rs", "files-tabs"),
+            ("browser/window.rs", "browser/window/chrome.rs", "files-titlebar"),
         ):
             with self.subTest(component=component):
                 self.assertIn(declaration, (files / component).read_text())

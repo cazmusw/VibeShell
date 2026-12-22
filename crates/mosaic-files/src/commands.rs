@@ -111,30 +111,41 @@ pub fn install_sort(button: &gtk::MenuButton, list: &gtk::ColumnView) {
     });
 }
 
-pub fn install_view(button: &gtk::MenuButton, state: impl Fn() -> Option<(bool, bool)> + 'static) {
+pub fn install_view(button: &gtk::MenuButton, tab: std::rc::Weak<crate::tab::Tab>) {
+    use crate::tab::ViewMode;
     popup(button).connect_show(move |popover| {
-        let Some((icons, hidden)) = state() else {
-            return;
-        };
+        let Some(current) = tab.upgrade() else { return };
+        let (mode, hidden) = current.view_menu_state();
         let rows = entries();
-        for (label, active, shortcut, action) in [
-            (tr("Таблица"), !icons, "Ctrl+1", "win.view-details"),
-            (tr("Значки"), icons, "Ctrl+2", "win.view-icons"),
-            (tr("Скрытые файлы"), hidden, "Ctrl+H", "win.hidden"),
-        ] {
-            if action == "win.hidden" {
-                rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            }
-            let item = choice(label, active, Some(shortcut));
-            item.set_action_name(Some(action));
+        for candidate in ViewMode::ALL {
+            let shortcut = match candidate {
+                ViewMode::Details => Some("Ctrl+1"),
+                ViewMode::Medium => Some("Ctrl+2"),
+                _ => None,
+            };
+            let item = choice(candidate.label(), candidate == mode, shortcut);
+            let weak = tab.clone();
             let popup = popover.downgrade();
             item.connect_clicked(move |_| {
                 if let Some(popup) = popup.upgrade() {
                     popup.popdown();
                 }
+                if let Some(tab) = weak.upgrade() {
+                    tab.set_view_mode(candidate);
+                }
             });
             rows.append(&item);
         }
+        rows.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let item = choice(tr("Скрытые файлы"), hidden, Some("Ctrl+H"));
+        item.set_action_name(Some("win.hidden"));
+        let popup = popover.downgrade();
+        item.connect_clicked(move |_| {
+            if let Some(popup) = popup.upgrade() {
+                popup.popdown();
+            }
+        });
+        rows.append(&item);
         popover.set_child(Some(&rows));
     });
 }
