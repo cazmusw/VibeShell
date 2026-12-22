@@ -37,7 +37,7 @@ impl Previews {
             .screens
             .cards
             .iter()
-            .filter(|card| card.tile.is_sensitive())
+            .filter(|card| card.is_sensitive())
             .take(FIRST_PREVIEWS)
             .collect();
         for card in &monitors {
@@ -63,7 +63,7 @@ impl Previews {
                         Capture::Monitor(_) => pending = pending.saturating_sub(1),
                         Capture::Window(_) => in_flight = false,
                     }
-                    if let Some(card) = state.card(&capture).filter(|card| card.tile.is_sensitive())
+                    if let Some(card) = state.card(&capture).filter(|card| card.is_sensitive())
                         && let Some(texture) = bytes.and_then(dock_preview::texture)
                     {
                         card.picture.set_paintable(Some(&texture));
@@ -79,7 +79,7 @@ impl Previews {
                 if !in_flight && state.stack.visible_child_name().as_deref() == Some(INPUT_WINDOWS)
                 {
                     let fresh = state.windows.cards.iter().find(|card| {
-                        card.tile.is_sensitive() && !attempted.contains(&card.source.capture)
+                        card.is_sensitive() && !attempted.contains(&card.source.capture)
                     });
                     let chosen = state
                         .chosen()

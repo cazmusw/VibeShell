@@ -1,3 +1,5 @@
+//! Event-driven SNI adapter. Confined to a dedicated GLib context, never GTK.
+
 mod item;
 mod watcher;
 mod export;
@@ -6,7 +8,6 @@ use export::register_objects;
 use item::refresh;
 use watcher::{WatchToken, import, owner, register, setup_watcher, unregister};
 
-//! Event-driven SNI adapter. Confined to a dedicated GLib context, never GTK.
 #[path = "menu_backend.rs"]
 mod menu;
 use crate::tray_model::{self, TrayItem, Wire};
@@ -49,6 +50,10 @@ pub async fn call(
     )
     .await
 }
+fn fail(inv: gio::DBusMethodInvocation, message: &str) {
+    inv.return_dbus_error("org.mosaic.Error1.Failed", message);
+}
+
 fn spawn(f: impl std::future::Future<Output = ()> + 'static) {
     glib::MainContext::ref_thread_default().spawn_local(f);
 }

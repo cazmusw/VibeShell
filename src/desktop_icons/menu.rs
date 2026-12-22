@@ -1,7 +1,7 @@
 mod input;
 mod files;
 
-use files::{NameAction, ensure_directory, error};
+use files::{NameAction, ensure_directory};
 
 use super::{DesktopEntries, file_for_info, open, selected_positions, show_error};
 use crate::{

@@ -5,7 +5,11 @@ use storage::list;
 
 use crate::files_locale::tr;
 use gtk::{gio, glib, prelude::*};
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 pub struct Picker {
     choice: gtk::DropDown,

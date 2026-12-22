@@ -1,7 +1,8 @@
+//! Native DBusMenu presentation; no synchronous IPC or global coordinates.
+
 mod presentation;
 mod transport;
 
-//! Native DBusMenu presentation; no synchronous IPC or global coordinates.
 use crate::{
     menu_model::{MenuRow, RowWire},
     tray_backend::{API, PATH},

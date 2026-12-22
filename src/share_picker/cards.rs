@@ -13,6 +13,12 @@ pub(super) struct Card {
     resolution: gtk::Label,
 }
 
+impl Card {
+    pub(super) fn is_sensitive(&self) -> bool {
+        self.tile.is_sensitive()
+    }
+}
+
 impl Cards {
     pub(super) fn update(&self, live: &LiveSources) {
         for card in &self.cards {

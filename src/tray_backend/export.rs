@@ -1,8 +1,5 @@
 use super::*;
 
-fn fail(inv: gio::DBusMethodInvocation, message: &str) {
-    inv.return_dbus_error("org.mosaic.Error1.Failed", message);
-}
 pub(super) fn register_objects(state: &Shared) -> Result<Vec<gio::RegistrationId>, glib::Error> {
     let conn = state.borrow().conn.clone();
     let mut registrations = Vec::new();
