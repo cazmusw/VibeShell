@@ -3,6 +3,7 @@ use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
     path::PathBuf,
+    process::Command,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -63,4 +64,47 @@ fn refuses_unstructured_text_and_leaves_symlink_target_alone() {
     symlink(&other, path.join("events.log")).unwrap();
     assert!(journal.record("files", "open_failed", 4).is_err());
     assert_eq!(fs::read_to_string(other).unwrap(), "private");
+}
+
+#[test]
+fn session_cli_writes_and_reads_the_isolated_xdg_journal() {
+    let dir = Directory::new();
+    let root = dir.0.canonicalize().unwrap();
+    let state = root.join("state");
+    let home = root.join("home");
+    let log = state.join("mosaic").join("events.log");
+    let shellctl = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_shellctl"))
+            .args(args)
+            .env_clear()
+            .env("XDG_STATE_HOME", &state)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "shellctl {args:?}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+
+    assert_eq!(
+        shellctl(&["logs", "--path"]),
+        format!("{}\n", log.display()).into_bytes()
+    );
+    assert!(shellctl(&["logs"]).is_empty());
+    assert!(!log.exists());
+
+    shellctl(&["__session-event", "start", "0"]);
+    shellctl(&["__session-event", "ui_exit", "23"]);
+    let stored = fs::read(&log).unwrap();
+    assert_eq!(shellctl(&["logs"]), stored);
+    let text = String::from_utf8(stored).unwrap();
+    let events: Vec<_> = text
+        .lines()
+        .map(|line| line.splitn(4, '\t').nth(3).unwrap())
+        .collect();
+    assert_eq!(events, ["session\tstart\t0", "session\tui_exit\t23"]);
+    assert!(!home.exists(), "XDG state must take precedence over HOME");
 }
