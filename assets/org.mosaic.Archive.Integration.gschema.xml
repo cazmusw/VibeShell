@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.mosaic.Archive.Integration" path="/org/mosaic/archive/integration/">
+    <key name="file-actions" type="b"><default>true</default><summary>Show archive actions in Mosaic Files</summary></key>
+    <key name="prefer-mosaic" type="b"><default>false</default><summary>Open known archives in Mosaic instead of a different desktop default</summary></key>
+  </schema>
+</schemalist>

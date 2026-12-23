@@ -1,122 +1,96 @@
-#[path = "archives/dialog.rs"]
-mod dialog;
-#[path = "archives/viewer.rs"]
-mod viewer;
-
-use dialog::{dialog, error_dialog, job, prompt};
-use viewer::viewer;
-
-use crate::archive_io::{self, Error, Member};
+//! A small client for the independent archive application; no decoding or extraction in Files.
 use crate::locale::tr;
-use gtk::{gdk, gio, glib, pango, prelude::*};
-use mosaic_files::windows_launch;
-use mosaic_platform::diagnostics;
-use std::{
-    cell::RefCell,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use gtk::{glib, prelude::*};
+use std::path::{Path, PathBuf};
 
-pub type OpenCopies = Rc<RefCell<Vec<tempfile::TempDir>>>;
-
-pub fn is_zip(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
+/// A desktop opening hint. The archive worker identifies the format from bytes.
+pub fn suggested(path: &Path) -> bool {
+    let n = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    let ext = n.rsplit('.').next().unwrap_or("");
+    matches!(
+        ext,
+        "zip"
+            | "7z"
+            | "rar"
+            | "tar"
+            | "tgz"
+            | "tbz"
+            | "tbz2"
+            | "txz"
+            | "tzst"
+            | "gz"
+            | "bz2"
+            | "xz"
+            | "lz4"
+            | "zst"
+            | "cab"
+            | "cpio"
+            | "ar"
+            | "arj"
+            | "lzh"
+            | "lha"
+            | "iso"
+            | "wim"
+            | "deb"
+            | "rpm"
+            | "jar"
+            | "apk"
+    ) && n.contains('.')
+        || n.ends_with(".7z.001")
+        || n.ends_with(".zip.001")
 }
 
-pub fn create(
-    parent: &gtk::Window,
-    directory: &Path,
-    sources: Vec<PathBuf>,
-    refresh: impl Fn(&Path) + Clone + 'static,
-) {
-    let initial = match sources.as_slice() {
-        [source] => {
-            let mut basename = source.file_name().unwrap_or_default().to_owned();
-            basename.push(".zip");
-            directory.join(basename)
-        }
-        _ => directory.join("Архив.zip"),
-    };
-    prompt(
-        parent,
-        tr("Запаковать в ZIP"),
-        tr("Путь к новому архиву"),
-        &initial,
-        false,
-        move |parent, mut destination| {
-            if !is_zip(&destination) {
-                let mut path = destination.into_os_string();
-                path.push(".zip");
-                destination = path.into();
+pub fn launch(parent: &gtk::Window, route: &'static str, paths: Vec<PathBuf>) {
+    let parent = parent.downgrade();
+    glib::spawn_future_local(async move {
+        let launched = gtk::gio::spawn_blocking(move || {
+            let bin = std::env::current_exe()?.with_file_name("mosaic-archive");
+            let mut command = std::process::Command::new(bin);
+            if !route.is_empty() {
+                command.arg(route);
             }
-            let sources = sources.clone();
-            let refresh = refresh.clone();
-            let written = destination.clone();
-            job(
-                parent,
-                tr("Создание архива…"),
-                move |cancel| archive_io::pack(&sources, &destination, cancel),
-                move |parent, result| match result {
-                    Ok(()) => refresh(&written),
-                    Err(error) => error_dialog(parent, error),
-                },
-            );
-        },
-    );
+            // The terminator preserves filenames that start with '-'. No shell.
+            let mut child = command
+                .arg("--")
+                .args(paths)
+                .stdin(std::process::Stdio::null())
+                .spawn()?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok::<(), std::io::Error>(())
+        })
+        .await;
+        if let Some(parent) = parent.upgrade()
+            && let Ok(Err(e)) = launched
+        {
+            gtk::AlertDialog::builder()
+                .message(tr("Не удалось открыть архиватор"))
+                .detail(e.to_string())
+                .modal(true)
+                .build()
+                .show(Some(&parent));
+        }
+    });
 }
 
-pub fn unpack_to_folder(
-    parent: &gtk::Window,
-    archive: PathBuf,
-    ready: impl Fn(&Path) + Clone + 'static,
-) {
-    let initial = archive
-        .parent()
-        .unwrap_or_else(|| Path::new("/"))
-        .to_owned();
-    prompt(
-        parent,
-        tr("Распаковать ZIP"),
-        tr("Папка назначения"),
-        &initial,
-        true,
-        move |parent, directory| {
-            let archive = archive.clone();
-            let ready = ready.clone();
-            job(
-                parent,
-                tr("Распаковка архива…"),
-                move |cancel| archive_io::unpack(&archive, &directory, cancel),
-                move |parent, result| match result {
-                    Ok(path) => ready(&path),
-                    Err(error) => error_dialog(parent, error),
-                },
-            );
-        },
-    );
-}
-
-type ArchiveRefresh = Rc<dyn Fn(&Path)>;
-
-pub fn show(
-    parent: &gtk::Window,
-    path: PathBuf,
-    copies: OpenCopies,
-    refresh: impl Fn(&Path) + 'static,
-) {
-    let source = path.clone();
-    job(
-        parent,
-        tr("Чтение ZIP…"),
-        move |cancel| archive_io::list(&source, cancel),
-        move |parent, result| match result {
-            Ok(entries) => viewer(parent, path, entries, copies, Rc::new(refresh)),
-            Err(error) => error_dialog(parent, error),
-        },
-    );
-}
+pub const CREATE: &[(&str, &str)] = &[
+    ("Добавить в архив…", "--create"),
+    ("Создать ZIP…", "--create-zip"),
+    ("Создать 7z…", "--create-7z"),
+    ("Создать TAR.ZST…", "--create-tarzst"),
+    ("Создать отдельные архивы…", "--create-batch"),
+];
+pub const EXISTING: &[(&str, &str)] = &[
+    ("Открыть в архиваторе", ""),
+    ("Извлечь здесь…", "--extract-here"),
+    ("Извлечь в отдельную папку…", "--extract-folder"),
+    ("Извлечь в выбранную папку…", "--extract"),
+    ("Проверить архив", "--test"),
+    ("Конвертировать архив…", "--convert"),
+    ("Сведения об архиве", "--info"),
+];

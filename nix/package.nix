@@ -21,11 +21,27 @@ pkgs.rustPlatform.buildRustPackage {
   MOSAIC_WLR_RANDR = "${pkgs.wlr-randr}/bin/wlr-randr";
   MOSAIC_WORKSHOP_BROWSER = "${import ./workshop-browser.nix { inherit pkgs; }}/bin/mosaic-workshop-browser";
   MOSAIC_WALLPAPER_LIVE = "${import ./wallpaper-live.nix { inherit pkgs; }}/bin/mosaic-wallpaper-live";
+  MOSAIC_ARCHIVE_COMPONENTS = "libarchive ${(import ./archive-library.nix { inherit pkgs; }).version} (BSD); 7-Zip ${pkgs._7zz.version} (LGPL/BSD, free build); Python ${pkgs.python3.version} (PSF); Poppler ${pkgs.poppler-utils.version} (GPL); Info-ZIP ${pkgs.zip.version} (Info-ZIP); Bubblewrap ${pkgs.bubblewrap.version} (LGPL); BLAKE3 ${pkgs.b3sum.version} (CC0/Apache-2.0)";
+  MOSAIC_ARCHIVE_SEVENZIP = "1";
+  MOSAIC_ARCHIVE_SCHEMA_DIR = pkgs.runCommand "mosaic-archive-schemas" {} ''
+    mkdir -p $out
+    cp ${../assets/org.mosaic.Archive.Integration.gschema.xml} $out/org.mosaic.Archive.Integration.gschema.xml
+    ${pkgs.glib.dev}/bin/glib-compile-schemas --strict $out
+  '';
+  MOSAIC_ARCHIVE_WORKER = "${import ./archive-sandbox.nix { inherit pkgs; }}/bin/mosaic-archive-worker";
+  MOSAIC_ARCHIVE_CKSUM = "${pkgs.coreutils}/bin/cksum";
+  MOSAIC_ARCHIVE_B3SUM = "${pkgs.b3sum}/bin/b3sum";
+  MOSAIC_ARCHIVE_BENCHMARK = "${pkgs.writeShellScript "mosaic-archive-benchmark" ''
+    export MOSAIC_ARCHIVE_TIME=${pkgs.time}/bin/time
+    export MOSAIC_ARCHIVE_BSDTAR=${import ./archive-library.nix { inherit pkgs; }}/bin/bsdtar
+    export MOSAIC_ARCHIVE_7ZZ=${pkgs._7zz}/bin/7zz
+    exec ${pkgs.python3}/bin/python3 ${../scripts/archive-benchmark} "$@"
+  ''}";
   MOSAIC_FFMPEG = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg";
   MOSAIC_FFPROBE = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffprobe";
   MOSAIC_SWAYLOCK = "${pkgs.swaylock}/bin/swaylock";
-  buildFeatures = [ "mosaic-shell-tools/desktop" "mosaic-files/desktop" "mosaic-task-manager/desktop" ];
-  checkFeatures = [ "mosaic-shell-tools/desktop" "mosaic-files/desktop" "mosaic-task-manager/desktop" ];
+  buildFeatures = [ "mosaic-shell-tools/desktop" "mosaic-files/desktop" "mosaic-task-manager/desktop" "mosaic-archive/desktop" ];
+  checkFeatures = [ "mosaic-shell-tools/desktop" "mosaic-files/desktop" "mosaic-task-manager/desktop" "mosaic-archive/desktop" ];
   doCheck = withFixtures;
   postBuild = lib.optionalString withFixtures ''
     cargo build --offline --locked -p mosaic-shell-tools --features desktop --example tray-fixture --example desktop-drop-fixture --example wifi-fixture --example bluetooth-fixture --example brightness-fixture --example power-fixture --release --target ${pkgs.stdenv.hostPlatform.rust.rustcTarget}
@@ -55,6 +71,10 @@ pkgs.rustPlatform.buildRustPackage {
       --replace-fail 'Exec=mosaic-task-manager' "Exec=$out/bin/mosaic-task-manager"
     install -Dm644 assets/org.mosaic.Settings.desktop $out/share/applications/org.mosaic.Settings.desktop
     substituteInPlace $out/share/applications/org.mosaic.Settings.desktop --replace-fail 'Exec=mosaic-settings' "Exec=$out/bin/mosaic-settings"
+    install -Dm644 assets/org.mosaic.Archive.desktop $out/share/applications/org.mosaic.Archive.desktop
+    substituteInPlace $out/share/applications/org.mosaic.Archive.desktop --replace-fail 'Exec=mosaic-archive' "Exec=$out/bin/mosaic-archive"
+    install -Dm644 assets/org.mosaic.Archive.svg $out/share/icons/hicolor/scalable/apps/org.mosaic.Archive.svg
+    test -x $out/bin/mosaic-archive
     test -x $out/bin/mosaic-settings
     test -x $out/bin/mosaic-shell
     test -x $out/bin/mosaic-services

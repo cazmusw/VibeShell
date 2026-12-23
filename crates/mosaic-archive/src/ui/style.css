@@ -1,0 +1,22 @@
+.archive-main { background:var(--mosaic-canvas); color:var(--mosaic-text); }
+.archive-toolbar { padding:3px 6px; background:var(--mosaic-surface); border-bottom:1px solid var(--mosaic-line); }
+.archive-toolbar button { min-width:36px; padding:4px 7px; }
+.archive-toolbar label,.archive-status { font-size:0.92em; }
+.archive-nav { padding:4px 7px; }
+.archive-status { padding:3px 8px; border-top:1px solid var(--mosaic-line); }
+.archive-side { padding:8px; background:var(--mosaic-sidebar); }
+.archive-main columnview cell { padding:3px 6px; }
+.archive-main columnview.archive-compact cell { padding:0 4px; }
+.archive-main gridview child { padding:6px; }
+.archive-main :focus-visible { outline:3px solid var(--mosaic-focus); outline-offset:-3px; }
+.archive-main .archive-tab { padding:0 3px; }
+
+window.archive-frame headerbar, .archive-frame notebook > header { background:var(--mosaic-title); color:var(--mosaic-text); }
+.archive-frame headerbar button, .archive-frame notebook > header button, .archive-frame .archive-nav button, .archive-frame .archive-toolbar button, .archive-frame dropdown > button, .archive-frame menubar { background:var(--mosaic-surface); color:var(--mosaic-text); border-color:var(--mosaic-line); box-shadow:none; }
+.archive-frame button:disabled { color:var(--mosaic-secondary); opacity:0.6; }
+.archive-frame columnview header button { background:var(--mosaic-surface);color:var(--mosaic-text);border-color:var(--mosaic-line);box-shadow:none; }
+.archive-frame button:hover, .archive-frame columnview header button:hover { background:var(--mosaic-hover); }
+.archive-frame notebook tab:checked { color:var(--mosaic-text);box-shadow:inset 0 -2px var(--mosaic-accent); }
+.archive-frame .archive-toolbar button { min-width:36px;border:0; }
+.archive-frame notebook > header tabs tab:checked { background:var(--mosaic-selected); color:var(--mosaic-text); }
+.archive-frame notebook tab label { color:var(--mosaic-text);opacity:1; }

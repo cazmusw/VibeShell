@@ -1,0 +1,194 @@
+use super::*;
+use std::fs;
+
+fn file(path: &str, n: u64) -> EntryMeta {
+    EntryMeta {
+        path: path.into(),
+        directory: false,
+        size: Some(n),
+        mode: Some(0o644),
+        modified: Some(42),
+    }
+}
+fn put(s: &mut Staging, name: &str, bytes: &[u8]) -> io::Result<()> {
+    s.begin(file(name, bytes.len() as u64))?;
+    s.write_chunk(bytes)?;
+    s.end()
+}
+fn basic(root: &Path, p: Conflict) -> Staging {
+    Staging::new(root, None, p, false, Limits::default()).unwrap()
+}
+#[test]
+fn validators_do_not_reinterpret_paths_or_metatypes() {
+    for s in [
+        "",
+        "/",
+        "../other",
+        "x/../y",
+        "x//y",
+        "./a",
+        "C:/sample",
+        "dir\\sample",
+        "x\ny",
+    ] {
+        assert!(validate_name(s, 64).is_err(), "{s:?}");
+    }
+    assert!(validate_name("folder/readme.txt", 64).is_ok());
+    assert!(validate_name("a/b/c", 2).is_err());
+}
+#[test]
+fn measures_actual_bytes_and_never_partially_publishes_on_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let limits = Limits {
+        max_bytes: 3,
+        max_file_bytes: 3,
+        ..Limits::default()
+    };
+    {
+        let mut s = Staging::new(root.path(), Some("new"), Conflict::Ask, false, limits).unwrap();
+        s.begin(EntryMeta {
+            size: None,
+            ..file("note", 0)
+        })
+        .unwrap();
+        s.write_chunk(b"ok").unwrap();
+        assert!(s.write_chunk(b"!!").is_err());
+    }
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+}
+#[test]
+fn ask_conflict_preserves_existing_and_publishes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("b"), b"before").unwrap();
+    let mut s = basic(tmp.path(), Conflict::Ask);
+    put(&mut s, "a", b"new").unwrap();
+    put(&mut s, "b", b"new").unwrap();
+    assert_eq!(s.commit().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+    assert!(!tmp.path().join("a").exists());
+    assert_eq!(fs::read(tmp.path().join("b")).unwrap(), b"before");
+}
+#[test]
+fn rename_both_policies_preserve_contents() {
+    for (policy, incoming, old) in [
+        (Conflict::RenameIncoming, "note (2).txt", "note.txt"),
+        (Conflict::RenameExisting, "note.txt", "note (2).txt"),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("note.txt"), b"old").unwrap();
+        let mut s = basic(tmp.path(), policy);
+        put(&mut s, "note.txt", b"new").unwrap();
+        s.commit().unwrap();
+        assert_eq!(fs::read(tmp.path().join(incoming)).unwrap(), b"new");
+        assert_eq!(fs::read(tmp.path().join(old)).unwrap(), b"old");
+    }
+}
+#[test]
+fn skips_or_replaces_only_by_policy_and_keeps_source_identity() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("source.zip");
+    fs::write(&p, b"original").unwrap();
+    for policy in [Conflict::Skip, Conflict::Newer] {
+        let mut s = basic(tmp.path(), policy);
+        put(&mut s, "source.zip", b"new").unwrap();
+        s.commit().unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"original");
+    }
+    let mut s = basic(tmp.path(), Conflict::Replace);
+    s.protect_source(&p).unwrap();
+    put(&mut s, "source.zip", b"new").unwrap();
+    assert!(s.commit().is_err());
+    assert_eq!(fs::read(&p).unwrap(), b"original");
+    let mut s = basic(tmp.path(), Conflict::Replace);
+    put(&mut s, "source.zip", b"new").unwrap();
+    s.commit().unwrap();
+    assert_eq!(fs::read(&p).unwrap(), b"new");
+}
+#[test]
+fn rejects_implied_directories_as_soon_as_inode_budget_is_exhausted() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = Staging::new(
+        t.path(),
+        Some("new"),
+        Conflict::Ask,
+        false,
+        Limits {
+            max_entries: 2,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    assert!(s.begin(file("one/two/note", 0)).is_err());
+    assert!(s.commit().is_err());
+    assert!(fs::read_dir(t.path()).unwrap().next().is_none());
+}
+#[test]
+fn cancellation_before_publish_preserves_exclusive_staging() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = basic(t.path(), Conflict::Ask);
+    put(&mut s, "note.txt", b"x").unwrap();
+    assert_eq!(
+        s.commit_with(&AtomicBool::new(true)).unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 0);
+}
+#[test]
+fn selected_directory_is_published_whole_with_safe_metadata() {
+    let t = tempfile::tempdir().unwrap();
+    let mut s = Staging::new(
+        t.path(),
+        Some("unpacked"),
+        Conflict::Ask,
+        false,
+        Limits::default(),
+    )
+    .unwrap();
+    s.preserve_permissions = true;
+    s.begin(EntryMeta {
+        path: "d".into(),
+        directory: true,
+        size: Some(0),
+        mode: Some(0o7777),
+        modified: Some(40),
+    })
+    .unwrap();
+    s.end().unwrap();
+    s.begin(EntryMeta {
+        mode: Some(0o6755),
+        ..file("d/f", 1)
+    })
+    .unwrap();
+    s.write_chunk(b"x").unwrap();
+    s.end().unwrap();
+    assert!(!t.path().join("unpacked").exists());
+    let path = s.commit().unwrap();
+    let m = fs::metadata(path.join("d/f")).unwrap();
+    assert_eq!(m.mode() & 0o7777, 0o755);
+    assert_eq!(m.mtime(), 42);
+    assert_eq!(fs::metadata(path.join("d")).unwrap().mtime(), 40);
+}
+
+#[test]
+fn normal_write_failure_mid_merge_undoes_already_replaced_data() {
+    // No hostile files: an ordinary directory permits reading but not new children.
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let locked = tmp.path().join("z");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+    let old = tmp.path().join("a.txt");
+    fs::write(&old, b"original bytes").unwrap();
+    let mut s = basic(tmp.path(), Conflict::Replace);
+    put(&mut s, "a.txt", b"replacement").unwrap();
+    put(&mut s, "z/note.txt", b"second regular entry").unwrap();
+    assert_eq!(
+        s.commit().unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(fs::read(old).unwrap(), b"original bytes");
+    assert!(!locked.join("note.txt").exists());
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+}

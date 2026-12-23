@@ -9,8 +9,7 @@ pub(super) enum ItemAction {
     OpenTab,
     OpenWindow,
     Terminal,
-    Pack,
-    Unpack,
+    Archive(&'static str),
     OpenAsAdministrator,
     ToggleBookmark,
     CopyPath,
@@ -30,8 +29,7 @@ impl ItemAction {
                 | Self::OpenAsAdministrator
                 | Self::ToggleBookmark
                 | Self::Wallpaper
-                | Self::Pack
-                | Self::Unpack
+                | Self::Archive(_)
         )
     }
 
@@ -41,8 +39,7 @@ impl ItemAction {
             Self::OpenTab => "tab-new-symbolic",
             Self::OpenWindow => "window-new-symbolic",
             Self::Terminal => "utilities-terminal-symbolic",
-            Self::Pack => "package-x-generic-symbolic",
-            Self::Unpack => "folder-download-symbolic",
+            Self::Archive(_) => "package-x-generic-symbolic",
             Self::OpenAsAdministrator => "changes-prevent-symbolic",
             Self::ToggleBookmark => "bookmark-new-symbolic",
             Self::CopyPath | Self::Command(Command::Clip(Kind::Copy)) => "edit-copy-symbolic",
@@ -109,7 +106,7 @@ impl Tab {
             .as_ref()
             .filter(|(_, folder)| !folder)
             .and_then(|(file, _)| file.path())
-            .is_some_and(|path| archives::is_zip(&path));
+            .is_some_and(|path| archives::suggested(&path));
         let single_archive = archive && self.selection.selection().size() == 1;
         let pinned = local_folder
             .as_deref()
@@ -221,8 +218,6 @@ impl Tab {
                     ItemAction::ToggleBookmark,
                     local_folder.is_some() && self.selection.selection().size() == 1,
                 ),
-                ("Запаковать…", ItemAction::Pack, local_directory.is_some()),
-                ("Распаковать…", ItemAction::Unpack, single_archive),
                 (
                     "Открыть с правами администратора…",
                     ItemAction::OpenAsAdministrator,
@@ -317,6 +312,38 @@ impl Tab {
                 });
                 strip.as_ref().unwrap_or(&menu).append(&action);
             }
+        }
+        if position.is_some()
+            && local_directory.is_some()
+            && mosaic_files::archive_integration::file_actions()
+        {
+            let sub = gtk::MenuButton::builder()
+                .label(tr("Архивация"))
+                .direction(gtk::ArrowType::Right)
+                .build();
+            sub.add_css_class("flat");
+            let body = gtk::Box::new(gtk::Orientation::Vertical, 1);
+            let one_file = single && item.as_ref().is_some_and(|(_, dir)| !dir);
+            for (label, route) in archives::CREATE.iter().chain(
+                archives::EXISTING
+                    .iter()
+                    .filter(|(_, r)| single_archive || (one_file && r.is_empty())),
+            ) {
+                let button = gtk::Button::with_label(tr(label));
+                button.add_css_class("flat");
+                let weak = Rc::downgrade(self);
+                button.connect_clicked(move |_| {
+                    if let Some(tab) = weak.upgrade() {
+                        tab.close_context_menu();
+                        tab.run_item_action(position, ItemAction::Archive(route));
+                    }
+                });
+                body.append(&button);
+            }
+            let more = gtk::Popover::new();
+            more.set_child(Some(&body));
+            sub.set_popover(Some(&more));
+            menu.append(&sub);
         }
         let popup = gtk::Popover::new();
         popup.add_css_class("files-context-menu");

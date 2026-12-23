@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Application
+Name=Mosaic Archive Manager
+Name[ru]=Архиватор Mosaic
+GenericName=Archive Manager
+GenericName[ru]=Менеджер архивов
+Comment=Browse, create and extract archives
+Comment[ru]=Просмотр, создание и распаковка архивов
+Keywords=zip;7z;tar;archive;extract;compress;backup;
+Keywords[ru]=архив;распаковка;сжатие;извлечение;резервная копия;
+Exec=mosaic-archive -- %F
+Icon=org.mosaic.Archive
+StartupNotify=true
+Terminal=false
+Categories=Utility;Archiving;Compression;GTK;
+MimeType=application/zip;application/x-7z-compressed;application/x-tar;application/x-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/gzip;application/x-bzip2;application/x-xz;application/zstd;application/vnd.rar;application/x-rar;application/x-cpio;application/x-archive;
+Actions=Create;Operations;
+
+[Desktop Action Create]
+Name=Create an archive
+Name[ru]=Создать архив
+Exec=mosaic-archive --create
+
+[Desktop Action Operations]
+Name=Archive operations
+Name[ru]=Операции с архивами
+Exec=mosaic-archive --operations

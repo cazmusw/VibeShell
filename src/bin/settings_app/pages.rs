@@ -77,6 +77,73 @@ impl Center {
         let t = |a: &'static str, b: &'static str| self.t(a, b);
         self.extended_page(p.id);
         match p.id {
+            "archive" => {
+                if let Some(prefs) = mosaic_files::archive_integration::preferences() {
+                    for (key, label, hint) in [
+                        (
+                            "file-actions",
+                            t(
+                                "Команды архивации в Mosaic Files",
+                                "Archive actions in Mosaic Files",
+                            ),
+                            t(
+                                "Добавляет подменю для выделенных файлов.",
+                                "Adds a submenu for the selected files.",
+                            ),
+                        ),
+                        (
+                            "prefer-mosaic",
+                            t(
+                                "Открывать архивы в Mosaic",
+                                "Prefer Mosaic when opening archives",
+                            ),
+                            t(
+                                "Только в Проводнике Mosaic. Системные ассоциации не изменяются.",
+                                "Only affects Mosaic Files. System-wide MIME defaults are not changed.",
+                            ),
+                        ),
+                    ] {
+                        let row = widgets::card(label, hint);
+                        let toggle = gtk::Switch::builder().halign(gtk::Align::Start).build();
+                        toggle.update_property(&[gtk::accessible::Property::Label(label)]);
+                        prefs.bind(key, &toggle, "active").build();
+                        row.append(&toggle);
+                        self.items.append(&row);
+                    }
+                }
+
+                self.open_action(
+                    t(
+                        "Настройки архиватора и профили сжатия",
+                        "Archive preferences and compression profiles",
+                    ),
+                    "mosaic-archive",
+                    &["--settings"],
+                );
+                self.open_action(
+                    t("Очередь архивных операций", "Archive operation queue"),
+                    "mosaic-archive",
+                    &["--operations"],
+                );
+                self.link(
+                    "defaults",
+                    t("Ассоциации файлов", "File associations"),
+                    t(
+                        "Выбор приложения изменяется только по вашей команде.",
+                        "Default applications change only when you choose one.",
+                    ),
+                    None,
+                );
+                self.link(
+                    "theme",
+                    t("Тема и системный акцент", "Theme and system accent"),
+                    t(
+                        "Общие параметры оформления Mosaic",
+                        "Appearance shared by Mosaic applications",
+                    ),
+                    None,
+                );
+            }
             "display" => {
                 self.displays();
                 self.open_action(

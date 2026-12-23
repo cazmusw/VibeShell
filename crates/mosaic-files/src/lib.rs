@@ -4,6 +4,8 @@
 use mosaic_platform::diagnostics;
 
 #[cfg(feature = "file-ui")]
+pub mod archive_integration;
+#[cfg(feature = "file-ui")]
 pub mod file_actions;
 #[cfg(feature = "file-ui")]
 pub mod file_clipboard;

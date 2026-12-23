@@ -16,6 +16,7 @@
       desktopFast = import ./nix/package.nix { inherit pkgs lib src system; withFixtures = false; };
       platform = import ./nix/platform-checks.nix { inherit pkgs lib src system tools; };
       verifyDesktop = import ./nix/verify-desktop.nix { inherit pkgs src; desktop = desktopFast; layerProbe = platform.packages.layer-smoke; labwc = platform.packages.labwc-headless; };
+      verifyArchive = import ./nix/verify-archive.nix { inherit pkgs src; desktop = desktopFast; labwc = platform.packages.labwc-headless; };
       homeConfig = home-manager.lib.homeManagerConfiguration {
         inherit pkgs;
         modules = [ self.homeManagerModules.default {
@@ -28,7 +29,11 @@
       };
     in {
       packages.${system} = platform.packages // { default = tools; shellctl = tools; desktop-fast = desktopFast; };
-      apps.${system}.verify-desktop = { type = "app"; program = "${verifyDesktop}/bin/mosaic-verify-desktop"; };
+      apps.${system} = {
+        verify-desktop = { type = "app"; program = "${verifyDesktop}/bin/mosaic-verify-desktop"; };
+        archive-manager = { type = "app"; program = "${desktopFast}/bin/mosaic-archive"; };
+        verify-archive = { type = "app"; program = "${verifyArchive}/bin/mosaic-verify-archive"; };
+      };
       checks.${system} = platform.checks // { home-manager = homeConfig.activationPackage; };
       homeManagerModules.default = { config, lib, pkgs, ... }: import ./nix/home-manager.nix { inherit config lib pkgs; defaultPackage = tools; };
       devShells.${system}.default = pkgs.mkShell {

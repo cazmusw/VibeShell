@@ -1,0 +1,623 @@
+use super::{
+    commands, customize,
+    data::{Index, Item, Source, clean, parent},
+    shell::{Tab, Window},
+    tr,
+};
+use gtk::{gio, glib, prelude::*};
+use mosaic_archive::backend::{AddMode, Change};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+pub fn wire(w: &Rc<Window>) {
+    for c in commands::COMMANDS {
+        let weak = Rc::downgrade(w);
+        let id = c.0;
+        let a = gio::SimpleAction::new(id, None);
+        a.connect_activate(move |_, _| {
+            if let Some(w) = weak.upgrade() {
+                run(&w, id)
+            }
+        });
+        w.win.add_action(&a);
+    }
+}
+pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) {
+    let archive = ix.is_some_and(|i| !i.directory);
+    let writable = archive && ix.is_some_and(|i| i.update);
+    let named = t.source.borrow().is_some();
+    let single = rows.len() == 1 && !rows[0].folder;
+    let path = t.source.borrow().as_ref().is_some_and(|s| s.temp.is_none());
+    let can_back = t.nav.borrow().can_back();
+    let can_fwd = t.nav.borrow().can_next();
+    for c in commands::COMMANDS {
+        let (ok, reason) = match c.0 {
+            "add" | "paste" | "mkdir" | "sync" => (
+                writable,
+                tr(
+                    "Требуется редактируемый архив",
+                    "Requires a writable archive",
+                ),
+            ),
+            "remove" => (
+                writable && !rows.is_empty(),
+                tr(
+                    "Выберите записи в редактируемом архиве",
+                    "Select entries in a writable archive",
+                ),
+            ),
+            "rename" => (
+                writable && single && rows[0].id.is_some(),
+                tr(
+                    "Выберите один файл в редактируемом архиве",
+                    "Select one file in a writable archive",
+                ),
+            ),
+            "drag-copy" => (
+                archive
+                    && single
+                    && rows[0].kind == "file"
+                    && rows[0].encrypted != Some(true)
+                    && rows[0].size.is_some_and(|s| s <= 32 * 1024 * 1024),
+                tr(
+                    "Выберите один незашифрованный обычный файл до 32 МиБ",
+                    "Select one unencrypted regular member of known size up to 32 MiB",
+                ),
+            ),
+            "preview" | "edit" | "copy-member" => (
+                archive && single,
+                tr("Выберите один файл архива", "Select one archived file"),
+            ),
+            "extract" | "test" | "advanced" | "convert" | "compare" | "checksum" => (
+                archive,
+                tr("Сначала откройте архив", "Open an archive first"),
+            ),
+            "repair" => (
+                named && !ix.is_some_and(|i| i.directory),
+                tr("Выберите исходный архив", "Select an archive"),
+            ),
+            "unlock" | "info" | "refresh" | "copy-address" | "detach" => {
+                (named, tr("Нет открытого расположения", "No location open"))
+            }
+            "bookmark" => (
+                named && path,
+                tr(
+                    "Временные копии нельзя сохранить в избранном",
+                    "Temporary archives cannot be bookmarked",
+                ),
+            ),
+            "copy" => (!rows.is_empty(), tr("Нет выделения", "Nothing selected")),
+            "root" | "up" => (
+                !t.nav.borrow().at.is_empty(),
+                tr("Уже в корне", "Already at root"),
+            ),
+            "back" => (can_back, tr("Нет предыдущего пути", "No previous path")),
+            "forward" => (can_fwd, tr("Нет следующего пути", "No next path")),
+            "reopen" => (
+                !w.closed.borrow().is_empty(),
+                tr("Нет закрытых вкладок", "No closed tabs"),
+            ),
+            "next-tab" | "prev-tab" => (
+                w.notebook.n_pages() > 1,
+                tr("Открыта одна вкладка", "One tab open"),
+            ),
+            _ => (true, ""),
+        };
+        if let Some(a) = w.win.lookup_action(c.0).and_downcast::<gio::SimpleAction>() {
+            a.set_enabled(ok);
+        }
+        let mut widget = w.toolbar.first_child();
+        while let Some(v) = widget {
+            widget = v.next_sibling();
+            if let Some(b) = v.downcast_ref::<gtk::Button>()
+                && b.action_name().as_deref() == Some(&format!("win.{}", c.0))
+            {
+                b.set_tooltip_text(Some(if ok { commands::title(c.0) } else { reason }));
+            }
+        }
+    }
+}
+pub fn tool(w: &Rc<Window>, key: &str, member: Option<PathBuf>) {
+    let t = w.current();
+    let src = t
+        .as_ref()
+        .and_then(|t| {
+            t.source
+                .borrow()
+                .as_ref()
+                .map(|s| (s.file.clone(), s.depth, s.label.clone()))
+        })
+        .unwrap_or_default();
+    if let Some(m) = &member
+        && t.as_ref()
+            .and_then(|t| t.index.borrow().clone())
+            .is_some_and(|ix| {
+                ix.items
+                    .iter()
+                    .filter(|r| Path::new(&r.path) == m)
+                    .take(2)
+                    .count()
+                    > 1
+            })
+    {
+        w.notice(tr(
+            "У нескольких записей одинаковый путь. Выберите извлечение по идентификатору.",
+            "Several entries share this name. Extract the selected entry by ID instead.",
+        ));
+        return;
+    }
+    let weak = Rc::downgrade(w);
+    let depth = src.1;
+    let base = src.2;
+    mosaic_archive::tools_ui::show(
+        w.base(),
+        &src.0,
+        member.as_deref(),
+        key,
+        depth,
+        move |tmp, file, label| {
+            if let Some(w) = weak.upgrade() {
+                w.open(Source {
+                    file,
+                    label: format!("{base} › {label}"),
+                    depth: depth + 1,
+                    temp: Some(tmp),
+                });
+            }
+        },
+    );
+}
+fn selected_ids(w: &Window) -> Vec<u64> {
+    let sel = w.table.selected();
+    let Some(ix) = w.current().and_then(|t| t.index.borrow().clone()) else {
+        return vec![];
+    };
+    let mut ids = std::collections::BTreeSet::new();
+    let folders = sel
+        .iter()
+        .filter(|e| e.folder)
+        .map(|e| format!("{}/", clean(&e.path)))
+        .collect::<Vec<_>>();
+    for i in &sel {
+        ids.extend(i.id)
+    }
+    if !folders.is_empty() {
+        for e in &ix.items {
+            if e.id.is_some() && folders.iter().any(|d| clean(&e.path).starts_with(d)) {
+                ids.extend(e.id)
+            }
+        }
+    }
+    ids.into_iter().collect()
+}
+pub fn picks(w: &Rc<Window>, folder: bool, done: impl FnOnce(&Rc<Window>, Vec<PathBuf>) + 'static) {
+    let win = w.win.clone();
+    let weak = Rc::downgrade(w);
+    glib::spawn_future_local(async move {
+        let dialog = gtk::FileDialog::new();
+        let paths = if folder {
+            dialog
+                .select_folder_future(Some(&win))
+                .await
+                .map(|f| f.path().into_iter().collect())
+        } else {
+            dialog.open_multiple_future(Some(&win)).await.map(|m| {
+                m.iter::<gio::File>()
+                    .flatten()
+                    .filter_map(|f| f.path())
+                    .collect::<Vec<_>>()
+            })
+        };
+        if let (Some(w), Ok(p)) = (weak.upgrade(), paths)
+            && !p.is_empty()
+        {
+            done(&w, p);
+        }
+    });
+}
+pub fn alert(w: &Window, title: &str, text: &str) {
+    gtk::AlertDialog::builder()
+        .message(title)
+        .detail(text)
+        .build()
+        .show(Some(w.base()));
+}
+pub fn confirm(
+    w: &Rc<Window>,
+    title: &str,
+    details: &str,
+    done: impl FnOnce(&Rc<Window>) + 'static,
+) {
+    let win = w.win.clone();
+    let weak = Rc::downgrade(w);
+    let dlg = gtk::AlertDialog::builder()
+        .message(title)
+        .detail(details)
+        .buttons([tr("Отмена", "Cancel"), tr("Продолжить", "Continue")])
+        .cancel_button(0)
+        .default_button(0)
+        .build();
+    glib::spawn_future_local(async move {
+        if dlg.choose_future(Some(&win)).await == Ok(1)
+            && let Some(w) = weak.upgrade()
+        {
+            done(&w);
+        }
+    });
+}
+pub(super) fn identity(w: &Window) -> Option<(Rc<Tab>, PathBuf, Arc<Index>)> {
+    let t = w.current()?;
+    let f = t.source.borrow().as_ref()?.file.clone();
+    let i = t.index.borrow().clone()?;
+    i.update.then_some((t, f, i))
+}
+pub(super) fn update(w: &Rc<Window>, snapshot: (Rc<Tab>, PathBuf, Arc<Index>), change: Change) {
+    let (t, f, i) = snapshot;
+    if !t
+        .index
+        .borrow()
+        .as_ref()
+        .is_some_and(|ix| Arc::ptr_eq(ix, &i))
+        || !i.matches(&f)
+    {
+        w.notice(tr(
+            "Архив изменился. Обновите список и повторите выбор.",
+            "The archive changed. Refresh and select the entries again.",
+        ));
+        return;
+    }
+    let weak = Rc::downgrade(w);
+    let tt = Rc::downgrade(&t);
+    let dialogs = w.app().dialogs.clone();
+    let display = f
+        .file_name()
+        .unwrap_or(f.as_os_str())
+        .to_string_lossy()
+        .into_owned();
+    let worker = Arc::new(move |ctx: &mosaic_archive::scheduler::Context| {
+        if !i.matches(&f) {
+            return Err(std::io::Error::other(tr(
+                "Архив изменился",
+                "Archive changed",
+            )));
+        }
+        mosaic_archive::backend::update(&f, &change, None, &ctx.cancel, &mut |n| {
+            ctx.progress(n, None, 0, None)
+        })
+    });
+    match dialogs.enqueue(
+        mosaic_archive::scheduler::Kind::Update,
+        &display,
+        worker,
+        false,
+    ) {
+        Ok(id) => {
+            glib::timeout_add_local(std::time::Duration::from_millis(330), move || {
+                let Some(w) = weak.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                if let Some(j) = dialogs.scheduler.list().into_iter().find(|j| j.id == id) {
+                    if j.status.active() {
+                        return glib::ControlFlow::Continue;
+                    }
+                    if j.status == mosaic_archive::scheduler::Status::Completed {
+                        if let Some(t) = tt.upgrade() {
+                            w.load(&t)
+                        }
+                    } else if let Some(e) = j.message {
+                        w.notice(&e)
+                    }
+                }
+                glib::ControlFlow::Break
+            });
+        }
+        Err(e) => w.notice(&e.to_string()),
+    }
+}
+pub fn add_files(w: &Rc<Window>, paths: Vec<PathBuf>) {
+    let Some(s) = identity(w) else { return };
+    let detail = format!(
+        "{}: {}\n{}\n{}",
+        tr("Количество источников", "Source count"),
+        paths.len(),
+        s.1.display(),
+        tr(
+            "В корень архива будут добавлены только новые пути. Существующие записи не заменяются.",
+            "Only new paths will be added to the archive root. Existing members are not replaced."
+        )
+    );
+    confirm(w, commands::title("add"), &detail, move |w| {
+        update(
+            w,
+            s,
+            Change::Add {
+                sources: paths,
+                mode: AddMode::OnlyNew,
+            },
+        )
+    });
+}
+pub fn run(w: &Rc<Window>, id: &str) {
+    let app = w.app();
+    let d = &app.dialogs;
+    let path = w.file();
+    let files = path.clone().into_iter().collect::<Vec<_>>();
+    let tab = w.current();
+    match id {
+        "open" | "open-folder" => picks(w, id == "open-folder", |w, pp| {
+            for p in pp {
+                w.open(Source::plain(p));
+            }
+        }),
+        "unlock" => {
+            if let Some(t) = tab {
+                customize::password(w, t);
+            }
+        }
+        "new-tab" => {
+            w.new_tab(None);
+        }
+        "close" => w.close_tab(true),
+        "reopen" => {
+            let p = w.closed.borrow_mut().pop();
+            if let Some(p) = p {
+                w.open(Source::plain(p));
+            }
+        }
+        "detach" => {
+            if let Some(t) = tab
+                && let Some(s) = t.source.take()
+            {
+                let dest = app.window(true);
+                dest.open(s);
+                w.close_tab(false);
+            }
+        }
+        "next-tab" => w.notebook.next_page(),
+        "prev-tab" => w.notebook.prev_page(),
+        "exit" => w.win.close(),
+        "create" => d.create(w.base(), vec![]),
+        "wizard" => d.wizard(w.base(), vec![]),
+        "profiles" => d.profiles(w.base()),
+        "jobs" => d.show_jobs(w.base()),
+        "settings" => d.settings(w.base()),
+        "extract" => {
+            let ids = selected_ids(w);
+            if !w.table.selected().is_empty() && ids.is_empty() {
+                w.notice(tr("Нет извлекаемых записей", "No extractable entries"));
+            } else {
+                d.extract(w.base(), files, ids);
+            }
+        }
+        "test" => d.test(w.base(), files),
+        "repair" => {
+            if let Some(p) = path {
+                d.repair(w.base(), p);
+            }
+        }
+        "batch" => d.batch(w.base(), vec![]),
+        "batch-extract" => picks(w, false, |w, pp| {
+            w.app().dialogs.extract(w.base(), pp, vec![])
+        }),
+        "preview" | "edit" | "copy-member" => tool(
+            w,
+            id,
+            w.table.selected().first().map(|r| r.path.clone().into()),
+        ),
+        "advanced" => tool(w, "find", None),
+        "benchmark" | "convert" | "compare" => tool(w, id, None),
+        "checksum" => tool(
+            w,
+            id,
+            w.table
+                .selected()
+                .first()
+                .filter(|r| !r.folder)
+                .map(|r| r.path.clone().into()),
+        ),
+        "refresh" => {
+            if let Some(t) = tab {
+                w.load(&t);
+            }
+        }
+        "find" => {
+            w.search.grab_focus();
+        }
+        "address" => {
+            w.address.set_visible(true);
+            w.address.grab_focus();
+            w.address.select_region(0, -1);
+        }
+        "up" | "root" | "back" | "forward" => {
+            if let Some(t) = tab {
+                match id {
+                    "back" => t.nav.borrow_mut().prev(),
+                    "forward" => t.nav.borrow_mut().forward(),
+                    _ => {
+                        let at = t.nav.borrow().at.clone();
+                        t.nav.borrow_mut().go(if id == "root" {
+                            String::new()
+                        } else {
+                            parent(&at).into()
+                        });
+                    }
+                }
+                w.show_tab();
+            }
+        }
+        "select-all" => {
+            w.table.sel.select_all();
+        }
+        "copy" => {
+            let text = w
+                .table
+                .selected()
+                .iter()
+                .map(|e| e.path.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !text.is_empty() {
+                w.win.clipboard().set_text(&text);
+            }
+        }
+        "copy-address" => {
+            if let (Some(t), Some(p)) = (tab, path) {
+                w.win
+                    .clipboard()
+                    .set_text(&format!("{}!/{}", p.display(), t.nav.borrow().at));
+            }
+        }
+        "paste" => {
+            let weak = Rc::downgrade(w);
+            let clip = w.win.clipboard();
+            glib::spawn_future_local(async move {
+                let pp = clip
+                    .read_value_future(gtk::gdk::FileList::static_type(), glib::Priority::DEFAULT)
+                    .await
+                    .ok()
+                    .and_then(|v| v.get::<gtk::gdk::FileList>().ok())
+                    .map(|l| {
+                        l.files()
+                            .iter()
+                            .filter_map(|f| f.path())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if let Some(w) = weak.upgrade() {
+                    if pp.is_empty() {
+                        w.notice(tr(
+                            "В буфере нет локальных файлов",
+                            "Clipboard contains no local files",
+                        ));
+                    } else {
+                        add_files(&w, pp);
+                    }
+                }
+            });
+        }
+        "add" => picks(w, false, add_files),
+        "drag-copy" => super::drag::show(w),
+        "sync" => super::sync::open(w),
+        "mkdir" => {
+            if let Some(s) = identity(w) {
+                let base = s.0.nav.borrow().at.clone();
+                customize::prompt(w, commands::title("mkdir"), "", move |w, name| {
+                    if name.trim().is_empty() || name.contains('/') || name == "." || name == ".." {
+                        w.notice(tr("Укажите одно имя папки.", "Enter one folder name."));
+                        return;
+                    }
+                    let path = if base.is_empty() {
+                        name
+                    } else {
+                        format!("{base}/{name}")
+                    };
+                    update(w, s, Change::NewFolder { path });
+                });
+            }
+        }
+
+        "remove" => {
+            if let Some(s) = identity(w) {
+                let ids = selected_ids(w);
+                if ids.is_empty() {
+                    return;
+                }
+                let msg = format!(
+                    "{}: {}\n{}",
+                    tr("Записей к удалению", "Members to remove"),
+                    ids.len(),
+                    s.1.display()
+                );
+                confirm(w, commands::title(id), &msg, move |w| {
+                    update(w, s, Change::Remove { ids })
+                });
+            }
+        }
+        "rename" => {
+            if let (Some(s), Some(r)) = (identity(w), w.table.selected().first())
+                && let Some(id) = r.id
+            {
+                let old = r.path.clone();
+                customize::prompt(w, commands::title("rename"), &r.path, move |w, new_path| {
+                    if !new_path.is_empty() && new_path != old {
+                        update(w, s, Change::Rename { id, new_path });
+                    }
+                });
+            }
+        }
+        "bookmark" => {
+            if let Some(p) = path {
+                let mut prefs = app.prefs.borrow_mut();
+                if !prefs.favorites.contains(&p) {
+                    prefs.favorites.push(p);
+                }
+                drop(prefs);
+                app.save();
+                w.notice(tr(
+                    "Расположение добавлено в избранное",
+                    "Location added to favorites",
+                ));
+            }
+        }
+        "favorites" | "recent" => customize::locations(w, id == "recent"),
+        "tree" | "details" | "info" => {
+            let mut p = app.prefs.borrow_mut();
+            if id == "tree" {
+                p.tree = !p.tree;
+            } else if id == "info" {
+                p.details = true;
+            } else {
+                p.details = !p.details;
+            }
+            drop(p);
+            app.save();
+            w.render();
+        }
+        "interface" => customize::show(w),
+        "help" => alert(
+            w,
+            commands::title(id),
+            tr(
+                "Ctrl+O открывает архив, Ctrl+N создаёт новый. Двойной щелчок открывает папку или безопасный просмотр файла. Ctrl+F фильтрует текущую ветвь; расширенный поиск доступен в меню «Команды». Изменения подтверждаются и публикуются сразу: вручную сохранять архив не требуется.",
+                "Ctrl+O opens an archive; Ctrl+N creates one. Double-click to enter a folder or preview a file. Ctrl+F filters the current branch; use Commands for advanced search. Confirmed edits are published directly; no separate Save is required.",
+            ),
+        ),
+        "formats" => customize::formats(w),
+        "about" => {
+            gtk::AboutDialog::builder()
+                .transient_for(w.base())
+                .modal(true)
+                .program_name("Mosaic Archive Manager")
+                .version(env!("CARGO_PKG_VERSION"))
+                .comments(tr(
+                    "Нативный архиватор Mosaic для Linux.",
+                    "Native Mosaic archive manager for Linux.",
+                ))
+                .build()
+                .present();
+        }
+        "look" | "associations" => {
+            let route = if id == "look" {
+                "appearance"
+            } else {
+                "file-types"
+            };
+            // Use the sibling belonging to this exact Mosaic installation, not an arbitrary PATH entry.
+            if let Err(e) = std::env::current_exe().and_then(|exe| {
+                let mut child = std::process::Command::new(exe.with_file_name("mosaic-settings"))
+                    .args(["--page", route])
+                    .stdin(std::process::Stdio::null())
+                    .spawn()?;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                Ok(())
+            }) {
+                w.notice(&e.to_string());
+            }
+        }
+        _ => {}
+    }
+}

@@ -100,9 +100,8 @@ impl Tab {
                     );
                 }
             }
-            ItemAction::Pack => {
+            ItemAction::Archive(route) => {
                 if let Some(parent) = self.parent_window()
-                    && let Some(directory) = self.directory().path()
                     && let Some(sources) = self
                         .selected_files()
                         .iter()
@@ -110,14 +109,7 @@ impl Tab {
                         .collect::<Option<Vec<_>>>()
                     && !sources.is_empty()
                 {
-                    archives::create(&parent, &directory, sources, self.archive_refresh());
-                }
-            }
-            ItemAction::Unpack => {
-                if let Some((file, false)) =
-                    position.and_then(|position| self.entry_target(position))
-                {
-                    self.open_file_with_unpack(file, true);
+                    archives::launch(&parent, route, sources);
                 }
             }
             ItemAction::OpenAsAdministrator => {

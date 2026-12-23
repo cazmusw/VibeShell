@@ -97,44 +97,42 @@ impl Tab {
         if let Some(path) = windows_launch::executable(&file) {
             self.run_windows_file(path);
         } else {
-            self.open_file_with_unpack(file, false);
+            self.open_regular_file(file);
         }
     }
 
-    pub(super) fn archive_refresh(self: &Rc<Self>) -> impl Fn(&Path) + Clone + 'static {
-        let browser = self.browser.clone();
-        move |written| {
-            if let Some(browser) = browser.upgrade() {
-                browser.folder_sizes.invalidate([written.to_path_buf()]);
-                if let Some(directory) = written.parent() {
-                    for tab in browser.clipboard.tabs() {
-                        if !tab.loading() && tab.directory().path().as_deref() == Some(directory) {
-                            tab.command(Command::Refresh);
-                        }
-                    }
-                }
-                browser.refresh_folder_sizes();
-            }
-        }
-    }
-
-    pub(super) fn open_file_with_unpack(self: &Rc<Self>, file: gio::File, unpack: bool) {
+    fn open_regular_file(self: &Rc<Self>, file: gio::File) {
         if file.has_uri_scheme("admin") {
             self.open_as_administrator(file);
             return;
         }
         let tab = Rc::downgrade(self);
         glib::spawn_future_local(async move {
+            let mut prefer_archive = true;
             if file.path().is_some() {
                 let info = file
                     .query_info_future(
-                        "access::can-read",
+                        "access::can-read,standard::content-type",
                         gio::FileQueryInfoFlags::NONE,
                         glib::Priority::DEFAULT,
                     )
                     .await;
                 let denied = match info {
                     Ok(info) => {
+                        if !mosaic_files::archive_integration::prefer_mosaic()
+                            && let Some(mime) = info.content_type()
+                        {
+                            // Existing desktop choices win. Install only advertises a handler.
+                            let default = gio::spawn_blocking(move || {
+                                gio::AppInfo::default_for_type(&mime, false)
+                                    .and_then(|a| a.id())
+                                    .map(|v| v.to_string())
+                            })
+                            .await;
+                            prefer_archive = default.is_ok_and(|id| {
+                                id.is_none_or(|id| id == "org.mosaic.Archive.desktop")
+                            });
+                        }
                         info.has_attribute("access::can-read") && !info.boolean("access::can-read")
                     }
                     Err(error) => error.matches(gio::IOErrorEnum::PermissionDenied),
@@ -146,16 +144,12 @@ impl Tab {
                     return;
                 }
             }
-            if let Some(path) = file.path().filter(|path| archives::is_zip(path))
+            if prefer_archive
+                && let Some(path) = file.path().filter(|path| archives::suggested(path))
                 && let Some(tab) = tab.upgrade()
                 && let Some(parent) = tab.parent_window()
             {
-                let refresh = tab.archive_refresh();
-                if unpack {
-                    archives::unpack_to_folder(&parent, path, refresh);
-                } else if let Some(browser) = tab.browser.upgrade() {
-                    archives::show(&parent, path, browser.archive_copies.clone(), refresh);
-                }
+                archives::launch(&parent, "", vec![path]);
                 return;
             }
             if let Some(photo) = photos::Photo::from_file(&file)

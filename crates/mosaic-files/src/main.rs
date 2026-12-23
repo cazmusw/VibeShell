@@ -1,6 +1,8 @@
 mod address;
 mod admin;
 mod app;
+// Keep legacy interoperability fixtures without parsing archive data inside Files.
+#[cfg(test)]
 mod archive_io;
 mod archives;
 mod bookmarks;

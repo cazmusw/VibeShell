@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Measure a fixed nonsecret corpus; never inspect a personal directory or input archive."""
+import argparse
+import hashlib
+import json
+import os
+import pathlib
+import random
+import signal
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import zlib
+
+P = pathlib.Path
+
+def fixture(root):
+    root.mkdir()
+    dirs = ["source", "text", "images", "video", "binary", "backup", "small"]
+    for part in dirs:
+        (root / part).mkdir()
+    for i in range(24):
+        (root/"source"/f"module{i}.rs").write_text(
+            "".join(f"pub fn offset_{n}(v: u64) -> u64 {{ v + {i+n} }}\n" for n in range(256)), encoding="utf-8")
+    (root/"text"/"notes.txt").write_text(("Mosaic archive measurement. Строка данных.\n" * 12288), encoding="utf-8")
+    def chunk(tag, b):
+        return struct.pack(">I",len(b))+tag+b+struct.pack(">I",zlib.crc32(tag+b)&0xffffffff)
+    w,h=384,256
+    raster=b"".join(b"\0"+bytes((x*13+y*7)%256 for x in range(w*3)) for y in range(h))
+    (root/"images"/"grid.png").write_bytes(b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">2I5B",w,h,8,2,0,0,0))+chunk(b"IDAT",zlib.compress(raster))+chunk(b"IEND",b""))
+    with (root/"video"/"clip.y4m").open("wb") as f:
+        f.write(b"YUV4MPEG2 W160 H96 F25:1 Ip A1:1 C420jpeg\n")
+        for i in range(32):
+            f.write(b"FRAME\n"+bytes((x//7+i*3)%256 for x in range(160*96))+bytes((116,))*3840+bytes((137,))*3840)
+    rng=random.Random(631)
+    (root/"binary"/"payload.bin").write_bytes(rng.randbytes(1024*1024))
+    with (root/"backup"/"blocks.img").open("wb") as f:
+        for i in range(80): f.write(bytes(65536) if i%3 else rng.randbytes(65536))
+    for i in range(512):
+        (root/"small"/f"{i:04d}.txt").write_text(f"Document {i:04d}\n" + "index row\n"*8,encoding="utf-8")
+    return dirs
+
+def manifest(root):
+    result={str(p.relative_to(root)):hashlib.file_digest(p.open("rb"),"sha256").hexdigest()
+            for p in sorted(root.rglob("*")) if p.is_file()}
+    return hashlib.sha256(json.dumps(result,sort_keys=True,separators=(",",":")).encode()).hexdigest(),len(result),sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+
+def measure(args, cwd):
+    meter=os.getenv("MOSAIC_ARCHIVE_TIME","")
+    stat=None
+    if os.path.isabs(meter) and os.access(meter,os.X_OK):
+        stat=tempfile.TemporaryFile()
+        args=[meter,"-f","%M","-o",f"/proc/self/fd/{stat.fileno()}","--",*args]
+    start=time.monotonic(); proc=subprocess.Popen(args,cwd=cwd,stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,stderr=subprocess.PIPE, start_new_session=True, pass_fds=(stat.fileno(),) if stat else ())
+    # Backends use known arguments, known corpus and no progress output.
+    try:
+        until=start+40
+        while True:
+            pid,status,usage=os.wait4(proc.pid,os.WNOHANG)
+            if pid: break
+            if time.monotonic()>until: raise TimeoutError("benchmark stage exceeded 40s")
+            time.sleep(.002)
+    except BaseException:
+        try: os.killpg(proc.pid,signal.SIGKILL)
+        except ProcessLookupError: pass
+        proc.wait()
+        raise
+    proc.returncode=os.waitstatus_to_exitcode(status)
+    stderr=proc.stderr.read(4096);proc.stderr.close()
+    if proc.returncode: raise RuntimeError(f"{P(args[0]).name}: {stderr.decode(errors='replace')}")
+    elapsed=time.monotonic()-start
+    peak=usage.ru_maxrss
+    if stat:
+        stat.seek(0);peak=int(stat.read().strip());stat.close()
+    return dict(seconds=round(elapsed,6),peak_rss_kib=peak,
+                cpu_percent=round(100*(usage.ru_utime+usage.ru_stime)/elapsed,1))
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--full",action="store_true",help="measure all categories plus the combined tree")
+    args=parser.parse_args()
+    tool=os.getenv("MOSAIC_ARCHIVE_BSDTAR","")
+    if not os.path.isabs(tool) or not os.access(tool,os.X_OK): raise RuntimeError("Packaged bsdtar is unavailable")
+    seven=os.getenv("MOSAIC_ARCHIVE_7ZZ","")
+    with tempfile.TemporaryDirectory(prefix="mosaic-archive-bench-") as work:
+        base=P(work); root=base/"corpus";dirs=fixture(root);rows=[]
+        for cat in (dirs+["mixed"] if args.full else ["mixed"]):
+            folder=root if cat=="mixed" else root/cat
+            ident,count,size=manifest(folder)
+            for name,flags in [("ZIP/Deflate",["--format=zip","--options","zip:compression=deflate"]),
+                    ("TAR.ZST/Zstandard",["--zstd"]),("TAR.GZ/Deflate",["-z"])]+(
+                    [("7z/LZMA2",None)] if os.path.isabs(seven) and os.access(seven,os.X_OK) else []):
+                with tempfile.TemporaryDirectory(dir=base) as run:
+                    run=P(run); archive=run/("fixture.7z" if flags is None else "fixture");dest=run/"decoded";dest.mkdir()
+                    pack=[tool,*flags,"-cf",str(archive),"."] if flags is not None else [seven,"a","-t7z","-mx=3","-mmt=1","-bd",str(archive),"."]
+                    unpack=[tool,"-xf",str(archive)] if flags is not None else [seven,"x","-bd",str(archive)]
+                    enc=measure(pack,folder);dec=measure(unpack,dest)
+                    digest,_,out_bytes=manifest(dest)
+                    if ident!=digest: raise RuntimeError(f"round-trip mismatch: {cat} {name}")
+                    packed=archive.stat().st_size
+                    for duration in (enc,dec):duration["mib_per_s"]=round(size/(2**20)/duration["seconds"],2)
+                    rows.append(dict(corpus=cat,backend=name,files=count,input_bytes=size,output_bytes=packed,
+                        ratio=round(packed/size,6),threads=("1" if flags is None else "backend default"),
+                        encoded=enc,decoded=dec,sha256_manifest=ident,verified=True,
+                        working_payload_bytes=packed+out_bytes))
+        version=subprocess.run([tool,"--version"],capture_output=True,text=True,check=True).stdout.strip()
+        print(json.dumps(dict(tool=version,method="CPU: Linux wait4 user+system time. RSS: GNU time child-only when available; fallback wait4 may include launcher memory. Wall clock incl. process startup; temporary payload bytes exclude filesystem overhead and input. Each case runs once; synthetic backup is only 5 MiB. No global performance ranking.",results=rows),ensure_ascii=False,indent=2))
+if __name__=="__main__":
+    try: main()
+    except Exception as e:
+        print(str(e),file=sys.stderr);sys.exit(1)

@@ -1,3 +1,4 @@
+mod archive;
 pub mod catalog;
 pub mod glyph;
 pub mod history;
@@ -29,6 +30,7 @@ pub struct Workspace {
     pub days: gtk::DropDown,
     pub epoch: Rc<Cell<u64>>,
     history: gtk::Label,
+    archive: Rc<archive::ArchivePanel>,
     last_history: Rc<RefCell<String>>,
     sections: BTreeMap<&'static str, gtk::Label>,
     user_summary: gtk::Label,
@@ -157,6 +159,7 @@ impl Workspace {
         users.append(&user_summary);
         users.append(&sessions.root);
         stack.add_named(&users, Some("users"));
+        let archive = archive::ArchivePanel::new(win);
         let mut sections = BTreeMap::new();
         for (page, section) in [
             (Page::Network, "network"),
@@ -233,6 +236,9 @@ impl Workspace {
                 }
             });
             box_.append(&bar);
+            if section == "storage" {
+                box_.append(&archive.root);
+            }
             let (scroll, label) = text_view();
             label.set_text(t("Сбор показателей…", "Collecting readings…"));
             box_.append(&scroll);
@@ -409,6 +415,7 @@ impl Workspace {
             days,
             epoch,
             history,
+            archive,
             last_history: Default::default(),
             sections,
             user_summary,
@@ -475,6 +482,7 @@ impl Workspace {
         }
     }
     pub fn update(&self, tel: &Telemetry, rows: &[Process], history: Option<&str>) {
+        self.archive.sample(rows);
         let mut sections: BTreeMap<&'static str, String> = BTreeMap::new();
         for d in &tel.details {
             let section = if matches!(d.section, "cpu" | "memory") {

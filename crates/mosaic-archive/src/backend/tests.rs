@@ -1,0 +1,209 @@
+use super::*;
+use std::fs;
+#[test]
+#[ignore = "Requires packaged MOSAIC_ARCHIVE_WORKER and Linux user namespaces; run explicitly outside nested build sandbox"]
+fn indexed_edit_and_noclobber_roundtrip() {
+    assert!(
+        protocol::available(),
+        "Build with a packaged MOSAIC_ARCHIVE_WORKER before running this test"
+    );
+    let t = tempfile::tempdir().unwrap();
+    let src = t.path().join("новая задача.txt");
+    fs::write(&src, b"archive fixture").unwrap();
+    let archive = t.path().join("notes.zip");
+    let cancel = AtomicBool::new(false);
+    create(
+        std::slice::from_ref(&src),
+        &archive,
+        &Default::default(),
+        None,
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
+    let old = fs::read(&archive).unwrap();
+    assert!(
+        create(
+            std::slice::from_ref(&src),
+            &archive,
+            &Default::default(),
+            None,
+            &cancel,
+            &mut |_| {}
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(&archive).unwrap(), old);
+    let c = inspect(&archive, None, &cancel).unwrap();
+    assert_eq!(c.entries.len(), 1);
+    assert_eq!(c.entries[0].path, "новая задача.txt");
+    assert_eq!(c.entries[0].crc32, Some(0x1db5222d));
+    assert!(c.capabilities.update);
+    update(
+        &archive,
+        &Change::NewFolder {
+            path: "notes".into(),
+        },
+        None,
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
+    let c = inspect(&archive, None, &cancel).unwrap();
+    let id = c.entries.iter().find(|e| e.kind == "file").unwrap().id;
+    update(
+        &archive,
+        &Change::Rename {
+            id,
+            new_path: "notes/final.txt".into(),
+        },
+        None,
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
+    let c = inspect(&archive, None, &cancel).unwrap();
+    let id = c
+        .entries
+        .iter()
+        .find(|e| e.path == "notes/final.txt")
+        .unwrap()
+        .id;
+    fs::write(&src, b"new contents").unwrap();
+    update(
+        &archive,
+        &Change::Replace {
+            id,
+            source: src.clone(),
+        },
+        None,
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
+    let c = inspect(&archive, None, &cancel).unwrap();
+    let id = c
+        .entries
+        .iter()
+        .find(|e| e.path == "notes/final.txt")
+        .unwrap()
+        .id;
+    let mut result = Vec::new();
+    visit(&archive, Some(&[id]), None, &cancel, &mut |e| {
+        if let Event::Data(bytes) = e {
+            result.extend_from_slice(bytes)
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(result, b"new contents");
+    assert_eq!(test(&archive, None, &cancel).unwrap(), 1);
+    update(
+        &archive,
+        &Change::Remove { ids: vec![id] },
+        None,
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(test(&archive, None, &cancel).unwrap(), 0);
+}
+#[test]
+#[ignore = "Requires packaged MOSAIC_ARCHIVE_WORKER and Linux user namespaces; run explicitly outside nested build sandbox"]
+fn split_7z_reopens_from_middle_volume_and_checks_contiguity() {
+    assert!(
+        protocol::available(),
+        "Build with a packaged MOSAIC_ARCHIVE_WORKER before running this test"
+    );
+    let t = tempfile::tempdir().unwrap();
+    let src = t.path().join("record.bin");
+    let mut state = 123u32;
+    let bytes: Vec<_> = (0..9012)
+        .map(|_| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            (state >> 24) as u8
+        })
+        .collect();
+    fs::write(&src, &bytes).unwrap();
+    let out = t.path().join("set.7z");
+    let c = AtomicBool::new(false);
+    create(
+        &[src],
+        &out,
+        &CreateOptions {
+            format: Format::SevenZip,
+            method: Some("store".into()),
+            volume_bytes: Some(1024),
+            ..Default::default()
+        },
+        None,
+        &c,
+        &mut |_| {},
+    )
+    .unwrap();
+    let second = t.path().join("set.7z.002");
+    let count = inspect(&second, None, &c).unwrap().entries.len();
+    assert_eq!(count, 1);
+    let mut result = Vec::new();
+    visit(&second, None, None, &c, &mut |e| {
+        if let Event::Data(d) = e {
+            result.extend_from_slice(d)
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(bytes, result);
+    fs::rename(&second, t.path().join("fixture-missing-part")).unwrap();
+    assert!(inspect(&t.path().join("set.7z.001"), None, &c).is_err());
+}
+
+#[test]
+#[ignore = "Requires packaged MOSAIC_ARCHIVE_WORKER and Linux user namespaces; run explicitly outside nested build sandbox"]
+fn synchronization_publishes_only_the_explicitly_confirmed_plan() {
+    assert!(
+        protocol::available(),
+        "Build with a packaged MOSAIC_ARCHIVE_WORKER before running this test"
+    );
+    let t = tempfile::tempdir().unwrap();
+    let a = t.path().join("a");
+    let b = t.path().join("b");
+    let c = AtomicBool::new(false);
+    fs::write(&a, b"first").unwrap();
+    fs::write(&b, b"replacement").unwrap();
+    let archive = t.path().join("u.zip");
+    create(&[a], &archive, &Default::default(), None, &c, &mut |_| {}).unwrap();
+    let original = fs::read(&archive).unwrap();
+    let p = sync_plan(&archive, std::slice::from_ref(&b), &c).unwrap();
+    assert_eq!(p.added, vec!["b"]);
+    assert_eq!(p.removed, vec!["a"]);
+    let mut wrong = p.clone();
+    wrong.removed.clear();
+    assert!(
+        update(
+            &archive,
+            &Change::Synchronize {
+                sources: vec![b.clone()],
+                confirmed: wrong
+            },
+            None,
+            &c,
+            &mut |_| {}
+        )
+        .is_err()
+    );
+    assert_eq!(original, fs::read(&archive).unwrap());
+    update(
+        &archive,
+        &Change::Synchronize {
+            sources: vec![b],
+            confirmed: p,
+        },
+        None,
+        &c,
+        &mut |_| {},
+    )
+    .unwrap();
+    let entries = inspect(&archive, None, &c).unwrap().entries;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path, "b");
+}

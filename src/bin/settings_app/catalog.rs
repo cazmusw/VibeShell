@@ -125,6 +125,16 @@ pub const CATEGORIES: &[Category] = &[
 ];
 pub const PAGES: &[Page] = &[
     Page {
+        category: "apps",
+        id: "archive",
+        name: Text("Архиватор", "Archive Manager"),
+        desc: Text(
+            "Форматы, профили сжатия, извлечение и фоновые операции",
+            "Formats, compression profiles, extraction and background operations",
+        ),
+        words: "архиватор архивация 7z ZIP TAR профиль потоки распаковка archive compression extraction jobs format",
+    },
+    Page {
         category: "system",
         id: "display",
         name: Text("Дисплей", "Display"),

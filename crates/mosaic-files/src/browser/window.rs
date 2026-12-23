@@ -30,7 +30,6 @@ impl Browser {
             tabs: RefCell::new(Vec::new()),
             clipboard: Rc::default(),
             bookmarks: RefCell::new(Bookmarks::load()),
-            archive_copies: Default::default(),
             tab_menu: RefCell::default(),
             folder_sizes: folder_sizes::Queue::new(),
             trash: Trash::new({
