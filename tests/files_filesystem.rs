@@ -1,5 +1,11 @@
 #![cfg(feature = "desktop")]
 
+#[expect(
+    dead_code,
+    reason = "the filesystem test uses file icons but not GTK navigation widgets"
+)]
+#[path = "../crates/mosaic-files/src/explorer_icons.rs"]
+mod explorer_icons;
 #[path = "../crates/mosaic-files/src/filesystem.rs"]
 mod filesystem;
 
