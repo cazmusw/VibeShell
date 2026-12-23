@@ -32,7 +32,13 @@ pub(super) fn pixbuf_image(pixels: gtk::gdk_pixbuf::Pixbuf) -> gtk::Widget {
     gtk::Picture::for_paintable(&texture).upcast()
 }
 
-pub(super) fn image(info: Option<&gio::AppInfo>, id: &str, name: &str, size: i32, dock: bool) -> gtk::Widget {
+pub(super) fn image(
+    info: Option<&gio::AppInfo>,
+    id: &str,
+    name: &str,
+    size: i32,
+    dock: bool,
+) -> gtk::Widget {
     let icon = info.and_then(|a| a.icon());
     if let Some(file) = icon.and_downcast_ref::<gio::FileIcon>()
         && let Some(path) = file.file().path()

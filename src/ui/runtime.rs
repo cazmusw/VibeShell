@@ -5,6 +5,7 @@ pub fn run(
     commands: async_channel::Receiver<Command>,
     shared: Shared,
     session_socket: Option<PathBuf>,
+    bus: zbus::Connection,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !gtk4_layer_shell::is_supported() {
         return Err("wlr-layer-shell unavailable".into());
@@ -46,6 +47,7 @@ pub fn run(
         thermal: Default::default(),
         app: app.clone(),
         session_socket,
+        publisher: config_bus::Publisher::new(bus),
         appearance_css,
         appearance_style: Cell::default(),
         trash: crate::trash::Trash::new({

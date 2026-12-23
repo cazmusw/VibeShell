@@ -1,73 +1,26 @@
-.tasks, .tasks columnview, .tasks columnview listview {
-    background: #191919;
-    color: #f0f3f8;
-}
-.tasks .tasks-head {
-    min-height: 46px;
-    background: #060f23;
-    box-shadow: none;
-    border: 0;
-    padding: 0 10px;
-}
-.tasks .tasks-head image { color: #94d3ff; }
-.tasks .tasks-head .tasks-search {
-    background: #252d3b;
-    color: #f3f5fa;
-    border-radius: 6px;
-    min-height: 30px;
-    padding: 0 10px;
-}
-.tasks .meters {
-    background: #151b26;
-    padding: 10px 12px;
-}
-.tasks .meter {
-    border: 1px solid #363d49;
-    background: #1c232f;
-    border-radius: 8px;
-    padding: 9px 11px 8px;
-}
-.tasks .metric-name { color: #d3dae5; font-weight: 600; }
-.tasks .metric-value { font-size: 1.08em; font-weight: 700; }
-.tasks .metric-detail { color: #b6c1d1; font-size: 0.88em; }
-.tasks .actions {
-    background: #202020;
-    border-top: 1px solid #353535;
-    border-bottom: 1px solid #353535;
-    padding: 6px 12px;
-}
-.tasks .actions button {
-    color: #ebeff6;
-    background: #2b2c2f;
-    border: 1px solid #414346;
-    border-radius: 5px;
-    min-height: 26px;
-    padding: 2px 9px;
-    box-shadow: none;
-}
-.tasks .actions button:hover { background: #373c45; }
-.tasks .actions button:checked { background: #2c5795; }
-.tasks .actions button.danger:not(:disabled) { color: #ffada8; }
-.tasks .actions button.danger:not(:disabled):hover { background: #6b292b; }
-.tasks columnview > header button {
-    background: #191919;
-    color: #d9deea;
-    font-weight: 400;
-    border-right: 1px solid #404040;
-    padding: 6px 8px;
-}
-.tasks columnview > header button:hover { background: #30343c; }
-.tasks columnview > header button sort-indicator { color: #82beff; }
-.tasks columnview row > cell { padding: 2px 5px; }
-.tasks columnview row:hover { background: #292e34; }
-.tasks columnview row:selected { background: #384b61; color: white; }
-.tasks .busy { color: #83caff; font-weight: 700; }
-
-.tasks .actions button:disabled { color: #878b93; }
-.tasks .actions dropdown popover button { color: #ebeff6; }
-.tasks .tasks-head .tasks-search:focus-within { outline: 1px solid #6faef2; }
-.task-menu > contents { background: #292929; border: 1px solid #474747; padding: 5px; border-radius: 8px; }
-.task-menu > contents > box > label { margin: 5px 10px; }
-.task-menu button { background: transparent; padding: 4px 10px; box-shadow: none; border: 0; min-height: 23px; }
-.task-menu button:hover { background: #41444a; }
-.task-menu separator { margin: 3px 4px; }
+.tasks {color:var(--mosaic-text);background:var(--mosaic-canvas);}
+.tasks .tasks-head {min-height:44px;background:var(--mosaic-title);box-shadow:none;border:0;padding:0 12px;}
+.tasks .task-nav {background:var(--mosaic-sidebar);padding:10px 6px;}
+.tasks .task-nav-item {min-height:30px;padding:2px 8px;border:0;box-shadow:none;background:transparent;color:var(--mosaic-text);}
+.tasks .task-nav-item:hover {background:var(--mosaic-hover);}
+.tasks .task-nav-item:checked {background:var(--mosaic-selected);border-left:3px solid var(--mosaic-accent);}
+.tasks .task-tools,.tasks .actions {padding:6px 12px;background:var(--mosaic-surface);}
+.tasks headerbar windowcontrols button {color:var(--mosaic-text);background:transparent;}
+.tasks button:not(.task-nav-item), .tasks dropdown > button, .tasks spinbutton, .tasks entry {background:var(--mosaic-surface);color:var(--mosaic-text);border:1px solid var(--mosaic-line);box-shadow:none;}
+.tasks button:hover,.tasks dropdown > button:hover {background:var(--mosaic-hover);}
+.tasks button:disabled,.tasks dropdown:disabled {color:var(--mosaic-secondary);}
+.tasks .task-resource {padding:6px;border-radius:8px;}
+.tasks .task-body {padding:12px;}
+.tasks .task-card {padding:16px;}
+.tasks .task-plot {color:var(--mosaic-accent);}
+.tasks columnview,.tasks columnview listview {color:var(--mosaic-text);background:var(--mosaic-canvas);}
+.tasks columnview > header button {color:var(--mosaic-secondary);background:var(--mosaic-surface);border:0;box-shadow:none;padding:6px 8px;}
+.tasks columnview row > cell {padding:4px;}
+.tasks columnview row:hover {background:var(--mosaic-hover);}
+.tasks columnview row:selected {background:var(--mosaic-selected);color:var(--mosaic-text);}
+.tasks .heat-1 {background:color-mix(in srgb,var(--mosaic-accent) 7%,var(--mosaic-canvas));}
+.tasks .heat-2 {background:color-mix(in srgb,var(--mosaic-accent) 12%,var(--mosaic-canvas));}
+.tasks .heat-3 {background:color-mix(in srgb,var(--mosaic-accent) 19%,var(--mosaic-canvas));}
+.tasks .danger:not(:disabled) {color:var(--mosaic-error);}
+.tasks :focus-visible {outline:3px solid var(--mosaic-focus);outline-offset:-3px;}
+.task-menu button {border:0;box-shadow:none;padding:5px 8px;}

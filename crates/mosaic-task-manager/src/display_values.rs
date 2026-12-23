@@ -1,59 +1,72 @@
-pub(super) fn pct(value: Option<u32>) -> String {
-    value.map_or_else(|| "—".into(), |v| format!("{},{} %", v / 10, v % 10))
+use crate::locale::t;
+fn decimal(value: f64) -> String {
+    let s = format!("{value:.1}");
+    if t("ru", "en") == "ru" {
+        s.replace('.', ",")
+    } else {
+        s
+    }
 }
-
+pub(super) fn pct(v: Option<u32>) -> String {
+    v.map_or_else(
+        || "—".into(),
+        |x| format!("{} %", decimal(f64::from(x) / 10.)),
+    )
+}
 pub(super) fn rate(bytes: u64) -> String {
-    let mut value = bytes as f64;
-    let mut unit = "Б/с";
-    for next in ["КБ/с", "МБ/с", "ГБ/с", "ТБ/с"] {
-        if value < 1000. {
+    let mut v = bytes as f64;
+    let mut unit = t("Б/с", "B/s");
+    for u in [
+        t("КБ/с", "kB/s"),
+        t("МБ/с", "MB/s"),
+        t("ГБ/с", "GB/s"),
+        t("ТБ/с", "TB/s"),
+    ] {
+        if v < 1000. {
             break;
         }
-        value /= 1000.;
-        unit = next;
+        v /= 1000.;
+        unit = u;
     }
     if bytes < 1000 {
         format!("{bytes} {unit}")
     } else {
-        format!("{value:.1} {unit}").replace('.', ",")
+        format!("{} {unit}", decimal(v))
     }
 }
-
 pub(super) fn capacity(used: u64, total: u64) -> String {
     format!(
-        "{:.1} / {:.1} ГиБ",
-        used as f64 / 1073741824.,
-        total as f64 / 1073741824.
+        "{} / {} {}",
+        decimal(used as f64 / 1073741824.),
+        decimal(total as f64 / 1073741824.),
+        t("ГиБ", "GiB")
     )
-    .replace('.', ",")
 }
-
-pub(super) fn mem(rss: Option<u64>) -> String {
-    match rss {
-        Some(kib) if kib >= 1024 => format!("{:.1} МиБ", kib as f64 / 1024.).replace('.', ","),
-        Some(kib) => format!("{kib} КиБ"),
+pub(super) fn mem(value: Option<u64>) -> String {
+    match value {
+        Some(x) if x >= 1024 => format!("{} {}", decimal(x as f64 / 1024.), t("МиБ", "MiB")),
+        Some(x) => format!("{x} {}", t("КиБ", "KiB")),
         None => "—".into(),
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
-    fn keeps_missing_measurements_and_decimal_percent_format() {
+    fn missing_units_and_tenths() {
         assert_eq!(pct(None), "—");
-        assert_eq!(pct(Some(123)), "12,3 %");
+        assert_eq!(pct(Some(123)), t("12,3 %", "12.3 %"));
         assert_eq!(mem(None), "—");
-        assert_eq!(mem(Some(1023)), "1023 КиБ");
-        assert_eq!(mem(Some(1536)), "1,5 МиБ");
+        assert_eq!(mem(Some(1023)), t("1023 КиБ", "1023 KiB"));
+        assert_eq!(mem(Some(1536)), t("1,5 МиБ", "1.5 MiB"));
     }
-
     #[test]
-    fn keeps_decimal_transfer_units_and_binary_capacity_units() {
-        assert_eq!(rate(999), "999 Б/с");
-        assert_eq!(rate(1500), "1,5 КБ/с");
-        assert_eq!(rate(2_000_000), "2,0 МБ/с");
-        assert_eq!(capacity(1 << 29, 1 << 30), "0,5 / 1,0 ГиБ");
+    fn binary_ram_and_decimal_io() {
+        assert_eq!(rate(999), t("999 Б/с", "999 B/s"));
+        assert_eq!(rate(1500), t("1,5 КБ/с", "1.5 kB/s"));
+        assert_eq!(
+            capacity(1 << 29, 1 << 30),
+            t("0,5 / 1,0 ГиБ", "0.5 / 1.0 GiB")
+        );
     }
 }

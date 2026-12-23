@@ -31,7 +31,11 @@ impl DesktopMenu {
         );
     }
 
-    pub(in crate::desktop_icons) fn bind_item(self: &Rc<Self>, row: &gtk::Overlay, item: &gtk::ListItem) {
+    pub(in crate::desktop_icons) fn bind_item(
+        self: &Rc<Self>,
+        row: &gtk::Overlay,
+        item: &gtk::ListItem,
+    ) {
         let item_for_drag = item.downgrade();
         let click = gtk::GestureClick::new();
         click.set_button(gdk::BUTTON_SECONDARY);

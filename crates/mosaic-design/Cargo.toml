@@ -1,0 +1,14 @@
+[package]
+name = "mosaic-design"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+gtk.workspace = true
+mosaic-core.workspace = true
+mosaic-platform.workspace = true

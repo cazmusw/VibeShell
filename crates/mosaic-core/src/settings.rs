@@ -1,5 +1,7 @@
-mod validation;
+mod transfer;
+pub use transfer::{imported, reset};
 mod codec;
+mod validation;
 
 pub use codec::{decode, patched};
 pub use validation::validate;
@@ -125,6 +127,9 @@ pub enum SymbolicIconWeight {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Theme {
+    /// Empty selects the desktop accent; explicit colors are validated RGB hex.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub accent: String,
     pub mode: ThemeMode,
     pub symbolic_icon_weight: SymbolicIconWeight,
 }

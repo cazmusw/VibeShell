@@ -73,6 +73,48 @@ def decoder_pids(ui):
     return pids
 
 
+def live_policy(args, env, wait, ui):
+    """External atomic configuration: only this fixture's private XDG tree is touched."""
+    root = Path(env['XDG_CONFIG_HOME']).parent
+    file = root / 'config/mosaic-shell/wallpapers.toml'
+    previous = file.read_bytes()
+    def replace(data):
+        tmp = file.with_suffix('.next')
+        tmp.write_bytes(data)
+        tmp.replace(file)
+    def solid(path, color):
+        path.write_bytes(b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', 12, 8, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress((b'\0' + bytes(color) * 12) * 8))
+            + chunk(b'IEND', b''))
+    def matches(output, rgb):
+        return all(abs(a-b) < 5 for a,b in zip(pixel(args, env, output), rgb))
+    try:
+        # Start without a current card. The first valid entry must appear immediately.
+        one, two = root/'warm.png', root/'cool.png'
+        solid(one, (236,60,30)); solid(two, (43,83,238))
+        replace(('[outputs.HEADLESS-2.playlist]\nentries=[' + json.dumps(str(one)) + ',' +
+                 json.dumps(str(two)) + ']\ninterval_seconds=5\n').encode())
+        wait(lambda: matches('HEADLESS-2', (236,60,30)))
+        wait(lambda: matches('HEADLESS-2', (43,83,238)))
+        if args.wallpaper_video:
+            clip=root/'wide.mp4'
+            subprocess.run([args.wallpaper_video, '-v', 'error', '-f', 'lavfi', '-i',
+                'color=c=red:s=2048x64:r=12:d=1', '-threads', '1', '-c:v', 'mpeg4', clip],
+                check=True, timeout=8)
+            row='video='+json.dumps(str(clip))+'\nfit="fill"\nnative_quality=true\nfps=12\n'
+            text='[outputs.HEADLESS-1]\n'+row+'[outputs.HEADLESS-2]\n'+row
+            replace(text.encode())
+            wait(lambda: all(matches(out,(253,0,0)) for out in ('HEADLESS-1','HEADLESS-2')))
+            shared=wait(lambda: decoder_pids(ui) if len(decoder_pids(ui))==1 else None)
+            assert b'scale=2048:64:flags=lanczos' in Path(f'/proc/{next(iter(shared))}/cmdline').read_bytes()
+            replace((text+'independent_video=true\n').encode())
+            wait(lambda: len(decoder_pids(ui))==2)
+    finally:
+        replace(previous)
+    wait(lambda: matches('HEADLESS-2', (16,192,48)))
+
+
 def run_shared(args, env, ctl, wait, ui, fixture):
     outputs = ('HEADLESS-1', 'HEADLESS-2')
 
@@ -188,3 +230,5 @@ def run(args, env, ctl, wait, ui):
     assert pixel(args, env, 'HEADLESS-2') == green
     ctl('config', 'set', 'general.reduced_motion=false')
     wait(lambda: approx(blue))
+
+    live_policy(args, env, wait, ui)

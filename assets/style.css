@@ -468,3 +468,16 @@ window.mosaic-desktop { background: transparent; }
 .thermometer .stem { min-width: 4px; min-height: 12px; border: 1px solid currentColor; border-radius: 4px 4px 0 0; }
 .thermometer .bulb { min-width: 10px; min-height: 10px; margin-top: -3px; border-radius: 50%; background: currentColor; }
 .status-menu .profile-menu button.current-profile:disabled label { opacity: 1; color: var(--shell-text); }
+
+/* The native shell and independent applications share these GTK colors. */
+.shell-style, .shell-style.light {
+  --shell-text: var(--mosaic-text); --shell-muted: var(--mosaic-secondary);
+  --shell-surface: var(--mosaic-surface); --shell-tile: var(--mosaic-card);
+  --shell-hover: var(--mosaic-hover); --shell-border: var(--mosaic-line);
+  --shell-accent: var(--mosaic-accent); --shell-active: var(--mosaic-selected);
+}
+window.mosaic-window, window.mosaic-window.light { background: var(--mosaic-canvas); color: var(--mosaic-text); }
+.mosaic-window headerbar, .mosaic-window.light headerbar { background: var(--mosaic-title); color: var(--mosaic-text); }
+.mosaic-window button:focus-visible, .dock-item:focus-visible, .panel-button:focus-visible {
+  outline: 3px solid var(--mosaic-focus); outline-offset: -3px;
+}

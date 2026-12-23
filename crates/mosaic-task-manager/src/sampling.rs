@@ -1,51 +1,45 @@
-use crate::{dashboard::Dashboard, metrics, table::Table};
+use crate::{
+    locale::t,
+    metrics,
+    table::{self, Table},
+    workbench::{Workspace, history::Recorder, model::interval, navigation::Page},
+};
 use gtk::{gio, glib, prelude::*};
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn start(
     window: &gtk::ApplicationWindow,
     table: Table,
-    dashboard: Dashboard,
-    count: gtk::Label,
-    update_count: impl Fn(&gtk::FilterListModel) + 'static,
+    work: Workspace,
+    status: gtk::Label,
     speed: gtk::DropDown,
     pause: gtk::ToggleButton,
     refresh: gtk::Button,
 ) {
     let (wake, requests) = async_channel::bounded(1);
-    refresh.connect_clicked({
-        let wake = wake.clone();
-        move |_| {
-            let _ = wake.try_send(());
+    let w = wake.clone();
+    refresh.connect_clicked(move |_| {
+        let _ = w.try_send(());
+    });
+    let w = wake.clone();
+    pause.connect_toggled(move |b| {
+        b.set_icon_name(if b.is_active() {
+            "media-playback-start-symbolic"
+        } else {
+            "media-playback-pause-symbolic"
+        });
+        let label = if b.is_active() {
+            t("Продолжить измерения", "Resume monitoring")
+        } else {
+            t("Приостановить измерения", "Pause monitoring")
+        };
+        b.set_tooltip_text(Some(label));
+        b.update_property(&[gtk::accessible::Property::Label(label)]);
+        if !b.is_active() {
+            let _ = w.try_send(());
         }
     });
-    pause.connect_toggled({
-        let wake = wake.clone();
-        move |button| {
-            let paused = button.is_active();
-            button.set_icon_name(if paused {
-                "media-playback-start-symbolic"
-            } else {
-                "media-playback-pause-symbolic"
-            });
-            button.set_tooltip_text(Some(if paused {
-                "Продолжить обновление"
-            } else {
-                "Приостановить обновление"
-            }));
-            if !paused {
-                let _ = wake.try_send(());
-            }
-        }
-    });
-    speed.connect_selected_notify({
-        let wake = wake.clone();
-        let pause = pause.clone();
-        move |_| {
-            if !pause.is_active() {
-                let _ = wake.try_send(());
-            }
-        }
+    let w = wake.clone();
+    speed.connect_selected_notify(move |_| {
+        let _ = w.try_send(());
     });
     window.connect_destroy(move |_| {
         wake.close();
@@ -53,63 +47,101 @@ pub(super) fn start(
     let owner = window.downgrade();
     glib::spawn_future_local(async move {
         let mut sampler = metrics::Sampler::default();
+        let mut recorder = Recorder::default();
         let mut first = true;
-        let mut requested = true;
+        let mut manual_request = true;
         while owner.upgrade().is_some() {
-            if !requested
-                && owner
-                    .upgrade()
-                    .and_then(|w| w.surface())
-                    .and_downcast::<gtk::gdk::Toplevel>()
-                    .is_some_and(|s| s.state().contains(gtk::gdk::ToplevelState::MINIMIZED))
-            {
-                requested =
-                    futures_lite::future::or(async { requests.recv().await.is_ok() }, async {
-                        glib::timeout_future_seconds(2).await;
-                        false
-                    })
-                    .await;
-                continue;
+            let minimized = owner
+                .upgrade()
+                .and_then(|w| w.surface())
+                .and_downcast::<gtk::gdk::Toplevel>()
+                .is_some_and(|s| s.state().contains(gtk::gdk::ToplevelState::MINIMIZED));
+            let history_page = work.page.get() == Page::History;
+            let hist = work.record.is_active();
+            let epoch = work.epoch.get();
+            let days = if work.days.selected() == 0 { 1 } else { 7 };
+            let q = work.query.borrow().clone();
+            if manual_request || !minimized {
+                let result = gio::spawn_blocking(move || {
+                    let load = sampler.sample();
+                    let icons = first.then(table::icons);
+                    let h = recorder.observe(hist, epoch, &sampler.rows);
+                    let summary = history_page.then(|| recorder.summary(days, &q));
+                    (sampler, recorder, load, icons, h, summary)
+                })
+                .await;
+                if owner.upgrade().is_none() {
+                    break;
+                }
+                let Ok((next, rec, load, icons, history_status, summary)) = result else {
+                    status.set_text(t("Сбор данных прерван", "Sampling interrupted"));
+                    break;
+                };
+                sampler = next;
+                recorder = rec;
+                first = false;
+                if let Ok((load, _previous)) = load {
+                    work.charts.update_memory(load.memory);
+                    let mem = load
+                        .memory
+                        .map(|(used, total)| {
+                            crate::display_values::capacity(
+                                used.saturating_mul(1024),
+                                total.saturating_mul(1024),
+                            )
+                        })
+                        .unwrap_or_else(|| "—".into());
+                    let gpu = load
+                        .gpu
+                        .as_ref()
+                        .map(|(n, b, _)| format!("{n}: {b}%"))
+                        .unwrap_or_else(|| "—".into());
+                    status.set_tooltip_text(Some(&format!("RAM {mem} · GPU {gpu}")));
+                    table.update(&sampler.rows, icons);
+                    work.update(&load.telemetry, &sampler.rows, summary.as_deref());
+                    let text = if let Err(e) = history_status {
+                        format!("{}: {e}", t("История не сохранена", "History not saved"))
+                    } else {
+                        format!(
+                            "{}: {}   ·   {}",
+                            t("Процессов", "Processes"),
+                            sampler.rows.len(),
+                            if pause.is_active() {
+                                t("Пауза", "Paused")
+                            } else if interval(speed.selected()).is_none() {
+                                t("Вручную", "Manual")
+                            } else {
+                                t("Мониторинг", "Monitoring")
+                            }
+                        )
+                    };
+                    if status.text().as_str() != text {
+                        status.set_text(&text);
+                    }
+                } else {
+                    status.set_text(t(
+                        "Не удалось обновить процессы",
+                        "Could not sample processes",
+                    ));
+                }
             }
-            let result = gio::spawn_blocking(move || {
-                let result = sampler.sample();
-                (sampler, result)
-            })
-            .await;
-            if owner.upgrade().is_none() {
-                break;
-            }
-            let Ok((next, result)) = result else {
-                count.set_text("Сбор данных прерван");
-                break;
-            };
-            sampler = next;
-            if let Ok((load, previous)) = result {
-                dashboard.update(
-                    load,
-                    sampler.rows.iter().map(|p| u64::from(p.threads)).sum(),
-                );
-                table.update(&previous, &sampler.rows);
-                update_count(&table.filtered);
-            } else {
-                count.set_text("Не удалось обновить процессы");
-            }
-            let delay = if first {
-                450
-            } else {
-                [1000, 2000, 5000, 10000][speed.selected() as usize]
-            };
-            first = false;
-            requested = futures_lite::future::or(async { requests.recv().await.is_ok() }, async {
-                glib::timeout_future(std::time::Duration::from_millis(delay)).await;
-                false
-            })
-            .await;
-            if !requested && pause.is_active() {
+            if pause.is_active() || interval(speed.selected()).is_none() {
                 if requests.recv().await.is_err() {
                     break;
                 }
-                requested = true;
+                manual_request = true;
+            } else {
+                let delay = if minimized {
+                    5000
+                } else {
+                    interval(speed.selected()).unwrap_or(1000)
+                };
+                manual_request =
+                    futures_lite::future::or(async { requests.recv().await.is_ok() }, async {
+                        glib::timeout_future(std::time::Duration::from_millis(delay)).await;
+                        false
+                    })
+                    .await;
             }
         }
     });

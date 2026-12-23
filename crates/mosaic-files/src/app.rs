@@ -29,7 +29,7 @@ pub(super) fn run() -> glib::ExitCode {
             if let Some(icons) = option_env!("MOSAIC_GTK_ICON_DIR") {
                 gtk::IconTheme::for_display(&display).add_search_path(icons);
             }
-            gtk::Settings::for_display(&display).set_gtk_theme_name(Some("Adwaita-dark"));
+            mosaic_design::install(app);
             let provider = gtk::CssProvider::new();
             provider.load_from_string(include_str!("style.css"));
             gtk::style_context_add_provider_for_display(

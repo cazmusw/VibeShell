@@ -1,8 +1,8 @@
-mod layout_editor;
 mod clock;
+mod layout_editor;
 
-pub use layout_editor::{LayoutEdit, LayoutEditor};
 use clock::calendar_button;
+pub use layout_editor::{LayoutEdit, LayoutEditor};
 
 use crate::settings::{self, PanelItem};
 use gtk::{gdk, glib, prelude::*};

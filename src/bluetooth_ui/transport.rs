@@ -110,7 +110,12 @@ impl BluetoothPane {
         self.render();
     }
 
-    pub(super) fn run_action(self: &Rc<Self>, method: &'static str, parameters: glib::Variant, timeout: i32) {
+    pub(super) fn run_action(
+        self: &Rc<Self>,
+        method: &'static str,
+        parameters: glib::Variant,
+        timeout: i32,
+    ) {
         self.begin_action();
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {

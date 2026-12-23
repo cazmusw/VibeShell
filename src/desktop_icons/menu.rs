@@ -1,5 +1,5 @@
-mod input;
 mod files;
+mod input;
 
 use files::{NameAction, ensure_directory};
 
@@ -54,6 +54,7 @@ enum Action {
     Paste,
     Refresh,
     Terminal,
+    Personalize,
 }
 
 impl DesktopMenu {
@@ -125,6 +126,12 @@ impl DesktopMenu {
                 ),
                 ("Вставить", "edit-paste-symbolic", Action::Paste, false),
                 ("Обновить", "view-refresh-symbolic", Action::Refresh, true),
+                (
+                    "Персонализация",
+                    "preferences-desktop-theme-symbolic",
+                    Action::Personalize,
+                    true,
+                ),
                 (
                     "Открыть терминал в папке",
                     "utilities-terminal-symbolic",
@@ -225,6 +232,28 @@ impl DesktopMenu {
             Action::Trash => self.trash_selection(),
             Action::Paste => self.paste(&window),
             Action::Refresh => self.entries.watch(),
+            Action::Personalize => {
+                glib::spawn_future_local(async move {
+                    let result = async {
+                        let bus = gio::bus_get_future(gio::BusType::Session).await?;
+                        bus.call_future(
+                            Some("org.mosaic.Shell1"),
+                            "/org/mosaic/Shell1",
+                            "org.mosaic.Shell1",
+                            "OpenSettings",
+                            Some(&("personalization",).to_variant()),
+                            None,
+                            gio::DBusCallFlags::NO_AUTO_START,
+                            3000,
+                        )
+                        .await
+                    }
+                    .await;
+                    if let Err(error) = result {
+                        show_error(&window, tr("Не удалось открыть настройки"), &error);
+                    }
+                });
+            }
             Action::Terminal => {
                 let menu = self.clone();
                 glib::spawn_future_local(async move {

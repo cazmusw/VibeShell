@@ -3,7 +3,12 @@ mod icon_choice;
 use super::*;
 
 impl View {
-    pub(in crate::ui) fn menu(self: &Rc<Self>, dock: &Rc<DockView>, button: &gtk::Button, id: &str) {
+    pub(in crate::ui) fn menu(
+        self: &Rc<Self>,
+        dock: &Rc<DockView>,
+        button: &gtk::Button,
+        id: &str,
+    ) {
         dock.close_cards();
         dock.close_popup();
         let popover = gtk::Popover::new();

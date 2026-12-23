@@ -6,11 +6,9 @@ use agent::AgentError;
 
 use super::{DEVICE, Service};
 use mosaic_ipc::ApiError;
-use std::{
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
 };
 use zbus::{message::Header, zvariant::ObjectPath};
 
@@ -122,7 +120,6 @@ impl Attempt {
 }
 
 impl Service {
-
     fn pairing_for(&self, requester: &str, token: u64) -> Option<Arc<Attempt>> {
         self.pairing
             .lock()

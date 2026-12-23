@@ -15,9 +15,10 @@ required-features = ["desktop"]
 
 [features]
 default = []
-desktop = ["dep:async-channel", "dep:futures-lite", "dep:gtk", "dep:mosaic-core", "dep:nvml-wrapper", "dep:rustix"]
+desktop = ["dep:mosaic-design", "dep:async-channel", "dep:futures-lite", "dep:gtk", "dep:mosaic-core", "dep:nvml-wrapper", "dep:rustix"]
 
 [dependencies]
+mosaic-design = { workspace = true, optional = true }
 async-channel = { workspace = true, optional = true }
 futures-lite = { workspace = true, optional = true }
 gtk = { workspace = true, optional = true }

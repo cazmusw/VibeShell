@@ -1,7 +1,11 @@
 use super::*;
 
 impl Tab {
-    pub(in crate::tab) fn run_item_action(self: &Rc<Self>, position: Option<u32>, item: ItemAction) {
+    pub(in crate::tab) fn run_item_action(
+        self: &Rc<Self>,
+        position: Option<u32>,
+        item: ItemAction,
+    ) {
         match item {
             ItemAction::Command(command) => self.command(command),
             ItemAction::Create(kind) => {
@@ -29,6 +33,54 @@ impl Tab {
                 {
                     browser.add_tab(self.directory()).open_directory(file);
                 }
+            }
+            ItemAction::Wallpaper => {
+                let Some(path) = position
+                    .and_then(|p| self.entry_target(p))
+                    .and_then(|(f, _)| f.path())
+                else {
+                    return;
+                };
+                let Some(path) = path.to_str().map(str::to_owned) else {
+                    self.show_error(
+                        tr("Не удалось открыть обои"),
+                        &tr("Путь не представим в UTF-8"),
+                    );
+                    return;
+                };
+                let monitor = self
+                    .parent_window()
+                    .and_then(|w| w.surface())
+                    .and_then(|s| s.display().monitor_at_surface(&s))
+                    .and_then(|m| m.connector())
+                    .unwrap_or_default();
+                let weak = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    let result = async {
+                        let bus = gio::bus_get_future(gio::BusType::Session).await?;
+                        bus.call_future(
+                            Some("org.mosaic.Shell1"),
+                            "/org/mosaic/Shell1",
+                            "org.mosaic.Shell1",
+                            "PreviewWallpaper",
+                            Some(&(monitor.as_str(), path.as_str()).to_variant()),
+                            None,
+                            gio::DBusCallFlags::NO_AUTO_START,
+                            3500,
+                        )
+                        .await
+                    }
+                    .await;
+                    if let Err(e) = result
+                        && let Some(tab) = weak.upgrade()
+                    {
+                        tab.file_error(
+                            "wallpaper_preview_failed",
+                            tr("Не удалось открыть обои"),
+                            &e,
+                        );
+                    }
+                });
             }
             ItemAction::Terminal => {
                 let directory = match position {

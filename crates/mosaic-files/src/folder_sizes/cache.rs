@@ -29,7 +29,11 @@ pub(super) fn affected(path: &Path, invalidations: &HashSet<PathBuf>) -> bool {
         .any(|changed| path.starts_with(changed) || changed.starts_with(path))
 }
 
-pub(super) fn save(path: &Path, invalidations: &HashSet<PathBuf>, updates: HashMap<PathBuf, Option<Record>>) {
+pub(super) fn save(
+    path: &Path,
+    invalidations: &HashSet<PathBuf>,
+    updates: HashMap<PathBuf, Option<Record>>,
+) {
     if (!updates.is_empty() || !invalidations.is_empty())
         && let Err(error) = write_cache(path, invalidations, updates)
     {

@@ -1,4 +1,7 @@
+pub(super) use super::editor_widgets::row;
+use super::editor_widgets::{slider, slider_row};
 use super::*;
+use crate::wallpaper::tr;
 
 impl Wallpapers {
     pub(crate) fn page(self: &Rc<Self>, initial: &gdk::Monitor) -> gtk::Box {
@@ -29,36 +32,112 @@ impl Wallpapers {
         {
             monitor.set_selected(index);
         }
-        let fit = gtk::DropDown::from_strings(&["Заполнить", "Вписать", "Растянуть"]);
-        let fps = slider(1., 24., "кадр/с");
+        let display_model = initial.display().monitors();
+        let changed = display_model.connect_items_changed({
+            let monitor = monitor.downgrade();
+            let names = names.downgrade();
+            move |model, _, _, _| {
+                let (Some(monitor), Some(names)) = (monitor.upgrade(), names.upgrade()) else {
+                    return;
+                };
+                let old = names.string(monitor.selected());
+                let connectors: Vec<_> = (0..model.n_items())
+                    .filter_map(|i| model.item(i)?.downcast::<gdk::Monitor>().ok()?.connector())
+                    .collect();
+                let strings: Vec<_> = connectors.iter().map(|n| n.as_str()).collect();
+                names.splice(0, names.n_items(), &strings);
+                if let Some(pos) = connectors.iter().position(|v| Some(v) == old.as_ref()) {
+                    monitor.set_selected(pos as u32);
+                }
+            }
+        });
+        let handler = RefCell::new(Some(changed));
+        root.connect_destroy(move |_| {
+            if let Some(id) = handler.borrow_mut().take() {
+                display_model.disconnect(id);
+            }
+        });
+        let all = gtk::CheckButton::with_label(tr(
+            "Применить ко всем подключённым мониторам",
+            "Apply to every connected display",
+        ));
+        let fit = gtk::DropDown::from_strings(&[
+            tr("Заполнить", "Cover"),
+            tr("Вписать", "Contain"),
+            tr("Растянуть", "Stretch"),
+        ]);
+        let fps = slider(1., 240., tr("кадр/с", "FPS"));
         let dim = slider(0., 100., "%");
-        let quality = gtk::Switch::new();
+        let follow = gtk::Switch::new();
+        let quality = gtk::DropDown::from_strings(&[
+            tr("Экономичный · 540p", "Economy · 540p"),
+            tr("Высокий · 1080p", "High · 1080p"),
+            tr("Максимальный · исходное", "Maximum · native"),
+        ]);
+        let hardware = gtk::Switch::new();
+        let tone = gtk::Switch::new();
+        let independent = gtk::Switch::new();
+        let battery = gtk::Switch::new();
+        let saver = gtk::Switch::new();
+        let metrics = gtk::Switch::new();
         let pause = gtk::Switch::new();
         let preview = Preview::new();
         let color = gtk::Entry::builder().width_chars(8).max_length(7).build();
         color.set_placeholder_text(Some("#1e1e2e"));
-        let choose = gtk::Button::with_label("Выбрать файл…");
+        let choose = gtk::Button::with_label(tr("Выбрать файл…", "Choose file…"));
         let loop_video = gtk::Switch::new();
-        let clear = gtk::Button::with_label("Только цвет");
+        let clear = gtk::Button::with_label(tr("Только цвет", "Solid color"));
         let selected = gtk::Label::new(None);
         selected.add_css_class("wallpaper-source");
         selected.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         selected.set_xalign(0.);
-        let apply = gtk::Button::with_label("Применить");
+        let apply = gtk::Button::with_label(tr("Применить", "Apply"));
         apply.add_css_class("wallpaper-apply");
-        let reset = gtk::Button::with_label("Вернуть системный фон");
+        let reset =
+            gtk::Button::with_label(tr("Вернуть системный фон", "Restore system background"));
         let status = gtk::Label::new(None);
         status.set_xalign(0.);
         status.set_wrap(true);
         let source_file = Rc::new(RefCell::new(None::<PathBuf>));
         let dirty = Rc::new(Cell::new(false));
 
-        root.append(&row("Монитор", None, &monitor));
+        root.append(&row(tr("Монитор", "Display"), None, &monitor));
+        root.append(&all);
         let card = gtk::Box::new(gtk::Orientation::Vertical, 9);
         card.add_css_class("wallpaper-settings-card");
         card.set_valign(gtk::Align::Start);
         card.set_width_request(225);
         card.append(&preview.widget);
+        card.append(&preview.play);
+        let expand = gtk::Button::with_label(tr("Открыть предпросмотр…", "Open preview…"));
+        expand.connect_clicked({
+            let root = Rc::downgrade(self);
+            let source = source_file.clone();
+            let monitor = monitor.downgrade();
+            let names = names.downgrade();
+            let status = status.downgrade();
+            move |_| {
+                let Some(path) = source.borrow().clone() else {
+                    if let Some(status) = status.upgrade() {
+                        status.set_text(tr("Сначала выберите файл.", "Choose a file first."));
+                    }
+                    return;
+                };
+                if let (Some(state), Some(sel), Some(names)) =
+                    (root.upgrade(), monitor.upgrade(), names.upgrade())
+                    && let Some(n) = names.string(sel.selected())
+                    && let Some(m) = state
+                        .monitors
+                        .borrow()
+                        .iter()
+                        .find(|m| m.connector().as_ref() == Some(&n))
+                        .cloned()
+                {
+                    state.preview_external(&m, path);
+                }
+            }
+        });
+        card.append(&expand);
         card.append(&selected);
         let source = gtk::Box::new(gtk::Orientation::Vertical, 6);
         source.append(&choose);
@@ -81,26 +160,171 @@ impl Wallpapers {
         columns.append(&scroll);
         root.append(&columns);
 
-        let appearance = section("Оформление");
-        appearance.append(&slider_row("Затемнение", &dim));
-        appearance.append(&row("Подгонка", None, &fit));
-        appearance.append(&row("Цвет фона", None, &color));
+        let appearance = section(tr("Оформление", "Appearance"));
+        appearance.append(&slider_row(tr("Затемнение", "Dimming"), &dim));
+        appearance.append(&row(tr("Подгонка", "Fit"), None, &fit));
+        appearance.append(&row(tr("Цвет фона", "Background color"), None, &color));
         body.append(&appearance);
 
-        let playback = section("Анимация");
-        playback.append(&slider_row("Частота кадров", &fps));
+        let playback = section(tr("Анимация", "Playback"));
+        playback.append(&slider_row(tr("Частота кадров", "Frame rate cap"), &fps));
         playback.append(&row(
-            "Высокое качество видео",
-            Some("До 1920 × 1080 с учётом пропорций исходника"),
+            tr("По частоте монитора", "Match display refresh"),
+            Some(tr(
+                "Если частота монитора неизвестна, используется заданный предел FPS.",
+                "If the refresh rate is unknown, the manual FPS cap is used.",
+            )),
+            &follow,
+        ));
+        playback.append(&row(
+            tr("Профиль декодирования","Decode profile"),
+            Some(tr("В максимальном режиме кадры не уменьшаются. Для 8K требуется больше памяти и пропускной способности.",
+                "Maximum keeps native frame dimensions and uses more memory and bandwidth at 8K.")),
             &quality,
         ));
-        playback.append(&row("Зацикливать видео", None, &loop_video));
         playback.append(&row(
-            "Пауза на всех мониторах",
-            Some("При полноэкранном окне или игре"),
+            tr("Зацикливать видео", "Loop video"),
+            None,
+            &loop_video,
+        ));
+        playback.append(&row(
+            tr("Пауза на всех мониторах", "Pause on all displays"),
+            Some(tr(
+                "При полноэкранном окне или игре",
+                "When an app or game is fullscreen",
+            )),
             &pause,
         ));
+        playback.append(&row(
+            tr(
+                "Независимое видео монитора",
+                "Independent video per display",
+            ),
+            Some(tr(
+                "Иначе одинаковые зацикленные видео используют общий декодер.",
+                "Otherwise identical looping videos share a decoder.",
+            )),
+            &independent,
+        ));
+        playback.append(&row(
+            tr("Пауза при работе от батареи", "Pause on battery"),
+            None,
+            &battery,
+        ));
+        playback.append(&row(
+            tr("Пауза в режиме энергосбережения", "Pause in power saver"),
+            None,
+            &saver,
+        ));
+        playback.append(&row(
+            tr("Статистика кадров на фоне", "Desktop frame statistics"),
+            Some(tr(
+                "Разрешение декодированного кадра и фактические интервалы подачи кадров в GTK.",
+                "Decoded frame size and measured texture delivery to GTK, not display scanout.",
+            )),
+            &metrics,
+        ));
+        playback.append(&row(
+            tr("Аппаратный декодер видео", "Hardware video decoding"),
+            Some(tr(
+                "FFmpeg выбирает доступный декодер; возможен переход на программный.",
+                "FFmpeg selects a decoder; software fallback is possible.",
+            )),
+            &hardware,
+        ));
+        playback.append(&row(
+            tr(
+                "Преобразовывать HDR-видео в SDR",
+                "Tone-map HDR video to SDR",
+            ),
+            Some(tr(
+                "Видеовыход GTK — SDR. Для PQ и HLG требуется явное согласие на преобразование.",
+                "GTK video output is SDR. PQ and HLG conversion requires your opt-in.",
+            )),
+            &tone,
+        ));
         body.append(&playback);
+        let playlist = super::playlist_editor::Editor::new(source_file.clone(), &status);
+        let queue = section(tr("Плейлист монитора", "Display playlist"));
+        queue.append(&playlist.widget);
+        body.append(&queue);
+        let update = Rc::new({
+            let preview = preview.clone();
+            let quality = quality.downgrade();
+            let fps = fps.downgrade();
+            let loop_video = loop_video.downgrade();
+            let hardware = hardware.downgrade();
+            let tone = tone.downgrade();
+            let follow = follow.downgrade();
+            let monitor = monitor.downgrade();
+            let names = names.downgrade();
+            let manager = Rc::downgrade(self);
+            move || {
+                if let (Some(q), Some(f), Some(l)) =
+                    (quality.upgrade(), fps.upgrade(), loop_video.upgrade())
+                {
+                    let refresh = monitor
+                        .upgrade()
+                        .and_then(|m| names.upgrade()?.string(m.selected()))
+                        .and_then(|name| {
+                            manager
+                                .upgrade()?
+                                .monitors
+                                .borrow()
+                                .iter()
+                                .find(|m| m.connector().as_ref() == Some(&name))
+                                .map(|m| m.refresh_rate())
+                        })
+                        .unwrap_or(0);
+                    let cap = crate::wallpaper::render_policy::Rate::display_cap(
+                        f.value().round() as u32,
+                        follow.upgrade().is_some_and(|s| s.is_active()),
+                        refresh,
+                    );
+                    preview.set_options(
+                        cap,
+                        l.is_active(),
+                        q.selected() == 1,
+                        q.selected() == 2,
+                        crate::wallpaper::DecoderOptions {
+                            allow_hardware: hardware.upgrade().is_some_and(|s| s.is_active()),
+                            tone_map_hdr: tone.upgrade().is_some_and(|s| s.is_active()),
+                        },
+                    );
+                }
+            }
+        });
+        follow.connect_active_notify({
+            let update = update.clone();
+            let fps = fps.downgrade();
+            move |f| {
+                if let Some(widget) = fps.upgrade() {
+                    widget.set_sensitive(!f.is_active());
+                }
+                update();
+            }
+        });
+        monitor.connect_selected_notify({
+            let update = update.clone();
+            move |_| update()
+        });
+        quality.connect_selected_notify({
+            let update = update.clone();
+            move |_| update()
+        });
+        fps.connect_value_changed({
+            let update = update.clone();
+            move |_| update()
+        });
+        hardware.connect_active_notify({
+            let update = update.clone();
+            move |_| update()
+        });
+        tone.connect_active_notify({
+            let update = update.clone();
+            move |_| update()
+        });
+        loop_video.connect_active_notify(move |_| update());
 
         color.connect_changed({
             let preview = preview.clone();
@@ -132,6 +356,15 @@ impl Wallpapers {
             let fps = fps.clone();
             let dim = dim.clone();
             let quality = quality.clone();
+            let playlist = playlist.clone();
+            let follow = follow.clone();
+            let (hardware, tone) = (hardware.clone(), tone.clone());
+            let (independent, battery, saver, metrics) = (
+                independent.clone(),
+                battery.clone(),
+                saver.clone(),
+                metrics.clone(),
+            );
             let pause = pause.clone();
             let loop_video = loop_video.clone();
             let color = color.clone();
@@ -160,8 +393,20 @@ impl Wallpapers {
                     Fit::Fill => 2,
                 });
                 fps.set_value(f64::from(value.fps));
+                follow.set_active(value.match_monitor_rate);
                 dim.set_value(f64::from(value.dim.min(100)));
-                quality.set_active(value.high_quality);
+                quality.set_selected(if value.native_quality {
+                    2
+                } else {
+                    u32::from(value.high_quality)
+                });
+                playlist.set(&value.playlist);
+                hardware.set_active(value.decoder.allow_hardware);
+                tone.set_active(value.decoder.tone_map_hdr);
+                independent.set_active(value.independent_video);
+                battery.set_active(value.pause_on_battery);
+                saver.set_active(value.pause_on_power_saver);
+                metrics.set_active(value.show_metrics);
                 pause.set_active(value.pause_for_fullscreen_elsewhere);
                 loop_video.set_active(value.loop_video);
                 show_source(&selected, selected_path(&value));
@@ -192,11 +437,11 @@ impl Wallpapers {
                 glib::spawn_future_local(async move {
                     match pick_file(
                         anchor,
-                        "Выберите обои",
-                        "Изображения и видео",
+                        tr("Выберите обои", "Choose wallpaper"),
+                        tr("Изображения и видео", "Images and videos"),
                         &[
-                            "gif", "jpg", "jpeg", "png", "apng", "webp", "mp4", "m4v", "mov",
-                            "mkv", "webm",
+                            "avif", "gif", "jpg", "jpeg", "png", "apng", "webp", "mp4", "m4v",
+                            "mov", "mkv", "webm",
                         ],
                     )
                     .await
@@ -229,6 +474,7 @@ impl Wallpapers {
             }
             let context = Rc::downgrade(self);
             let names = names.clone();
+            let all = all.clone();
             let monitor = monitor.clone();
             let dirty = dirty.clone();
             let color = color.clone();
@@ -236,6 +482,15 @@ impl Wallpapers {
             let fps = fps.clone();
             let dim = dim.clone();
             let quality = quality.clone();
+            let playlist = playlist.clone();
+            let follow = follow.clone();
+            let (hardware, tone) = (hardware.clone(), tone.clone());
+            let (independent, battery, saver, metrics) = (
+                independent.clone(),
+                battery.clone(),
+                saver.clone(),
+                metrics.clone(),
+            );
             let pause = pause.clone();
             let columns = columns.downgrade();
             let loop_video = loop_video.clone();
@@ -256,7 +511,10 @@ impl Wallpapers {
                 } else {
                     let Some(rgb) = parse_color(&color.text()) else {
                         dirty.set(false);
-                        status.set_text("Введите цвет в формате #RRGGBB.");
+                        status.set_text(tr(
+                            "Введите цвет в формате #RRGGBB.",
+                            "Enter a color as #RRGGBB.",
+                        ));
                         return;
                     };
                     let file = source_file.borrow().clone();
@@ -269,18 +527,37 @@ impl Wallpapers {
                         loop_video: loop_video.is_active(),
                         fit: selected_fit(&fit),
                         fps: fps.value().round() as u32,
+                        match_monitor_rate: follow.is_active(),
                         dim: dim.value().round() as u8,
-                        high_quality: quality.is_active(),
+                        high_quality: quality.selected() == 1,
+                        native_quality: quality.selected() == 2,
+                        playlist: playlist.get(),
+                        decoder: crate::wallpaper::DecoderOptions {
+                            allow_hardware: hardware.is_active(),
+                            tone_map_hdr: tone.is_active(),
+                        },
+                        independent_video: independent.is_active(),
+                        pause_on_battery: battery.is_active(),
+                        pause_on_power_saver: saver.is_active(),
+                        show_metrics: metrics.is_active(),
                         pause_for_fullscreen_elsewhere: pause.is_active(),
                     })
                 };
-                status.set_text("Применение обоев…");
+                status.set_text(tr("Применение обоев…", "Applying wallpaper…"));
                 let (monitor, status, dirty, refresh) = (
                     monitor.clone(),
                     status.clone(),
                     dirty.clone(),
                     refresh.clone(),
                 );
+                let targets: Vec<String> = if !remove && all.is_active() {
+                    (0..names.n_items())
+                        .filter_map(|i| names.string(i))
+                        .map(|n| n.to_string())
+                        .collect()
+                } else {
+                    vec![name.to_string()]
+                };
                 let index = monitor.selected();
                 monitor.set_sensitive(false);
                 let columns = columns.clone();
@@ -288,7 +565,7 @@ impl Wallpapers {
                     columns.set_sensitive(false);
                 }
                 glib::spawn_future_local(async move {
-                    let result = context.save(name.to_string(), value).await;
+                    let result = context.save_targets(targets, value).await;
                     dirty.set(false);
                     monitor.set_sensitive(true);
                     if let Some(columns) = columns.upgrade() {
@@ -297,11 +574,14 @@ impl Wallpapers {
                     match result {
                         Ok(()) => {
                             refresh(index);
-                            status.set_text("Обои сохранены");
+                            status.set_text(tr("Обои сохранены", "Wallpaper saved"));
                         }
                         Err(error) => {
                             diagnostics::event("shell", "wallpaper_apply_failed", 1);
-                            status.set_text(&format!("Не удалось применить обои. {error}"));
+                            status.set_text(&format!(
+                                "{}: {error}",
+                                tr("Не удалось применить обои", "Could not apply wallpaper")
+                            ));
                         }
                     }
                 });
@@ -320,52 +600,6 @@ fn section(title: &str) -> gtk::Box {
     content
 }
 
-fn row(title: &str, description: Option<&str>, widget: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-    let labels = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    labels.set_hexpand(true);
-    labels.append(
-        &gtk::Label::builder()
-            .label(title)
-            .xalign(0.)
-            .wrap(true)
-            .build(),
-    );
-    if let Some(description) = description {
-        let note = gtk::Label::builder()
-            .label(description)
-            .xalign(0.)
-            .wrap(true)
-            .build();
-        note.add_css_class("dim-label");
-        labels.append(&note);
-    }
-    widget.set_valign(gtk::Align::Center);
-    widget
-        .upcast_ref::<gtk::Widget>()
-        .update_property(&[gtk::accessible::Property::Label(title)]);
-    row.append(&labels);
-    row.append(widget);
-    row
-}
-
-fn slider(min: f64, max: f64, unit: &'static str) -> gtk::Scale {
-    let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, min, max, 1.);
-    scale.set_digits(0);
-    scale.set_draw_value(true);
-    scale.set_value_pos(gtk::PositionType::Right);
-    scale.set_format_value_func(move |_, value| format!("{value:.0} {unit}"));
-    scale
-}
-
-fn slider_row(title: &str, scale: &gtk::Scale) -> gtk::Box {
-    let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    row.append(&gtk::Label::builder().label(title).xalign(0.).build());
-    scale.update_property(&[gtk::accessible::Property::Label(title)]);
-    row.append(scale);
-    row
-}
-
 fn selected_fit(selection: &gtk::DropDown) -> Fit {
     match selection.selected() {
         1 => Fit::Contain,
@@ -382,7 +616,7 @@ fn show_source(label: &gtk::Label, path: Option<&PathBuf>) {
             .to_string_lossy();
         label.set_text(&name);
     } else {
-        label.set_text("Однотонный фон");
+        label.set_text(tr("Однотонный фон", "Solid color"));
     }
 }
 

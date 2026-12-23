@@ -1,10 +1,15 @@
+mod editor_widgets;
+mod external;
 mod playback;
+mod playlist_editor;
 mod preferences;
+mod rotation;
+mod watches;
 
-use playback::{Playback, Prepared, prepare};
+pub(in crate::wallpaper) use playback::{Playback, Prepared, prepare};
 
 use super::{
-    Fit, Frame, Preference, Settings, decode,
+    Fit, Frame, Preference, Settings,
     preview::Preview,
     video::{Clip, Players, Quality, VideoOutput, is_video},
 };
@@ -32,10 +37,17 @@ pub(crate) struct Wallpapers {
     covered: RefCell<BTreeSet<String>>,
     fullscreen: Cell<bool>,
     reduced: Cell<bool>,
+    battery: Cell<Option<bool>>,
+    saver: Cell<bool>,
+    power_pending: Cell<bool>,
+    power_watch: RefCell<Option<glib::SourceId>>,
+    config_watch: RefCell<Option<gio::FileMonitor>>,
+    delayed_reload: RefCell<Option<glib::SourceId>>,
 }
 
 struct Output {
     monitor: gdk::Monitor,
+    rotation: Option<glib::SourceId>,
     preference: Preference,
     window: gtk::ApplicationWindow,
     playback: Rc<Playback>,
@@ -43,6 +55,9 @@ struct Output {
 
 impl Drop for Output {
     fn drop(&mut self) {
+        if let Some(timer) = self.rotation.take() {
+            timer.remove();
+        }
         self.playback.animate(false);
         self.window.destroy();
     }
@@ -59,7 +74,7 @@ impl Wallpapers {
             diagnostics::event("shell", "wallpaper_settings_load_failed", 1);
             Settings::default()
         });
-        Rc::new(Self {
+        let state = Rc::new(Self {
             app: app.clone(),
             path,
             settings: RefCell::new(settings),
@@ -69,7 +84,16 @@ impl Wallpapers {
             covered: RefCell::default(),
             fullscreen: Cell::new(false),
             reduced: Cell::new(false),
-        })
+            battery: Cell::new(None),
+            saver: Cell::new(false),
+            power_pending: Cell::new(false),
+            power_watch: RefCell::default(),
+            config_watch: RefCell::default(),
+            delayed_reload: RefCell::default(),
+        });
+        state.watch_config();
+        state.sync_power_watch();
+        state
     }
 
     pub(crate) fn sync(self: &Rc<Self>, monitors: &[gdk::Monitor]) {
@@ -121,7 +145,13 @@ impl Wallpapers {
 
     fn can_animate(&self, name: &str, preference: &Preference) -> bool {
         let pause_all = preference.pause_for_fullscreen_elsewhere && self.fullscreen.get();
-        !(self.reduced.get() || self.covered.borrow().contains(name) || pause_all)
+        let power = super::render_policy::power_pause(
+            preference.pause_on_battery,
+            preference.pause_on_power_saver,
+            self.battery.get(),
+            self.saver.get(),
+        );
+        !(self.reduced.get() || self.covered.borrow().contains(name) || pause_all || power)
     }
 
     fn mount(
@@ -145,6 +175,9 @@ impl Wallpapers {
         overlay.set_child(Some(&background));
         overlay.add_overlay(&picture);
         overlay.add_overlay(&dimmer(preference.dim));
+        if preference.show_metrics {
+            overlay.add_overlay(&super::metrics::label(&picture));
+        }
 
         let window = gtk::ApplicationWindow::builder()
             .application(&self.app)
@@ -166,18 +199,25 @@ impl Wallpapers {
                 surface.set_input_region(Some(&gtk::cairo::Region::create()));
             }
         });
-        let playback = Playback::new(picture, preference.fps);
-        let pending = preference.clone();
+        let mut pending = preference.clone();
+        pending.fps = super::render_policy::Rate::display_cap(
+            pending.fps,
+            pending.match_monitor_rate,
+            monitor.refresh_rate(),
+        );
+        let playback = Playback::new(picture, pending.fps);
         let output = Output {
             monitor: monitor.clone(),
+            rotation: None,
             preference,
             window,
             playback: playback.clone(),
         };
         output.window.present();
         self.layers.borrow_mut().insert(name.clone(), output);
+        self.start_rotation(&name, &pending, &playback);
         if let Some(media) = media {
-            playback.set_media(media, &self.videos);
+            playback.set_media(media, &self.videos, pending.independent_video);
             playback.animate(self.can_animate(&name, &pending));
         } else if selected_path(&pending).is_some() {
             let weak = Rc::downgrade(self);
@@ -188,7 +228,11 @@ impl Wallpapers {
                         if let (Some(wallpapers), Some(playback)) =
                             (weak.upgrade(), playback.upgrade())
                         {
-                            playback.set_media(media, &wallpapers.videos);
+                            playback.set_media(
+                                media,
+                                &wallpapers.videos,
+                                pending.independent_video,
+                            );
                             playback.animate(wallpapers.can_animate(&name, &pending));
                         }
                     }
@@ -200,28 +244,72 @@ impl Wallpapers {
     }
 
     async fn save(self: &Rc<Self>, name: String, value: Option<Preference>) -> std::io::Result<()> {
-        let media = match value.clone() {
-            Some(preference) => prepare(preference).await?,
+        self.save_targets(vec![name], value).await
+    }
+
+    async fn save_targets(
+        self: &Rc<Self>,
+        names: Vec<String>,
+        value: Option<Preference>,
+    ) -> std::io::Result<()> {
+        if names.is_empty() {
+            return Err(std::io::Error::other(super::tr(
+                "Нет подключённых дисплеев",
+                "No connected displays",
+            )));
+        }
+        // Decode before committing; a bad file must never replace a working background.
+        let mut media = match value.clone() {
+            Some(mut preference) => {
+                let refresh = self
+                    .monitors
+                    .borrow()
+                    .iter()
+                    .find(|m| m.connector().as_deref() == Some(&names[0]))
+                    .map_or(0, |m| m.refresh_rate());
+                preference.fps = super::render_policy::Rate::display_cap(
+                    preference.fps,
+                    preference.match_monitor_rate,
+                    refresh,
+                );
+                prepare(preference).await?
+            }
             None => None,
         };
-        let mut next = self.settings.borrow().clone();
-        if let Some(value) = &value {
-            next.outputs.insert(name.clone(), value.clone());
-        } else {
-            next.outputs.remove(&name);
+        let attached = self.monitors.borrow().clone();
+        if names.iter().any(|name| {
+            !attached
+                .iter()
+                .any(|m| m.connector().as_deref() == Some(name))
+        }) {
+            return Err(std::io::Error::other(super::tr(
+                "Набор мониторов изменился; повторите применение.",
+                "Connected displays changed; apply again.",
+            )));
+        }
+        let mut next = Settings::load(&self.path)?;
+        for name in &names {
+            if let Some(p) = &value {
+                next.outputs.insert(name.clone(), p.clone());
+            } else {
+                next.outputs.remove(name);
+            }
         }
         next.save(&self.path)?;
         self.settings.replace(next);
-        self.layers.borrow_mut().remove(&name);
-        let monitor = self
-            .monitors
-            .borrow()
-            .iter()
-            .find(|monitor| monitor.connector().as_deref() == Some(&name))
-            .cloned();
-        if let (Some(monitor), Some(value)) = (monitor, value) {
-            self.mount(name, &monitor, value, media);
+        self.sync_power_watch();
+        for name in names {
+            self.layers.borrow_mut().remove(&name);
+            if let Some(m) = attached
+                .iter()
+                .find(|m| m.connector().as_deref() == Some(&name))
+                && let Some(p) = value.clone()
+            {
+                self.mount(name, m, p, media.take());
+            }
         }
+        // An external writer may also have changed an output not in this transaction.
+        self.sync(&attached);
         Ok(())
     }
 }

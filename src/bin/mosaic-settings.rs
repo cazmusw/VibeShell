@@ -1,0 +1,491 @@
+#[path = "settings_app/backend.rs"]
+mod backend;
+#[path = "settings_app/backup.rs"]
+mod backup;
+#[path = "settings_app/catalog.rs"]
+mod catalog;
+#[path = "settings_app/display.rs"]
+mod display;
+#[path = "settings_app/fields.rs"]
+mod fields;
+#[path = "settings_app/pages.rs"]
+mod pages;
+#[path = "settings_app/system.rs"]
+mod system;
+#[path = "settings_app/widgets.rs"]
+mod widgets;
+use backend::Snapshot;
+use catalog::Text;
+use gtk::{gdk, gio, glib, prelude::*};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+type Binding = Box<dyn Fn(Option<&Snapshot>, bool)>;
+struct Center {
+    window: gtk::ApplicationWindow,
+    sidebar: gtk::Box,
+    nav: Vec<(&'static str, gtk::Button, gtk::Label)>,
+    search: gtk::SearchEntry,
+    back: gtk::Button,
+    crumb: gtk::Label,
+    heading: gtk::Label,
+    subheading: gtk::Label,
+    items: gtk::Box,
+    scroll: gtk::ScrolledWindow,
+    notice: gtk::Label,
+    route: RefCell<String>,
+    last_search: RefCell<String>,
+    history: RefCell<Vec<String>>,
+    en: Cell<bool>,
+    manual_compact: Cell<bool>,
+    compact: Cell<bool>,
+    bindings: RefCell<Vec<Binding>>,
+    cfg: RefCell<Option<Snapshot>>,
+    syncing: Cell<bool>,
+    busy: Cell<bool>,
+    queued: RefCell<Vec<(String, toml::Value)>>,
+    managed: bool,
+    recent: RefCell<Vec<&'static str>>,
+    epoch: Cell<u64>,
+    bus: RefCell<Option<gio::DBusConnection>>,
+    subs: RefCell<Vec<gio::SignalSubscription>>,
+    _size: gtk::WidgetPaintable,
+}
+impl Center {
+    fn t<'a>(&self, ru: &'a str, en: &'a str) -> &'a str {
+        if self.en.get() { en } else { ru }
+    }
+    fn tr(&self, txt: Text) -> &'static str {
+        self.t(txt.0, txt.1)
+    }
+    fn status(&self, msg: &str) {
+        self.notice.set_text(msg);
+        self.notice.set_visible(!msg.is_empty());
+        if !msg.is_empty() && self.window.is_mapped() {
+            self.notice
+                .announce(msg, gtk::AccessibleAnnouncementPriority::Medium);
+        }
+    }
+    fn create(app: &gtk::Application) -> Rc<Self> {
+        let en = system::english();
+        let t = |a: &'static str, b: &'static str| if en { b } else { a };
+        let window = gtk::ApplicationWindow::builder()
+            .application(app)
+            .title(t("Настройки Mosaic", "Mosaic Settings"))
+            .default_width(1030)
+            .default_height(705)
+            .build();
+        window.add_css_class("mosaic-settings");
+        window.add_css_class("mosaic-surface");
+        let header = gtk::HeaderBar::new();
+        let back = widgets::icon_button(
+            "go-previous-symbolic",
+            t("Назад (Alt+←)", "Back (Alt+Left)"),
+        );
+        header.pack_start(&back);
+        let compact = widgets::icon_button(
+            "sidebar-show-symbolic",
+            t(
+                "Свернуть или развернуть меню",
+                "Collapse or expand navigation",
+            ),
+        );
+        header.pack_start(&compact);
+        let title = gtk::Label::new(Some(t("Настройки Mosaic", "Mosaic Settings")));
+        title.add_css_class("heading");
+        header.set_title_widget(Some(&title));
+        window.set_titlebar(Some(&header));
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        sidebar.add_css_class("mosaic-sidebar");
+        sidebar.add_css_class("settings-sidebar");
+        sidebar.set_size_request(252, -1);
+        let nav_sc = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .vexpand(true)
+            .build();
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        nav_sc.set_child(Some(&list));
+        sidebar.append(&nav_sc);
+        root.append(&sidebar);
+        let mut nav = Vec::new();
+        for c in catalog::CATEGORIES {
+            let name = t(c.name.0, c.name.1);
+            let btn = gtk::Button::new();
+            btn.add_css_class("flat");
+            btn.add_css_class("settings-nav");
+            btn.set_tooltip_text(Some(name));
+            btn.update_property(&[gtk::accessible::Property::Label(name)]);
+            let r = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            r.append(&gtk::Image::from_icon_name(c.icon));
+            let l = gtk::Label::new(Some(name));
+            l.set_xalign(0.);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            r.append(&l);
+            btn.set_child(Some(&r));
+            list.append(&btn);
+            nav.push((c.id, btn, l));
+        }
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        column.add_css_class("settings-content");
+        column.set_hexpand(true);
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some(t(
+            "Найти параметр (Ctrl+F)",
+            "Find a setting (Ctrl+F)",
+        )));
+        search.update_property(&[gtk::accessible::Property::Label(t(
+            "Поиск по настройкам",
+            "Search settings",
+        ))]);
+        column.append(&search);
+        let crumb = widgets::text("", "mosaic-muted");
+        column.append(&crumb);
+        let scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        let main = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        let heading = widgets::text("", "mosaic-page-title");
+        heading.set_focusable(true);
+        heading.set_accessible_role(gtk::AccessibleRole::Heading);
+        let subheading = widgets::text("", "mosaic-muted");
+        main.append(&heading);
+        main.append(&subheading);
+        let items = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        main.append(&items);
+        scroll.set_child(Some(&main));
+        column.append(&scroll);
+        let notice = widgets::text("", "settings-status");
+        notice.set_visible(false);
+        column.append(&notice);
+        root.append(&column);
+        window.set_child(Some(&root));
+        let size = gtk::WidgetPaintable::new(Some(&window));
+        let s = Rc::new(Self {
+            window,
+            sidebar,
+            nav,
+            search,
+            back,
+            crumb,
+            heading,
+            subheading,
+            items,
+            scroll,
+            notice,
+            route: RefCell::new("home".into()),
+            last_search: Default::default(),
+            history: Default::default(),
+            en: Cell::new(en),
+            manual_compact: Cell::default(),
+            compact: Cell::default(),
+            bindings: Default::default(),
+            cfg: Default::default(),
+            syncing: Cell::default(),
+            busy: Cell::default(),
+            queued: Default::default(),
+            managed: glib::user_config_dir()
+                .join("mosaic-shell/config.toml")
+                .is_symlink(),
+            recent: Default::default(),
+            epoch: Cell::default(),
+            bus: Default::default(),
+            subs: Default::default(),
+            _size: size.clone(),
+        });
+        let weak = Rc::downgrade(&s);
+        size.connect_invalidate_size(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.resize();
+            }
+        });
+        for (id, btn, _) in &s.nav {
+            let id = *id;
+            let weak = Rc::downgrade(&s);
+            btn.connect_clicked(move |_| {
+                if let Some(s) = weak.upgrade() {
+                    s.go(id, true, None);
+                }
+            });
+        }
+        let weak = Rc::downgrade(&s);
+        s.back.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.back();
+            }
+        });
+        let weak = Rc::downgrade(&s);
+        compact.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.manual_compact.set(!s.manual_compact.get());
+                s.resize();
+            }
+        });
+        let weak = Rc::downgrade(&s);
+        s.search.connect_search_changed(move |w| {
+            if let Some(s) = weak.upgrade()
+                && *s.last_search.borrow() != w.text().as_str()
+            {
+                s.paint(None);
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&s);
+        keys.connect_key_pressed(move |_, k, _, mods| {
+            if let Some(s) = weak.upgrade() {
+                if mods.contains(gdk::ModifierType::CONTROL_MASK)
+                    && matches!(k, gdk::Key::f | gdk::Key::F)
+                {
+                    s.search.grab_focus();
+                    return glib::Propagation::Stop;
+                }
+                if mods.contains(gdk::ModifierType::ALT_MASK) && k == gdk::Key::Left {
+                    s.back();
+                    return glib::Propagation::Stop;
+                }
+                if k == gdk::Key::Escape && !s.search.text().is_empty() {
+                    s.search.set_text("");
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        s.window.add_controller(keys);
+        s.connect();
+        s
+    }
+    fn resize(&self) {
+        let width = self.window.width();
+        let v = self.manual_compact.get() || (width > 0 && width < 800);
+        if self.compact.replace(v) == v {
+            return;
+        }
+        self.sidebar.set_size_request(if v { 52 } else { 252 }, -1);
+        for (_, _, l) in &self.nav {
+            l.set_visible(!v);
+        }
+        if v {
+            self.window.add_css_class("narrow");
+        } else {
+            self.window.remove_css_class("narrow");
+        }
+    }
+    fn back(self: &Rc<Self>) {
+        if !self.search.text().is_empty() {
+            self.search.set_text("");
+            return;
+        }
+        let last = self.history.borrow_mut().pop();
+        if let Some(id) = last {
+            self.go(&id, false, None);
+        }
+    }
+    fn go(self: &Rc<Self>, id: &str, remember: bool, focus: Option<&'static str>) {
+        let id = match id {
+            "" | "general" => "home",
+            "appearance" => "theme",
+            "wallpapers" => "wallpaper",
+            "networking" => "network",
+            id => id,
+        };
+        let id = if catalog::category(id).is_some() || catalog::page(id).is_some() {
+            id
+        } else {
+            "home"
+        };
+        let last = self.route.replace(id.to_owned());
+        if remember && last != id {
+            let mut h = self.history.borrow_mut();
+            h.push(last);
+            if h.len() > 64 {
+                h.remove(0);
+            }
+        }
+        if !self.search.text().is_empty() {
+            self.search.set_text("");
+        }
+        self.paint(focus);
+        if remember && focus.is_none() {
+            self.heading.grab_focus();
+        }
+    }
+    fn paint(self: &Rc<Self>, focus: Option<&'static str>) {
+        self.bindings.borrow_mut().clear();
+        while let Some(w) = self.items.first_child() {
+            self.items.remove(&w);
+        }
+        let id = self.route.borrow().clone();
+        let pg = catalog::page(&id);
+        let cat = catalog::category(pg.map_or(id.as_str(), |p| p.category))
+            .unwrap_or(&catalog::CATEGORIES[0]);
+        let q = self.search.text();
+        let searching = !q.trim().is_empty();
+        self.last_search.replace(q.to_string());
+        for (cid, btn, _) in &self.nav {
+            let current = !searching && *cid == cat.id;
+            if current {
+                btn.add_css_class("selected")
+            } else {
+                btn.remove_css_class("selected")
+            };
+            btn.update_state(&[gtk::accessible::State::Selected(Some(current))]);
+        }
+        self.back
+            .set_sensitive(searching || !self.history.borrow().is_empty());
+        self.scroll.vadjustment().set_value(0.);
+        if searching {
+            self.crumb
+                .set_text(self.t("Настройки › Поиск", "Settings › Search"));
+            self.heading
+                .set_text(self.t("Результаты поиска", "Search results"));
+            self.subheading.set_text(q.trim());
+            self.search_results(&q);
+            return;
+        }
+        self.heading
+            .set_text(self.tr(pg.map_or(cat.name, |p| p.name)));
+        self.subheading
+            .set_text(self.tr(pg.map_or(cat.desc, |p| p.desc)));
+        self.crumb.set_text(&format!(
+            "{} › {}",
+            self.t("Настройки", "Settings"),
+            self.tr(cat.name)
+        ));
+        if id == "home" {
+            self.home();
+        } else if let Some(pg) = pg {
+            self.build_page(pg, focus)
+        } else {
+            for p in catalog::PAGES.iter().filter(|p| p.category == cat.id) {
+                self.link(p.id, self.tr(p.name), self.tr(p.desc), None);
+            }
+        }
+        self.sync();
+    }
+    fn search_results(self: &Rc<Self>, q: &str) {
+        let mut n = 0;
+        for f in fields::FIELDS.iter() {
+            let Some(p) = catalog::page(f.page) else {
+                continue;
+            };
+            if catalog::matches(
+                q,
+                &[
+                    f.name.0, f.name.1, f.key, f.desc.0, f.desc.1, p.name.0, p.name.1,
+                ],
+            ) {
+                self.link(
+                    f.page,
+                    self.tr(f.name),
+                    &format!(
+                        "{} › {} · {}",
+                        self.tr(catalog::category(p.category).unwrap().name),
+                        self.tr(p.name),
+                        self.tr(f.desc)
+                    ),
+                    Some(f.key),
+                );
+                n += 1;
+            }
+        }
+        for p in catalog::PAGES
+            .iter()
+            .filter(|p| catalog::page_matches(p, q))
+        {
+            self.link(
+                p.id,
+                self.tr(p.name),
+                &format!(
+                    "{} › {} · {}",
+                    self.tr(catalog::category(p.category).unwrap().name),
+                    self.tr(p.name),
+                    self.tr(p.desc)
+                ),
+                None,
+            );
+            n += 1;
+        }
+        if n == 0 {
+            self.items.append(&widgets::text(
+                self.t(
+                    "Ничего не найдено. Попробуйте другое слово.",
+                    "No results. Try a different keyword.",
+                ),
+                "mosaic-muted",
+            ));
+        }
+    }
+    fn link(
+        self: &Rc<Self>,
+        dest: &'static str,
+        name: &str,
+        desc: &str,
+        focus: Option<&'static str>,
+    ) {
+        let b = widgets::link(name, desc);
+        let weak = Rc::downgrade(self);
+        b.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.go(dest, true, focus)
+            }
+        });
+        self.items.append(&b);
+    }
+}
+fn main() -> glib::ExitCode {
+    if let Some(code) = display::guard_entry() {
+        return code;
+    }
+    let app = gtk::Application::builder()
+        .application_id("org.mosaic.Settings")
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    app.add_main_option(
+        "page",
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Open settings page",
+        Some("ID"),
+    );
+    let active: Rc<RefCell<Option<Rc<Center>>>> = Default::default();
+    app.connect_startup(|app| {
+        mosaic_design::install(app);
+        if let (Some(d), Some(icons)) =
+            (gdk::Display::default(), option_env!("MOSAIC_GTK_ICON_DIR"))
+        {
+            gtk::IconTheme::for_display(&d).add_search_path(icons);
+        }
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("settings_app/settings.css"));
+        if let Some(d) = gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(
+                &d,
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
+    });
+    app.connect_command_line(move |app, cmd| {
+        let page = cmd
+            .options_dict()
+            .lookup::<String>("page")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| "home".into());
+        let old = active.borrow().clone();
+        let s = old.unwrap_or_else(|| {
+            let s = Center::create(app);
+            active.replace(Some(s.clone()));
+            s
+        });
+        s.go(&page, false, None);
+        s.window.present();
+        glib::ExitCode::SUCCESS
+    });
+    app.run()
+}

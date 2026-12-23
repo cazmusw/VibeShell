@@ -171,7 +171,11 @@ impl DesktopMenu {
         dialog.present();
     }
 
-    pub(super) fn receive_drop(self: &Rc<Self>, directory: gio::File, sources: Vec<PathBuf>) -> bool {
+    pub(super) fn receive_drop(
+        self: &Rc<Self>,
+        directory: gio::File,
+        sources: Vec<PathBuf>,
+    ) -> bool {
         let Some(window) = self.window.upgrade() else {
             return false;
         };
@@ -306,7 +310,9 @@ impl NameAction {
     }
 }
 
-pub(super) async fn ensure_directory(directory: &gio::File) -> Result<std::path::PathBuf, glib::Error> {
+pub(super) async fn ensure_directory(
+    directory: &gio::File,
+) -> Result<std::path::PathBuf, glib::Error> {
     let path = directory.path().expect("desktop directory is local");
     let path_for_worker = path.clone();
     gio::spawn_blocking(move || std::fs::create_dir_all(path_for_worker))

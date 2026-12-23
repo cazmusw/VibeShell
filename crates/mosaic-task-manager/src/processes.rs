@@ -4,9 +4,24 @@ mod control;
 mod procfs;
 
 use control::ProcessScope;
-pub use control::terminate;
-use procfs::{ProcessFiles, disk_bytes, status_field};
+pub use control::{ProcessSignal, signal, terminate};
+#[path = "processes/detail.rs"]
+mod detail;
+pub use detail::{properties, ticks_per_second};
+#[path = "processes/environment.rs"]
+mod environment;
+pub use environment::environment_summary;
+#[path = "processes/groups.rs"]
+mod groups;
+pub use groups::groups;
+#[path = "processes/tree.rs"]
+mod tree;
+pub use tree::{terminate_tree, tree_targets};
+#[path = "processes/handles.rs"]
+mod handles;
+pub use handles::{connections, open_files};
 pub use procfs::executable;
+use procfs::{ProcessFiles, disk_bytes, status_field};
 
 use std::{collections::HashMap, fs, io, os::unix::ffi::OsStrExt};
 
@@ -23,6 +38,14 @@ pub struct Process {
     pub identity: Identity,
     pub name: String,
     pub rss_kib: Option<u64>,
+    pub vm_kib: Option<u64>,
+    pub gpu_vram_bytes: Option<u64>,
+    /// Highest sampled SM utilization of this process across visible GPUs.
+    pub gpu_busy_pct: Option<u32>,
+    pub read_write_bps: Option<(u64, u64)>,
+    pub uid: u32,
+    /// Real systemd app scope if available; never group arbitrary desktop descendants.
+    pub app_scope: Option<String>,
     pub user: String,
     pub own: bool,
     pub state: &'static str,
@@ -119,6 +142,16 @@ pub fn snapshot() -> io::Result<Vec<Process>> {
             identity: Identity::from(&stat),
             name,
             rss_kib,
+            gpu_vram_bytes: None,
+            gpu_busy_pct: None,
+            vm_kib: status_field(&status, "VmSize:")
+                .and_then(|v| v.split_whitespace().next()?.parse().ok()),
+            uid,
+            read_write_bps: None,
+            app_scope: files
+                .read("cgroup")
+                .ok()
+                .and_then(|b| groups::scope_key(&String::from_utf8_lossy(&b))),
             own,
             user: users.get(&uid).cloned().unwrap_or_else(|| uid.to_string()),
             state: state(stat.state),

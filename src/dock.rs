@@ -1,6 +1,6 @@
 mod builder;
-mod indicator;
 mod diagnostics;
+mod indicator;
 
 use indicator::Indicator;
 

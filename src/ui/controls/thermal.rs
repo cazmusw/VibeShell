@@ -1,7 +1,11 @@
 use super::*;
 
 impl View {
-    pub(in crate::ui) fn show_temperatures(self: &Rc<Self>, source: Option<&gdk::Monitor>, hint: &str) {
+    pub(in crate::ui) fn show_temperatures(
+        self: &Rc<Self>,
+        source: Option<&gdk::Monitor>,
+        hint: &str,
+    ) {
         let Some(monitor) = self.dialog_monitor(source, hint) else {
             return;
         };

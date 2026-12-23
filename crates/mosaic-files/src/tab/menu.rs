@@ -15,6 +15,7 @@ pub(super) enum ItemAction {
     ToggleBookmark,
     CopyPath,
     Properties,
+    Wallpaper,
     Create(CreateKind),
     Command(Command),
 }
@@ -28,6 +29,7 @@ impl ItemAction {
                 | Self::Terminal
                 | Self::OpenAsAdministrator
                 | Self::ToggleBookmark
+                | Self::Wallpaper
                 | Self::Pack
                 | Self::Unpack
         )
@@ -46,6 +48,7 @@ impl ItemAction {
             Self::CopyPath | Self::Command(Command::Clip(Kind::Copy)) => "edit-copy-symbolic",
             Self::Command(Command::Clip(Kind::Move)) => "edit-cut-symbolic",
             Self::Properties => "document-properties-symbolic",
+            Self::Wallpaper => "preferences-desktop-wallpaper-symbolic",
             Self::Create(CreateKind::File) => "document-new-symbolic",
             Self::Create(CreateKind::Folder) => "folder-new-symbolic",
             Self::Command(Command::Rename) => "document-edit-symbolic",
@@ -186,6 +189,31 @@ impl Tab {
                 ("Открыть в новом окне", ItemAction::OpenWindow, folder),
             ],
             &[("Копировать путь", ItemAction::CopyPath, true)],
+            &[(
+                "Использовать в качестве обоев…",
+                ItemAction::Wallpaper,
+                single
+                    && item
+                        .as_ref()
+                        .and_then(|(file, dir)| if *dir { None } else { file.path() })
+                        .is_some_and(|path| {
+                            path.file_name().and_then(|s| s.to_str()) == Some("project.json")
+                                || path.extension().and_then(|s| s.to_str()).is_some_and(|s| {
+                                    matches!(
+                                        s.to_ascii_lowercase().as_str(),
+                                        "png"
+                                            | "jpg"
+                                            | "jpeg"
+                                            | "gif"
+                                            | "webp"
+                                            | "mp4"
+                                            | "webm"
+                                            | "mkv"
+                                            | "mov"
+                                    )
+                                })
+                        }),
+            )],
             &[("Свойства", ItemAction::Properties, single)],
             &[
                 (

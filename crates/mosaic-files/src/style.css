@@ -1,28 +1,28 @@
 /* App-scoped GTK tokens. Keep the system's font size and text scaling. */
 :root {
-    --files-canvas: #1C1F28;
-    --files-sidebar: #191C24;
-    --files-title: #171A21;
-    --files-nav: #252832;
-    --files-card: #282B33;
-    --files-hover: #30343E;
-    --files-selected: #353A46;
-    --files-line: #2D303A;
-    --files-text: #F0F1F4;
-    --files-secondary: #A5A9B4;
+    --files-canvas: var(--mosaic-canvas);
+    --files-sidebar: var(--mosaic-sidebar);
+    --files-title: var(--mosaic-title);
+    --files-nav: var(--mosaic-surface);
+    --files-card: var(--mosaic-card);
+    --files-hover: var(--mosaic-hover);
+    --files-selected: var(--mosaic-selected);
+    --files-line: var(--mosaic-line);
+    --files-text: var(--mosaic-text);
+    --files-secondary: var(--mosaic-secondary);
     /* The reference gray is 7.25:1 on the sidebar, but only 4.84:1
        on selection. Raised and interactive surfaces use brighter inks. */
-    --files-muted: #B5B9C4;
-    --files-interactive-muted: #CDD1DC;
-    --files-accent: #91B5FF;
-    --files-focus: #D5E4FF;
-    --files-disabled: #9BA1AF;
-    --files-danger: #FFACA9;
-    --files-folder: #E8BF73;
-    --files-teal: #82CFBC;
-    --files-lilac: #C6ABEF;
-    --files-pink: #E6A9C9;
-    --files-blue: #9FC8E9;
+    --files-muted: var(--mosaic-secondary);
+    --files-interactive-muted: var(--mosaic-text);
+    --files-accent: var(--mosaic-accent);
+    --files-focus: var(--mosaic-focus);
+    --files-disabled: var(--mosaic-disabled);
+    --files-danger: var(--mosaic-error);
+    --files-folder: var(--mosaic-folder);
+    --files-teal: var(--mosaic-teal);
+    --files-lilac: var(--mosaic-lilac);
+    --files-pink: var(--mosaic-lilac);
+    --files-blue: var(--mosaic-accent);
     --files-step: 4px;
     --files-s2: 8px;
     --files-s3: 12px;
@@ -47,11 +47,11 @@
 
 @media (prefers-contrast: more) {
     :root {
-        --files-secondary: #D7DCE5;
-        --files-muted: #D7DCE5;
-        --files-interactive-muted: #E0E4EB;
-        --files-line: #888E9B;
-        --files-focus: #F0F1F4;
+        --files-secondary: var(--mosaic-text);
+        --files-muted: var(--mosaic-text);
+        --files-interactive-muted: var(--mosaic-text);
+        --files-line: var(--mosaic-secondary);
+        --files-focus: var(--mosaic-focus);
     }
 }
 
@@ -251,7 +251,7 @@ window.dialog.message button:disabled {
     font-weight: 600;
 }
 .mosaic-files .files-place-row.is-current:dir(rtl) { border-right-color: var(--files-accent); }
-.mosaic-files .files-place-row.is-current .files-place-button image { color: var(--files-accent); }
+.mosaic-files .files-place-row.is-current .files-place-button image { color: var(--mosaic-accent-ink); }
 .mosaic-files .files-place-button, .mosaic-files .files-place-disclosure {
     min-height: 36px;
     padding: 0 var(--files-s2);

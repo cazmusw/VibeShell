@@ -269,14 +269,21 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         assert '\tservices\texit\t1' in ctl('logs').stdout
         def dialog():
             return tomllib.loads(ctl('dialog','state').stdout)
-        for command in ['launcher','settings']:
-            ctl(command)
-            wait(lambda:dialog()['mapped'] and dialog()['kind']==command)
-            if command=='launcher' and a.grim and a.screenshot:
-                time.sleep(.2)
-                subprocess.run([a.grim,'-o','HEADLESS-1',a.screenshot],env=env,check=True,timeout=5)
-            ctl('dialog','close')
-            wait(lambda:not dialog()['mapped'])
+        ctl('launcher')
+        wait(lambda:dialog()['mapped'] and dialog()['kind']=='launcher')
+        if a.grim and a.screenshot:
+            time.sleep(.2)
+            subprocess.run([a.grim,'-o','HEADLESS-1',a.screenshot],env=env,check=True,timeout=5)
+        ctl('dialog','close')
+        wait(lambda:not dialog()['mapped'])
+        # Settings is an independent xdg-toplevel, not a shell-owned overlay.
+        def settings_window():
+            return next((row for row in windows() if len(row)==5 and
+                         row[2]=='"org.mosaic.Settings"' and row[4]=='false'),None)
+        ctl('settings')
+        settings_key=wait(settings_window)[:2]
+        ctl('window','close',*settings_key)
+        wait(lambda:not settings_window())
         if a.launcher_check:
             launcher_check.run(ctl, wait, fixture, root, a.wtype, env)
             w = wait(fixture)

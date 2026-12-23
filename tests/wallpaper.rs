@@ -86,3 +86,31 @@ fn decodes_gif_frames_with_their_delays() {
     std::fs::write(&file, oversized).unwrap();
     assert!(decode(&file).is_err());
 }
+
+#[test]
+fn ultrawide_static_source_is_not_silently_resized() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ultrawide.png");
+    let pix = image::RgbaImage::from_pixel(5120, 3, image::Rgba([4, 17, 91, 255]));
+    pix.save(&path).unwrap();
+    let frames = decode(&path).unwrap();
+    assert_eq!((frames[0].width, frames[0].height), (5120, 3));
+}
+
+#[test]
+fn original_mit_web_clock_is_a_poster_not_an_executable_scene() {
+    use mosaic_shell_tools::wallpaper::engine::{ProjectKind, load_project};
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minimalist-clock");
+    let project = load_project(&root.join("project.json")).unwrap();
+    assert_eq!(project.title, "Minimalist Clock");
+    assert_eq!(project.kind, ProjectKind::WebPreview);
+    assert_eq!(
+        project.source,
+        root.join("preview.gif").canonicalize().unwrap()
+    );
+    let frames = decode(&project.source).unwrap();
+    assert!(!frames.is_empty());
+    assert_eq!((frames[0].width, frames[0].height), (256, 256));
+    println!("original clock poster: {} frames, 256 × 256", frames.len());
+}

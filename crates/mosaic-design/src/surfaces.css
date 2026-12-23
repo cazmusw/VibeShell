@@ -1,0 +1,18 @@
+.mosaic-surface, window.mosaic-surface {
+  font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+  background: var(--mosaic-canvas); color: var(--mosaic-text);
+}
+.mosaic-surface headerbar { background: var(--mosaic-title); color: var(--mosaic-text); }
+.mosaic-sidebar { background: var(--mosaic-sidebar); color: var(--mosaic-text); padding: 8px; }
+.mosaic-card { background: var(--mosaic-card); color: var(--mosaic-text); border-radius: 12px; padding: 12px; }
+.mosaic-page-title { font-size: 1.85rem; font-weight: 700; }
+.mosaic-section-title { font-size: 1.35rem; font-weight: 600; }
+.mosaic-muted { color: var(--mosaic-secondary); }
+.mosaic-surface :focus-visible, .mosaic-window :focus-visible { outline: 3px solid var(--mosaic-focus); outline-offset: -3px; }
+.mosaic-surface button { border-radius: 8px; box-shadow: none; transition: background-color 140ms ease-out; }
+.mosaic-surface button:hover { background-color: var(--mosaic-hover); color: var(--mosaic-text); }
+.mosaic-surface button:checked, .mosaic-surface row:selected { background-color: var(--mosaic-selected); color: var(--mosaic-text); }
+.mosaic-surface list, .mosaic-surface listview, .mosaic-surface columnview { background-color: var(--mosaic-canvas); color: var(--mosaic-text); }
+.mosaic-surface entry, .mosaic-surface searchentry { background: var(--mosaic-surface); color: var(--mosaic-text); border-radius: 8px; }
+.mosaic-surface .suggested-action { background-color: var(--mosaic-action-fill); color: var(--mosaic-on-accent); }
+.mosaic-surface separator { background: var(--mosaic-line); min-height: 1px; min-width: 1px; }

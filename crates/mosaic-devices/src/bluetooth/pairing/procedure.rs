@@ -1,5 +1,5 @@
-use super::{AgentState, Attempt, agent::Agent};
 use super::super::{DeviceTarget, Service, bluez_error};
+use super::{AgentState, Attempt, agent::Agent};
 use futures_lite::{StreamExt, future};
 use mosaic_ipc::ApiError;
 use std::{

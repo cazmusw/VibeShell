@@ -16,6 +16,8 @@ pkgs.rustPlatform.buildRustPackage {
   MOSAIC_GTK_ICON_DIR = "${pkgs.adwaita-icon-theme}/share/icons";
   MOSAIC_GTK_SCHEMA_DIR = "${pkgs.gtk4}/share/gsettings-schemas/${pkgs.gtk4.name}/glib-2.0/schemas";
   MOSAIC_GRIM = "${pkgs.grim}/bin/grim";
+  MOSAIC_CURL = "${pkgs.curl}/bin/curl";
+  MOSAIC_WLR_RANDR = "${pkgs.wlr-randr}/bin/wlr-randr";
   MOSAIC_FFMPEG = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffmpeg";
   MOSAIC_FFPROBE = "${lib.getBin pkgs.ffmpeg-headless}/bin/ffprobe";
   MOSAIC_SWAYLOCK = "${pkgs.swaylock}/bin/swaylock";
@@ -46,6 +48,9 @@ pkgs.rustPlatform.buildRustPackage {
     install -Dm644 assets/org.mosaic.TaskManager.desktop $out/share/applications/org.mosaic.TaskManager.desktop
     substituteInPlace $out/share/applications/org.mosaic.TaskManager.desktop \
       --replace-fail 'Exec=mosaic-task-manager' "Exec=$out/bin/mosaic-task-manager"
+    install -Dm644 assets/org.mosaic.Settings.desktop $out/share/applications/org.mosaic.Settings.desktop
+    substituteInPlace $out/share/applications/org.mosaic.Settings.desktop --replace-fail 'Exec=mosaic-settings' "Exec=$out/bin/mosaic-settings"
+    test -x $out/bin/mosaic-settings
     test -x $out/bin/mosaic-shell
     test -x $out/bin/mosaic-services
     test -x $out/bin/shellctl

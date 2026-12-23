@@ -1,199 +1,356 @@
-use super::{
-    engine::{Project, discover, load_project, steam_roots},
-    ui::pick_file,
+//! The selector only changes the preview. The parent editor retains the explicit Apply step.
+mod catalog;
+mod collections;
+mod online;
+mod poster;
+mod thumbs;
+use super::engine::{
+    Project,
+    library::{self, Entry, Index, ScanInfo},
+    steam_roots,
 };
 use gtk::{gio, glib, prelude::*};
-use std::{cell::Cell, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    io,
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
-const WORKSHOP_URL: &str = "https://steamcommunity.com/app/431960/workshop/";
+fn t<'a>(ru: &'a str, en: &'a str) -> &'a str {
+    let code = std::env::var("LC_ALL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("LC_MESSAGES").ok().filter(|v| !v.is_empty()))
+        .or_else(|| std::env::var("LANG").ok())
+        .unwrap_or_default();
+    if code.to_ascii_lowercase().starts_with("en")
+        || crate::files_locale::current() == crate::files_locale::Language::English
+    {
+        en
+    } else {
+        ru
+    }
+}
+fn note(s: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(s)
+        .xalign(0.)
+        .wrap(true)
+        .selectable(true)
+        .build()
+}
+fn pad(w: &impl IsA<gtk::Widget>, n: i32) {
+    w.set_margin_start(n);
+    w.set_margin_end(n);
+    w.set_margin_top(n);
+    w.set_margin_bottom(n);
+}
+fn scroller(w: &impl IsA<gtk::Widget>) -> gtk::ScrolledWindow {
+    gtk::ScrolledWindow::builder()
+        .child(w)
+        .hexpand(true)
+        .vexpand(true)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .build()
+}
+fn action(label: &str) -> gtk::Button {
+    gtk::Button::with_label(label)
+}
+fn actions() -> gtk::FlowBox {
+    gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .column_spacing(4)
+        .row_spacing(4)
+        .min_children_per_line(1)
+        .max_children_per_line(8)
+        .homogeneous(false)
+        .build()
+}
+fn add(flow: &gtk::FlowBox, w: &impl IsA<gtk::Widget>) {
+    flow.insert(w, -1);
+}
+fn uri(anchor: &impl IsA<gtk::Widget>, url: String, status: &gtk::Label) {
+    let context = anchor.display().app_launch_context();
+    let status = status.downgrade();
+    glib::spawn_future_local(async move {
+        if let Err(e) = gio::AppInfo::launch_default_for_uri_future(&url, Some(&context)).await
+            && let Some(s) = status.upgrade()
+        {
+            s.set_text(&e.to_string());
+        }
+    });
+}
 
 pub(super) fn button(
     monitor: &gtk::DropDown,
     status: &gtk::Label,
     selected: impl Fn(Project) + 'static,
-) -> gtk::MenuButton {
+) -> gtk::Button {
+    let b = action(t("Библиотека и Workshop…", "Library and Workshop…"));
     let selected = Rc::new(selected);
-    let menu = gtk::MenuButton::builder()
-        .label("Из Wallpaper Engine")
-        .build();
-    let popup = gtk::Popover::new();
-    popup.add_css_class("mosaic-popup");
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    content.set_width_request(320);
-    content.set_margin_top(8);
-    content.set_margin_bottom(8);
-    content.set_margin_start(10);
-    content.set_margin_end(10);
-
-    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let workshop = gtk::Button::with_label("Открыть Steam Workshop");
-    let refresh = gtk::Button::with_label("Обновить список");
-    toolbar.append(&workshop);
-    toolbar.append(&refresh);
-    content.append(&toolbar);
-
-    let manual = gtk::Button::with_label("Открыть project.json…");
-    manual.set_halign(gtk::Align::Start);
-    content.append(&manual);
-    let notice = gtk::Label::new(None);
-    notice.set_xalign(0.);
-    notice.set_wrap(true);
-    notice.set_max_width_chars(40);
-    content.append(&notice);
-    let rows = gtk::Box::new(gtk::Orientation::Vertical, 3);
-    let scroll = gtk::ScrolledWindow::builder()
-        .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .max_content_height(220)
-        .min_content_width(300)
-        .child(&rows)
-        .build();
-    content.append(&scroll);
-    popup.set_child(Some(&content));
-    menu.set_popover(Some(&popup));
-
-    let refresh_projects = Rc::new({
-        let pending = Rc::new(Cell::new(false));
-        let popup = popup.downgrade();
-        let rows = rows.downgrade();
-        let notice = notice.downgrade();
-        let selected = selected.clone();
-        move || {
-            if pending.replace(true) {
-                return;
-            }
-            let (Some(rows), Some(notice)) = (rows.upgrade(), notice.upgrade()) else {
-                pending.set(false);
-                return;
-            };
-            while let Some(row) = rows.first_child() {
-                rows.remove(&row);
-            }
-            notice.set_text("Поиск локальных проектов…");
-            notice.set_visible(true);
-            let rows = rows.downgrade();
-            let notice = notice.downgrade();
-            let popup = popup.clone();
-            let pending = pending.clone();
-            let selected = selected.clone();
-            glib::spawn_future_local(async move {
-                let projects = gio::spawn_blocking(|| discover(&steam_roots())).await;
-                pending.set(false);
-                let (Some(rows), Some(notice)) = (rows.upgrade(), notice.upgrade()) else {
-                    return;
-                };
-                match projects {
-                    Ok(projects) if !projects.is_empty() => {
-                        notice.set_visible(false);
-                        for project in projects {
-                            let row = gtk::Button::new();
-                            let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-                            let title = gtk::Label::builder()
-                                .label(&project.title)
-                                .ellipsize(gtk::pango::EllipsizeMode::End)
-                                .xalign(0.)
-                                .hexpand(true)
-                                .max_width_chars(32)
-                                .build();
-                            let kind = gtk::Label::new(Some(project.kind.label()));
-                            kind.add_css_class("dim-label");
-                            content.append(&title);
-                            content.append(&kind);
-                            row.set_child(Some(&content));
-                            row.set_tooltip_text(Some(&project.source.to_string_lossy()));
-                            row.connect_clicked({
-                                let popup = popup.clone();
-                                let selected = selected.clone();
-                                move |_| {
-                                    if let Some(popup) = popup.upgrade() {
-                                        popup.popdown();
-                                    }
-                                    selected(project.clone());
-                                }
-                            });
-                            rows.append(&row);
-                        }
-                    }
-                    Ok(_) => notice.set_text(
-                        "Видео и поддерживаемые эскизы не найдены. После загрузки в Steam обновите список.",
-                    ),
-                    Err(_) => notice.set_text("Не удалось прочитать локальные библиотеки Steam."),
-                }
-            });
-        }
-    });
-    menu.connect_active_notify({
-        let refresh_projects = refresh_projects.clone();
-        move |menu| {
-            if menu.is_active() {
-                refresh_projects();
-            }
-        }
-    });
-    refresh.connect_clicked(move |_| refresh_projects());
-    workshop.connect_clicked({
-        let popup = popup.downgrade();
-        let status = status.downgrade();
-        move |button| {
-            let context = button.display().app_launch_context();
-            if let Some(popup) = popup.upgrade() {
-                popup.popdown();
-            }
-            let status = status.clone();
-            glib::spawn_future_local(async move {
-                if gio::AppInfo::launch_default_for_uri_future(WORKSHOP_URL, Some(&context))
-                    .await
-                    .is_err()
-                    && let Some(status) = status.upgrade()
-                {
-                    status.set_text("Не удалось открыть Steam Workshop в браузере.");
-                }
-            });
-        }
-    });
-    manual.connect_clicked({
-        let menu = menu.downgrade();
-        let monitor = monitor.downgrade();
-        let popup = popup.downgrade();
+    let monitor = monitor.downgrade();
+    let status = status.downgrade();
+    b.connect_clicked(move |anchor| {
+        let Some(m) = monitor.upgrade() else { return };
+        let Some(parent) = anchor.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let index = m.selected();
+        let sel = selected.clone();
+        let m = m.downgrade();
         let status = status.clone();
-        move |_| {
-            let (Some(menu), Some(monitor)) = (menu.upgrade(), monitor.upgrade()) else {
-                return;
-            };
-            if let Some(popup) = popup.upgrade() {
-                popup.popdown();
+        open(
+            &parent,
+            Rc::new(move |p| {
+                if m.upgrade()
+                    .is_some_and(|m| m.selected() == index && m.root().is_some())
+                {
+                    sel(p);
+                } else if let Some(s) = status.upgrade() {
+                    s.set_text(t(
+                        "Монитор изменился. Выберите проект ещё раз.",
+                        "The monitor changed. Select the project again.",
+                    ));
+                }
+            }),
+        );
+    });
+    b
+}
+type Receiver = Rc<dyn Fn(Project)>;
+struct App {
+    window: glib::WeakRef<gtk::Window>,
+    status: gtk::Label,
+    state: RefCell<Index>,
+    source: RefCell<Vec<Entry>>,
+    info: RefCell<ScanInfo>,
+    config: PathBuf,
+    loading: Cell<bool>,
+    rescan: Cell<bool>,
+    watching: Cell<bool>,
+    catalog: catalog::Widgets,
+    downloads: online::Downloads,
+    select: Receiver,
+}
+impl App {
+    fn refresh(self: &Rc<Self>) {
+        if self.loading.replace(true) {
+            self.rescan.set(true);
+            return;
+        }
+        let path = self.config.clone();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                let state = Index::load(&path)?;
+                let (entries, info) = library::scan(&steam_roots(), &state);
+                Ok::<_, io::Error>((state, entries, info))
+            })
+            .await;
+            let Some(app) = weak.upgrade() else { return };
+            app.loading.set(false);
+            match result {
+                Ok(Ok((state, entries, info))) => {
+                    app.state.replace(state);
+                    app.source.replace(entries);
+                    app.info.replace(info);
+                    app.catalog.render(&app);
+                    app.downloads.render(&app);
+                    let first_seen: Vec<u64> = app
+                        .state
+                        .borrow()
+                        .watched
+                        .keys()
+                        .copied()
+                        .filter(|id| {
+                            app.info.borrow().installed.contains(id)
+                                && !app.state.borrow().observed.contains_key(id)
+                        })
+                        .collect();
+                    if !first_seen.is_empty() {
+                        let count = first_seen.len();
+                        app.edit(
+                            move |index| {
+                                let now = std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .unwrap_or_default()
+                                    .as_secs();
+                                for id in first_seen {
+                                    if index.watched.contains_key(&id) {
+                                        index.observed.entry(id).or_insert(now);
+                                    }
+                                }
+                                Ok(())
+                            },
+                            move |app| {
+                                let message = format!(
+                                    "{}: {count}",
+                                    t(
+                                        "В библиотеке найдены отслеживаемые проекты",
+                                        "Watched projects found in the local library"
+                                    )
+                                );
+                                app.status.set_text(&message);
+                                if let Some(application) = gio::Application::default()
+                                    && application.is_registered()
+                                {
+                                    let n = gio::Notification::new(t(
+                                        "Библиотека обоев",
+                                        "Wallpaper library",
+                                    ));
+                                    n.set_body(Some(&message));
+                                    application
+                                        .send_notification(Some("mosaic-wallpaper-library"), &n);
+                                }
+                            },
+                        );
+                    }
+                }
+                Ok(Err(e)) => app.status.set_text(&format!(
+                    "{}: {e}",
+                    t(
+                        "Не удалось прочитать библиотеку",
+                        "Could not read the library"
+                    )
+                )),
+                Err(_) => app
+                    .status
+                    .set_text(t("Сканирование прервано", "Scan interrupted")),
             }
-            let selected = selected.clone();
-            let status = status.clone();
-            let index = monitor.selected();
+            if app.rescan.replace(false) {
+                app.refresh();
+            }
+        });
+    }
+    fn edit(
+        self: &Rc<Self>,
+        op: impl FnOnce(&mut Index) -> io::Result<()> + Send + 'static,
+        after: impl FnOnce(&Rc<App>) + 'static,
+    ) {
+        let path = self.config.clone();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let res = gio::spawn_blocking(move || Index::update(&path, op)).await;
+            let Some(app) = weak.upgrade() else { return };
+            match res {
+                Ok(Ok(index)) => {
+                    app.state.replace(index);
+                    after(&app);
+                    app.refresh();
+                }
+                Ok(Err(e)) => app.status.set_text(&format!(
+                    "{}: {e}",
+                    t("Не удалось сохранить", "Could not save")
+                )),
+                Err(_) => app
+                    .status
+                    .set_text(t("Запись прервана", "Write interrupted")),
+            }
+        });
+    }
+}
+fn open(parent: &gtk::Window, select: Receiver) {
+    let window = gtk::Window::builder()
+        .transient_for(parent)
+        .destroy_with_parent(true)
+        .modal(true)
+        .default_width(790)
+        .default_height(590)
+        .title(t("Библиотека обоев", "Wallpaper library"))
+        .build();
+    window.add_css_class("mosaic-surface");
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    pad(&outer, 12);
+    window.set_child(Some(&outer));
+    let tabs = gtk::Stack::builder()
+        .vexpand(true)
+        .hhomogeneous(false)
+        .vhomogeneous(false)
+        .build();
+    let switcher = gtk::StackSwitcher::builder().stack(&tabs).build();
+    switcher.set_halign(gtk::Align::Center);
+    outer.append(&switcher);
+    outer.append(&tabs);
+    let status = note("");
+    outer.append(&status);
+    let catalog = catalog::Widgets::new();
+    let downloads = online::Downloads::new();
+    let online = online::Workshop::new();
+    tabs.add_titled(&catalog.page, Some("library"), t("Библиотека", "Library"));
+    tabs.add_titled(&online.page, Some("workshop"), "Workshop");
+    tabs.add_titled(
+        &downloads.page,
+        Some("tracking"),
+        t("Загрузки", "Downloads"),
+    );
+    let app = Rc::new(App {
+        window: window.downgrade(),
+        status,
+        config: glib::user_config_dir().join("mosaic-shell/wallpaper-library.json"),
+        state: Default::default(),
+        source: Default::default(),
+        info: Default::default(),
+        loading: Cell::new(false),
+        rescan: Cell::new(false),
+        watching: Cell::new(false),
+        catalog,
+        downloads,
+        select,
+    });
+    app.catalog.bind(&app);
+    online.bind(&app);
+    app.downloads.bind(&app);
+    let weak = Rc::downgrade(&app);
+    glib::timeout_add_local(Duration::from_secs(8), move || {
+        let Some(app) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if app.window.upgrade().is_none_or(|w| !w.is_visible()) {
+            return glib::ControlFlow::Break;
+        }
+        let watched: Vec<_> = app
+            .state
+            .borrow()
+            .watched
+            .keys()
+            .map(|id| (*id, app.info.borrow().installed.contains(id)))
+            .collect();
+        if !watched.is_empty() && !app.loading.get() && !app.watching.replace(true) {
+            let roots = app.info.borrow().roots.clone();
+            let weak = Rc::downgrade(&app);
             glib::spawn_future_local(async move {
-                let path = pick_file(
-                    menu.upcast(),
-                    "Выберите project.json",
-                    "Манифесты проектов",
-                    &["json"],
-                )
+                let changed = gio::spawn_blocking(move || {
+                    if roots.is_empty() {
+                        return steam_roots().iter().any(|r| r.is_dir());
+                    }
+                    watched.into_iter().any(|(id, known)| {
+                        let sub = format!("workshop/content/431960/{id}/project.json");
+                        roots
+                            .iter()
+                            .any(|r| r.join(&sub).symlink_metadata().is_ok_and(|m| m.is_file()))
+                            != known
+                    })
+                })
                 .await;
-                match path {
-                    Ok(Some(path)) => match read_project(path).await {
-                        Ok(project) if monitor.selected() == index && monitor.root().is_some() => {
-                            selected(project);
-                        }
-                        Ok(_) => {}
-                        Err(error) => status.set_text(&error),
-                    },
-                    Ok(None) => {}
-                    Err(error) => status.set_text(&error),
+                if let Some(app) = weak.upgrade() {
+                    app.watching.set(false);
+                    if matches!(changed, Ok(true)) {
+                        app.refresh();
+                    }
                 }
             });
         }
+        glib::ControlFlow::Continue
     });
-    menu
+    let keep = app.clone();
+    window.connect_destroy(move |_| {
+        let _ = &keep;
+    });
+    window.present();
+    app.refresh();
 }
 
-async fn read_project(path: PathBuf) -> Result<Project, String> {
-    gio::spawn_blocking(move || load_project(&path))
-        .await
-        .map_err(|_| "Не удалось прочитать проект".to_owned())?
-        .map_err(|error| error.to_string())
-}
+#[cfg(test)]
+mod gui_test;

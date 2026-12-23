@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices", "crates/mosaic-files", "crates/mosaic-task-manager"]
+members = ["crates/mosaic-design", "crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices", "crates/mosaic-files", "crates/mosaic-task-manager"]
 default-members = [".", "crates/mosaic-files", "crates/mosaic-task-manager"]
 exclude = ["probes/pointer"]
 
@@ -14,6 +14,7 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
+mosaic-design = { path = "crates/mosaic-design" }
 mosaic-files = { path = "crates/mosaic-files" }
 gtk = { package = "gtk4", version = "=0.11.5", features = ["v4_20"] }
 image = { version = "=0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
@@ -54,9 +55,10 @@ workspace = true
 default = []
 control = ["dep:mosaic-ipc"]
 devices = ["control", "dep:mosaic-devices", "dep:zbus"]
-desktop = ["devices", "dep:mosaic-files", "mosaic-devices/glib-user", "dep:gtk", "dep:gtk4-layer-shell", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:wayland-scanner", "dep:async-channel", "dep:async-io", "dep:futures-lite", "dep:zbus", "dep:gio-unix", "dep:glib-unix", "dep:serde_json", "dep:image", "dep:tempfile", "dep:rustix"]
+desktop = ["devices", "dep:mosaic-design", "dep:mosaic-files", "mosaic-devices/glib-user", "dep:gtk", "dep:gtk4-layer-shell", "dep:wayland-client", "dep:wayland-protocols", "dep:wayland-protocols-wlr", "dep:wayland-scanner", "dep:async-channel", "dep:async-io", "dep:futures-lite", "dep:zbus", "dep:gio-unix", "dep:glib-unix", "dep:serde_json", "dep:image", "dep:tempfile", "dep:rustix"]
 
 [dependencies]
+mosaic-design = { workspace = true, optional = true }
 mosaic-files = { workspace = true, features = ["file-ui"], optional = true }
 mosaic-devices = { workspace = true, optional = true }
 mosaic-ipc = { workspace = true, optional = true }
@@ -118,4 +120,9 @@ required-features = ["desktop"]
 
 [[example]]
 name = "tray-fixture"
+required-features = ["desktop"]
+
+[[bin]]
+name = "mosaic-settings"
+path = "src/bin/mosaic-settings.rs"
 required-features = ["desktop"]

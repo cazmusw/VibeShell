@@ -1,5 +1,5 @@
-mod previews;
 mod menu;
+mod previews;
 mod render;
 
 use super::*;

@@ -341,7 +341,7 @@ def run(args, env, children, logs, ctl, wait, fixture, windows, config_file):
         ctl('dock','show')
         result['fullscreen_blocks_explicit_reveal_until_exit']=True
         patch("theme.mode='light'\ngeneral.reduced_motion=true")
-        ctl('settings');wait(lambda:tomllib.loads(ctl('dialog','state').stdout)['mapped'])
+        ctl('settings','panel-editor');wait(lambda:tomllib.loads(ctl('dialog','state').stdout)['mapped'])
         if args.grim:
             time.sleep(.2);subprocess.run([args.grim,'-o','HEADLESS-1',str(Path(args.report).parent/'preview-light.png')],env=env,check=True,timeout=5)
         ctl('dialog','close');wait(lambda:not tomllib.loads(ctl('dialog','state').stdout)['mapped'])

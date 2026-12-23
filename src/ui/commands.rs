@@ -14,7 +14,20 @@ impl View {
             Command::Temperatures(hint) => self.show_temperatures(None, &hint),
             Command::Power(hint) => self.show_power(None, &hint),
             Command::Notifications(hint) => self.show_notifications(None, &hint),
-            Command::Settings => self.settings(None),
+            Command::PreviewWallpaper(hint, path, reply) => {
+                let monitor = self
+                    .dialog_monitor(None, &hint)
+                    .filter(|m| hint.is_empty() || m.connector().as_deref() == Some(hint.as_str()));
+                let result = if let Some(monitor) = monitor {
+                    self.wallpapers
+                        .preview_external(&monitor, PathBuf::from(path));
+                    Ok(())
+                } else {
+                    Err(ApiError::InvalidArgument("monitor unavailable".into()))
+                };
+                let _ = reply.try_send(result);
+            }
+            Command::Settings(section) => self.open_settings_page(&section),
             Command::CloseDialog => self.close_dialog(),
             Command::DialogInfo(reply) => {
                 let _ = reply.try_send(Ok(self.dialog_info()));
@@ -41,6 +54,40 @@ impl View {
             Command::Pin(id, pinned) => self.pin(&id, pinned),
             Command::ReadConfig(reply) => {
                 let _ = reply.try_send(Ok(self.settings.borrow().clone()));
+            }
+            Command::ReplaceConfig(revision, text, deadline, reply) => {
+                let result = if Instant::now() > deadline {
+                    Err(ApiError::Timeout("deadline expired".into()))
+                } else if revision != self.settings.borrow().revision {
+                    Err(ApiError::Conflict("stale revision".into()))
+                } else {
+                    let result = settings::imported(&self.settings.borrow(), &text)
+                        .map_err(|e| ApiError::InvalidArgument(e.to_string()));
+                    result.and_then(|next| self.commit(next))
+                };
+                let _ = reply.try_send(result);
+            }
+            Command::ResetConfig(revision, scope, deadline, reply) => {
+                let result = if Instant::now() > deadline {
+                    Err(ApiError::Timeout("deadline expired".into()))
+                } else if revision != self.settings.borrow().revision {
+                    Err(ApiError::Conflict("stale revision".into()))
+                } else {
+                    let result = settings::reset(&self.settings.borrow(), &scope)
+                        .map_err(|e| ApiError::InvalidArgument(e.to_string()));
+                    result.and_then(|next| self.commit(next))
+                };
+                let _ = reply.try_send(result);
+            }
+            Command::RecoverConfig(deadline, reply) => {
+                let result = if Instant::now() > deadline {
+                    Err(ApiError::Timeout("deadline expired".into()))
+                } else {
+                    settings::recover(&self.path)
+                        .map_err(|e| ApiError::Failed(e.to_string()))
+                        .and_then(|_| self.reload())
+                };
+                let _ = reply.try_send(result);
             }
             Command::ValidatePatch(patch, reply) => {
                 let result = settings::patched(&self.settings.borrow(), &patch)

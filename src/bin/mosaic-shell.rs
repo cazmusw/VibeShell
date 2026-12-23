@@ -28,7 +28,7 @@ fn main() -> glib::ExitCode {
         .build();
     let (tx, rx) = async_channel::bounded(32);
     let shared = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let _bus = match mosaic_shell_tools::ipc::ui_bus(tx, shared.clone()) {
+    let bus = match mosaic_shell_tools::ipc::ui_bus(tx, shared.clone()) {
         Ok(bus) => bus,
         Err(e) => {
             diagnostics::event("shell", "dbus_start_failed", 1);
@@ -38,10 +38,15 @@ fn main() -> glib::ExitCode {
     };
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let failure = failed.clone();
+    app.connect_startup(mosaic_design::install);
     app.connect_activate(move |app| {
-        if let Err(e) =
-            mosaic_shell_tools::ui::run(app, rx.clone(), shared.clone(), session_socket.clone())
-        {
+        if let Err(e) = mosaic_shell_tools::ui::run(
+            app,
+            rx.clone(),
+            shared.clone(),
+            session_socket.clone(),
+            bus.inner().clone(),
+        ) {
             failure.set(true);
             diagnostics::event("shell", "ui_start_failed", 1);
             eprintln!("Mosaic UI startup failed: {e}");

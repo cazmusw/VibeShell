@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Mosaic Settings
+Name[ru]=Настройки Mosaic
+GenericName=System Settings
+GenericName[ru]=Системные настройки
+Comment=Configure your desktop, devices and appearance
+Comment[ru]=Настройка рабочего стола, устройств и оформления
+Exec=mosaic-settings
+Icon=preferences-system
+Categories=Settings;DesktopSettings;
+Keywords=settings;system;wallpaper;dock;display;
+Keywords[ru]=настройки;система;обои;экран;
+StartupWMClass=org.mosaic.Settings
+Terminal=false

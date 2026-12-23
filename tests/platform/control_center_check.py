@@ -15,7 +15,22 @@ def run(args, env, processes, ctl, wait, config_file):
     def dialog():
         return tomllib.loads(ctl("dialog", "state").stdout)
 
+    def settings_window():
+        for line in ctl("windows").stdout.splitlines():
+            row = line.split("\t")
+            if len(row) == 5 and row[2] == '"org.mosaic.Settings"' and row[4] == "false":
+                return row[:2]
+        return None
+
+    def close_settings():
+        key = settings_window()
+        assert key, "expected the standalone Mosaic Settings window"
+        ctl("window", "close", *key)
+        wait(lambda: not settings_window())
+
     def showing(kind):
+        if kind == "settings":
+            return bool(settings_window())
         info = dialog()
         return info["mapped"] and info["kind"] == kind and info["connector"] == "HEADLESS-1"
 
@@ -113,8 +128,7 @@ def run(args, env, processes, ctl, wait, config_file):
     wait(lambda: showing("control-center"))
     keys("Tab", "Tab", "Tab", "Tab", "Return")
     wait(lambda: showing("settings"))
-    keys("Escape")
-    wait(lambda: not dialog()["mapped"])
+    close_settings()
 
     managed = config_file.with_name("managed.toml")
     config_file.rename(managed)
@@ -126,8 +140,7 @@ def run(args, env, processes, ctl, wait, config_file):
         keys("Return")
         wait(lambda: showing("settings"))
         assert tomllib.loads(managed.read_text()) == saved
-        keys("Escape")
-        wait(lambda: not dialog()["mapped"])
+        close_settings()
     finally:
         config_file.unlink()
         managed.rename(config_file)
@@ -158,8 +171,11 @@ def run(args, env, processes, ctl, wait, config_file):
                 [args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name(screenshot))],
                 env=env, check=True, timeout=5,
             )
-        keys("Escape")
-        wait(lambda: not dialog()["mapped"])
+        if kind == "settings":
+            close_settings()
+        else:
+            keys("Escape")
+            wait(lambda: not dialog()["mapped"])
 
     shortcuts = {
         "wifi": "wifi",

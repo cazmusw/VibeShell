@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const MAX_FILE: u64 = 32 * 1024 * 1024;
+const MAX_FILE: u64 = 96 * 1024 * 1024;
 const MAX_CONFIG: u64 = 64 * 1024;
 const MAX_FRAMES: usize = 240;
 const ANIMATION_BYTES: usize = 24 * 1024 * 1024;
@@ -25,6 +25,15 @@ pub enum Fit {
     Fill,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DecoderOptions {
+    /// Allow FFmpeg to select a decoder; the selected device is not reported by its raw pipe.
+    pub allow_hardware: bool,
+    /// Our GTK texture path is SDR. Do not silently flatten HDR when this is off.
+    pub tone_map_hdr: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preference {
@@ -35,8 +44,17 @@ pub struct Preference {
     pub loop_video: bool,
     pub fit: Fit,
     pub fps: u32,
+    pub match_monitor_rate: bool,
     pub dim: u8,
     pub high_quality: bool,
+    /// Keep the source pixel grid; reject over-budget media instead of silently resampling.
+    pub native_quality: bool,
+    pub independent_video: bool,
+    pub pause_on_battery: bool,
+    pub pause_on_power_saver: bool,
+    pub show_metrics: bool,
+    pub playlist: Playlist,
+    pub decoder: DecoderOptions,
     pub pause_for_fullscreen_elsewhere: bool,
 }
 
@@ -49,8 +67,16 @@ impl Default for Preference {
             loop_video: true,
             fit: Fit::Cover,
             fps: 15,
+            match_monitor_rate: false,
             dim: 0,
             high_quality: false,
+            native_quality: false,
+            independent_video: false,
+            pause_on_battery: false,
+            pause_on_power_saver: false,
+            show_metrics: false,
+            playlist: Playlist::default(),
+            decoder: DecoderOptions::default(),
             pause_for_fullscreen_elsewhere: true,
         }
     }
@@ -76,7 +102,11 @@ impl Settings {
                 "Wallpaper configuration exceeds the size limit",
             ));
         }
-        toml::from_str(&contents).map_err(io::Error::other)
+        let parsed: Self = toml::from_str(&contents).map_err(io::Error::other)?;
+        for p in parsed.outputs.values() {
+            p.playlist.validate()?;
+        }
+        Ok(parsed)
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -84,6 +114,9 @@ impl Settings {
             return Err(io::Error::other(
                 "Wallpaper configuration is managed externally",
             ));
+        }
+        for p in self.outputs.values() {
+            p.playlist.validate()?;
         }
         let text = toml::to_string(self).map_err(io::Error::other)?;
         if text.len() as u64 > MAX_CONFIG {
@@ -111,30 +144,43 @@ pub struct Frame {
 }
 
 pub fn decode(path: &Path) -> io::Result<Vec<Frame>> {
-    decode_image(path, false)
+    decode_image(path, false, false)
 }
 
 fn decode_preview(path: &Path) -> io::Result<Frame> {
-    decode_image(path, true)?
+    decode_image(path, true, false)?
         .pop()
         .ok_or_else(|| io::Error::other("Image contains no frames"))
 }
 
-fn decode_image(path: &Path, preview: bool) -> io::Result<Vec<Frame>> {
+fn decode_image(path: &Path, preview: bool, native: bool) -> io::Result<Vec<Frame>> {
     if !path.is_absolute() || !fs::metadata(path)?.is_file() {
         return Err(io::Error::other("Choose a local image file"));
+    }
+    if path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("avif"))
+    {
+        let q = if preview {
+            render_policy::Quality::Preview
+        } else {
+            render_policy::Quality::Native
+        };
+        return video::Clip::prepare(path.to_path_buf(), 1, false, q).map(|(_, frame)| vec![frame]);
     }
     let mut bytes = Vec::new();
     File::open(path)?
         .take(MAX_FILE + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_FILE {
-        return Err(io::Error::other("Image exceeds 32 MiB"));
+        return Err(io::Error::other("Image exceeds 96 MiB"));
     }
     let format = image::guess_format(&bytes).map_err(io::Error::other)?;
     let dimensions = |w: u32, h: u32| {
-        if w == 0 || h == 0 || w > 4096 || h > 4096 || u64::from(w) * u64::from(h) > 8_388_608 {
-            return Err(io::Error::other("Unsupported image dimensions"));
+        if render_policy::frame_dimensions(w, h, render_policy::Quality::Native).is_none() {
+            return Err(io::Error::other(
+                "Dimensions exceed the 8192 × 4320 pixel budget (maximum edge: 16384)",
+            ));
         }
         Ok(())
     };
@@ -143,21 +189,22 @@ fn decode_image(path: &Path, preview: bool) -> io::Result<Vec<Frame>> {
             let mut decoder = GifDecoder::new(Cursor::new(&bytes)).map_err(io::Error::other)?;
             let (w, h) = decoder.dimensions();
             dimensions(w, h)?;
-            check_animation_dimensions(w, h)?;
+            check_animation_dimensions(w, h, native)?;
             let mut limits = Limits::default();
-            limits.max_alloc = Some(ANIMATION_BYTES as u64);
+            limits.max_alloc = Some(animation_budget(native) as u64);
             decoder.set_limits(limits).map_err(io::Error::other)?;
-            return animated(decoder.into_frames(), preview);
+            return animated(decoder.into_frames(), preview, native);
         }
         ImageFormat::Png => {
             let decoder = PngDecoder::new(Cursor::new(&bytes)).map_err(io::Error::other)?;
             let (w, h) = decoder.dimensions();
             dimensions(w, h)?;
             if decoder.is_apng().map_err(io::Error::other)? {
-                check_animation_dimensions(w, h)?;
+                check_animation_dimensions(w, h, native)?;
                 return animated(
                     decoder.apng().map_err(io::Error::other)?.into_frames(),
                     preview,
+                    native,
                 );
             }
         }
@@ -166,8 +213,8 @@ fn decode_image(path: &Path, preview: bool) -> io::Result<Vec<Frame>> {
             let (w, h) = decoder.dimensions();
             dimensions(w, h)?;
             if decoder.has_animation() {
-                check_animation_dimensions(w, h)?;
-                return animated(decoder.into_frames(), preview);
+                check_animation_dimensions(w, h, native)?;
+                return animated(decoder.into_frames(), preview, native);
             }
         }
         ImageFormat::Jpeg => {}
@@ -189,26 +236,36 @@ fn decode_image(path: &Path, preview: bool) -> io::Result<Vec<Frame>> {
     Ok(vec![frame(pixels.into_rgba8(), 0)])
 }
 
-fn check_animation_dimensions(width: u32, height: u32) -> io::Result<()> {
-    if u64::from(width) * u64::from(height) > 2_073_600 {
-        return Err(io::Error::other("Animation exceeds 2 megapixels"));
+fn animation_budget(native: bool) -> usize {
+    if native {
+        96 * 1024 * 1024
+    } else {
+        ANIMATION_BYTES
+    }
+}
+fn check_animation_dimensions(width: u32, height: u32, native: bool) -> io::Result<()> {
+    let pixel_budget = if native { 8_847_360 } else { 2_073_600 };
+    if u64::from(width) * u64::from(height) > pixel_budget {
+        return Err(io::Error::other(
+            "Animation exceeds the selected profile’s pixel budget",
+        ));
     }
     Ok(())
 }
 
-fn animated(frames: Frames<'_>, preview: bool) -> io::Result<Vec<Frame>> {
+fn animated(frames: Frames<'_>, preview: bool, native: bool) -> io::Result<Vec<Frame>> {
     let mut result = Vec::new();
     let mut retained = 0;
     for next in frames {
         let next = next.map_err(io::Error::other)?;
         let (numerator, denominator) = next.delay().numer_denom_ms();
-        let milliseconds = (numerator / denominator.max(1)).clamp(16, 60_000);
+        let milliseconds = (numerator / denominator.max(1)).clamp(1, 60_000);
         let pixels = next.into_buffer();
         if preview {
             let pixels = DynamicImage::ImageRgba8(pixels).thumbnail(640, 360);
             return Ok(vec![frame(pixels.into_rgba8(), milliseconds)]);
         }
-        let pixels = if pixels.width() > 960 || pixels.height() > 540 {
+        let pixels = if !native && (pixels.width() > 960 || pixels.height() > 540) {
             DynamicImage::ImageRgba8(pixels)
                 .resize(960, 540, FilterType::Triangle)
                 .into_rgba8()
@@ -216,7 +273,7 @@ fn animated(frames: Frames<'_>, preview: bool) -> io::Result<Vec<Frame>> {
             pixels
         };
         retained += pixels.as_raw().len();
-        if result.len() >= MAX_FRAMES || retained > ANIMATION_BYTES {
+        if result.len() >= MAX_FRAMES || retained > animation_budget(native) {
             return Err(io::Error::other(
                 "Animation exceeds the frame or memory limit",
             ));
@@ -238,6 +295,16 @@ fn frame(pixels: image::RgbaImage, milliseconds: u32) -> Frame {
     }
 }
 
+mod metrics;
+mod playlist;
+pub use playlist::Playlist;
+mod render_policy;
+pub(super) fn tr<'a>(ru: &'a str, en: &'a str) -> &'a str {
+    let english = gtk::glib::language_names()
+        .first()
+        .is_some_and(|locale| locale.starts_with("en"));
+    if english { en } else { ru }
+}
 pub mod engine;
 mod engine_ui;
 mod preview;

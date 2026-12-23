@@ -4,8 +4,13 @@ use super::*;
 pub(in crate::wallpaper) struct Players(RefCell<Vec<Weak<Player>>>);
 
 impl Players {
-    pub(in crate::wallpaper) fn subscribe(&self, clip: Clip, picture: gtk::Picture) -> Rc<VideoOutput> {
-        let player = if clip.looped {
+    pub(in crate::wallpaper) fn subscribe(
+        &self,
+        clip: Clip,
+        picture: gtk::Picture,
+        independent: bool,
+    ) -> Rc<VideoOutput> {
+        let player = if clip.looped && !independent {
             let mut players = self.0.borrow_mut();
             players.retain(|player| player.strong_count() != 0);
             if let Some(player) = players

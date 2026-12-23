@@ -63,7 +63,10 @@ fn text_limit() -> glib::Error {
     )
 }
 
-pub(super) async fn read_document(file: &gio::File, info: &gio::FileInfo) -> Result<Document, glib::Error> {
+pub(super) async fn read_document(
+    file: &gio::File,
+    info: &gio::FileInfo,
+) -> Result<Document, glib::Error> {
     let version = Version::from_info(info)?;
     if info.size() > MAX_TEXT_BYTES as i64 {
         return Err(text_limit());

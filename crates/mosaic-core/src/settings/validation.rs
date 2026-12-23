@@ -43,6 +43,14 @@ pub fn validate(s: &Settings) -> io::Result<()> {
             "background transparency must be between 0 and 100",
         ));
     }
+    let accent = s.theme.accent.as_bytes();
+    if !(accent.is_empty()
+        || (accent.len() == 7
+            && accent[0] == b'#'
+            && accent[1..].iter().all(u8::is_ascii_hexdigit)))
+    {
+        return Err(io::Error::other("theme accent must be empty or #RRGGBB"));
+    }
     let color = s.dock.background_color.as_bytes();
     let valid_color = color.is_empty()
         || (color.len() == 7 && color[0] == b'#' && color[1..].iter().all(u8::is_ascii_hexdigit));

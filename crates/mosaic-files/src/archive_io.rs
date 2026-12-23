@@ -1,14 +1,14 @@
-#[path = "archive_io/reader.rs"]
-mod reader;
 #[path = "archive_io/extract.rs"]
 mod extract;
+#[path = "archive_io/reader.rs"]
+mod reader;
 #[path = "archive_io/writer.rs"]
 mod writer;
 
 pub use extract::{stage_member, unpack};
 pub use reader::list;
-pub use writer::pack;
 use reader::member;
+pub use writer::pack;
 
 use rustix::fs::{CWD, Mode, OFlags, RenameFlags, open, renameat_with, statvfs};
 use std::{

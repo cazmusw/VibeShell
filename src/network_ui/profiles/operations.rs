@@ -1,5 +1,8 @@
 use super::ProfilePane;
-use crate::{audio::{BUS, PATH}, network::WifiProfiles};
+use crate::{
+    audio::{BUS, PATH},
+    network::WifiProfiles,
+};
 use gtk::{gio, glib, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, Layer, LayerShell};
 use std::rc::Rc;

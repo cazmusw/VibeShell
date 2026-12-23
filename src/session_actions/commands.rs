@@ -18,7 +18,6 @@ pub(super) enum Action {
 }
 
 impl Action {
-
     pub(super) async fn execute(self, socket: Option<&Path>) -> Result<(), Failure> {
         match self {
             Self::Lock => lock().await,
@@ -69,7 +68,9 @@ pub(crate) async fn quick_lock() -> Result<(), &'static str> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Action, Failure, lock_client::ready_byte, logind::{after_lock, check_power_permission},
+        Action, Failure,
+        lock_client::ready_byte,
+        logind::{after_lock, check_power_permission},
         logout_client::matches_compositor_pid,
     };
     use gtk::glib;

@@ -77,8 +77,30 @@ impl ShellApi {
             .map_err(|_| ApiError::InvalidArgument("invalid output connector".into()))?;
         self.request(|reply, _| Command::Dock(output_hint.into(), reply))
     }
-    fn open_settings(&self, _section: &str) -> zbus::fdo::Result<()> {
-        self.send(Command::Settings)
+    fn preview_wallpaper(&self, output_hint: &str, path: &str) -> Result<(), ApiError> {
+        Self::validate_output_hint(output_hint)
+            .map_err(|_| ApiError::InvalidArgument("invalid output connector".into()))?;
+        if path.len() > 4096
+            || path.chars().any(char::is_control)
+            || !std::path::Path::new(path).is_absolute()
+        {
+            return Err(ApiError::InvalidArgument(
+                "expected a local absolute path".into(),
+            ));
+        }
+        self.request(|reply, _| Command::PreviewWallpaper(output_hint.into(), path.into(), reply))
+    }
+    fn open_settings(&self, section: &str) -> zbus::fdo::Result<()> {
+        if section.len() > 64
+            || !section
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        {
+            return Err(zbus::fdo::Error::InvalidArgs(
+                "invalid settings page".into(),
+            ));
+        }
+        self.send(Command::Settings(section.into()))
     }
     fn get_dialog_state(&self) -> Result<DialogInfo, ApiError> {
         self.request(|reply, _| Command::DialogInfo(reply))
@@ -135,6 +157,43 @@ impl ShellApi {
             settings.revision,
             toml::to_string(&settings)
                 .map_err(|_| ApiError::Failed("config serialization".into()))?,
+        ))
+    }
+    #[zbus(signal)]
+    async fn config_changed(
+        ctx: &zbus::object_server::SignalEmitter<'_>,
+        revision: u64,
+        config: &str,
+    ) -> zbus::Result<()>;
+    fn reset_config(&self, revision: u64, scope: &str) -> Result<(u64, String), ApiError> {
+        if scope.len() > 32 {
+            return Err(ApiError::InvalidArgument("invalid scope".into()));
+        }
+        let result = self.request(|reply, deadline| {
+            Command::ResetConfig(revision, scope.into(), deadline, reply)
+        })?;
+        Ok((
+            result.revision,
+            toml::to_string(&result).map_err(|_| ApiError::Failed("serialize settings".into()))?,
+        ))
+    }
+    fn replace_config(&self, revision: u64, text: &str) -> Result<(u64, String), ApiError> {
+        if text.len() > 65_536 {
+            return Err(ApiError::InvalidArgument("config exceeds 64 KiB".into()));
+        }
+        let result = self.request(|reply, deadline| {
+            Command::ReplaceConfig(revision, text.into(), deadline, reply)
+        })?;
+        Ok((
+            result.revision,
+            toml::to_string(&result).map_err(|_| ApiError::Failed("serialize settings".into()))?,
+        ))
+    }
+    fn recover_config(&self) -> Result<(u64, String), ApiError> {
+        let result = self.request(|reply, deadline| Command::RecoverConfig(deadline, reply))?;
+        Ok((
+            result.revision,
+            toml::to_string(&result).map_err(|_| ApiError::Failed("serialize settings".into()))?,
         ))
     }
     fn validate_patch(&self, patch: &str) -> Result<String, ApiError> {

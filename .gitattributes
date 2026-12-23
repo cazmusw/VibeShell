@@ -1,0 +1,2 @@
+# Preserve the unmodified MIT-licensed upstream compatibility fixture.
+tests/fixtures/minimalist-clock/project.json -whitespace

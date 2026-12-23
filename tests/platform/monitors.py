@@ -68,7 +68,7 @@ def run(args,env,ctl,wait,fixture):
         # Introduce the virtual pointer before the dialog checks so GTK
         # binds wl_pointer before the first press on the panel.
         send('move 20 200')
-        ctl('settings')
+        ctl('settings','panel-editor')
         wait(lambda:shown_on('settings',active))
         close_dialog()
         ctl('control-center')
@@ -78,7 +78,7 @@ def run(args,env,ctl,wait,fixture):
         close_dialog()
         ctl('window','minimize',*w[:2])
         wait(lambda:fixture()[4]=='true')
-        ctl('settings')
+        ctl('settings','panel-editor')
         wait(lambda:shown_on('settings',other['connector']))
         close_dialog()
         ctl('window','activate',*w[:2])
@@ -94,7 +94,7 @@ def run(args,env,ctl,wait,fixture):
                         str(Path(args.report).parent/'preview-dialog.png')],env=env,check=True,timeout=5)
         subprocess.run([args.wtype,'-s','100','-k','Escape'],env=env,check=True,timeout=5)
         wait(lambda:not dialog()['mapped'])
-        ctl('settings')
+        ctl('settings','panel-editor')
         wait(lambda:dialog()['mapped'])
         ctl('dock','show')
         wait(lambda:not dialog()['mapped'])

@@ -96,6 +96,13 @@ fn enumeration_keeps_native_filenames_and_includes_hidden_files() {
     assert_eq!(files[2].size, Some(5));
     assert!(files[2].modified.is_some());
     assert!(files[2].icon.is_some());
+    assert!(
+        !files[0].thumbnail_candidate,
+        "directories are not media thumbnails"
+    );
+    if let Some(created) = &files[2].created {
+        assert!(created.to_unix() > 0);
+    }
 }
 
 #[test]

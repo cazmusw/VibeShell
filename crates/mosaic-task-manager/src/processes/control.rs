@@ -1,4 +1,7 @@
-use super::{Identity, Stat, procfs::{ProcessFiles, status_field}};
+use super::{
+    Identity, Stat,
+    procfs::{ProcessFiles, status_field},
+};
 use rustix::process::{self, Pid, PidfdFlags, Signal};
 use std::{collections::HashSet, io};
 
@@ -79,7 +82,24 @@ fn is_session_program(name: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum ProcessSignal {
+    Stop,
+    Continue,
+    Terminate,
+    Kill,
+}
 pub fn terminate(identity: Identity, force: bool) -> io::Result<()> {
+    signal(
+        identity,
+        if force {
+            ProcessSignal::Kill
+        } else {
+            ProcessSignal::Terminate
+        },
+    )
+}
+pub fn signal(identity: Identity, action: ProcessSignal) -> io::Result<()> {
     let scope = ProcessScope::current();
     let pid = Pid::from_raw(identity.pid)
         .filter(|pid| pid.as_raw_nonzero().get() > 1)
@@ -101,7 +121,15 @@ pub fn terminate(identity: Identity, force: bool) -> io::Result<()> {
             "Процесс недоступен или защищён",
         ));
     }
-    process::pidfd_send_signal(&pidfd, if force { Signal::KILL } else { Signal::TERM })?;
+    process::pidfd_send_signal(
+        &pidfd,
+        match action {
+            ProcessSignal::Stop => Signal::STOP,
+            ProcessSignal::Continue => Signal::CONT,
+            ProcessSignal::Terminate => Signal::TERM,
+            ProcessSignal::Kill => Signal::KILL,
+        },
+    )?;
     Ok(())
 }
 

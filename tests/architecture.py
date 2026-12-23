@@ -52,7 +52,7 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertEqual(bins.pop("shellctl"), [])
         self.assertEqual(bins, {n: ["desktop"] for n in (
             "mosaic-shell", "mosaic-services",
-            "mosaic-share-picker",
+            "mosaic-share-picker", "mosaic-settings",
         )})
 
     def test_file_manager_builds_without_the_shell_or_device_services(self):
@@ -84,11 +84,11 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertEqual(manager["features"]["default"], [])
         self.assertEqual(set(manager["features"]["desktop"]), {
             "dep:async-channel", "dep:futures-lite", "dep:gtk", "dep:mosaic-core",
-            "dep:nvml-wrapper", "dep:rustix",
+            "dep:nvml-wrapper", "dep:rustix", "dep:mosaic-design",
         })
         self.assertTrue(all(dep["optional"] for dep in manager["dependencies"]))
         self.assertEqual({dep["name"] for dep in manager["dependencies"]}, {
-            "async-channel", "futures-lite", "gtk4", "mosaic-core", "nvml-wrapper", "rustix",
+            "async-channel", "futures-lite", "gtk4", "mosaic-core", "nvml-wrapper", "rustix", "mosaic-design",
         })
         self.assertTrue({"mosaic-task-manager", "nvml-wrapper"}.isdisjoint({
             dep["name"] for dep in PACKAGES["mosaic-shell-tools"]["dependencies"]

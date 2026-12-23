@@ -1,0 +1,299 @@
+use super::{
+    Center, Snapshot,
+    fields::{self, Field, Kind},
+};
+use gtk::{gdk, glib, prelude::*};
+use std::rc::Rc;
+pub fn text(s: &str, css: &str) -> gtk::Label {
+    let l = gtk::Label::new(Some(s));
+    l.set_xalign(0.);
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    if !css.is_empty() {
+        l.add_css_class(css)
+    }
+    l
+}
+pub fn icon_button(icon: &str, name: &str) -> gtk::Button {
+    let b = gtk::Button::from_icon_name(icon);
+    b.set_tooltip_text(Some(name));
+    b.update_property(&[gtk::accessible::Property::Label(name)]);
+    b
+}
+pub fn card(name: &str, desc: &str) -> gtk::Box {
+    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    box_.add_css_class("mosaic-card");
+    box_.add_css_class("settings-card");
+    box_.append(&text(name, "heading"));
+    if !desc.is_empty() {
+        box_.append(&text(desc, "mosaic-muted"));
+    }
+    box_
+}
+pub fn link(name: &str, desc: &str) -> gtk::Button {
+    let b = gtk::Button::new();
+    b.add_css_class("flat");
+    b.add_css_class("settings-link");
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let col = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    col.set_hexpand(true);
+    col.append(&text(name, "heading"));
+    col.append(&text(desc, "mosaic-muted"));
+    row.append(&col);
+    row.append(&gtk::Image::from_icon_name("go-next-symbolic"));
+    b.set_child(Some(&row));
+    b.update_property(&[
+        gtk::accessible::Property::Label(name),
+        gtk::accessible::Property::Description(desc),
+    ]);
+    b
+}
+pub fn button(name: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(name);
+    b.set_halign(gtk::Align::Start);
+    b
+}
+pub fn confirm(
+    window: &gtk::Window,
+    heading: &str,
+    msg: &str,
+    no: &str,
+    yes: &str,
+    apply: impl FnOnce() + 'static,
+) {
+    let alert = gtk::AlertDialog::builder()
+        .message(heading)
+        .detail(msg)
+        .modal(true)
+        .buttons([no, yes])
+        .cancel_button(0)
+        .default_button(0)
+        .build();
+    let w = window.clone();
+    glib::spawn_future_local(async move {
+        if alert.choose_future(Some(&w)).await == Ok(1) {
+            apply()
+        }
+    });
+}
+impl Center {
+    pub fn field(self: &Rc<Self>, f: &'static Field, focus: bool) {
+        let row = card(self.tr(f.name), self.tr(f.desc));
+        self.items.append(&row);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.append(&line);
+        let change = |widget: gtk::Widget, update: Box<dyn Fn(&toml::Value)>| {
+            widget.update_property(&[
+                gtk::accessible::Property::Label(self.tr(f.name)),
+                gtk::accessible::Property::Description(self.tr(f.desc)),
+            ]);
+            let control = line.clone();
+            self.bindings
+                .borrow_mut()
+                .push(Box::new(move |snap: Option<&Snapshot>, enabled| {
+                    let v = snap.and_then(|s| fields::value(&s.cfg, f.key));
+                    control.set_visible(v.is_some());
+                    control.set_sensitive(enabled && v.is_some());
+                    if let Some(v) = v {
+                        update(v);
+                    }
+                }));
+            if focus {
+                let w = widget.clone();
+                glib::idle_add_local_once(move || {
+                    w.grab_focus();
+                });
+            }
+        };
+        match f.kind {
+            Kind::Toggle => {
+                let w = gtk::Switch::new();
+                line.append(&w);
+                let weak = Rc::downgrade(self);
+                w.connect_active_notify(move |w| {
+                    if let Some(s) = weak.upgrade() {
+                        s.patch(f.key, toml::Value::Boolean(w.is_active()));
+                    }
+                });
+                let x = w.clone();
+                change(
+                    w.upcast(),
+                    Box::new(move |v| {
+                        if let Some(b) = v.as_bool() {
+                            x.set_active(b)
+                        }
+                    }),
+                );
+            }
+            Kind::Number(min, max, step) => {
+                let w = gtk::SpinButton::with_range(min as f64, max as f64, step as f64);
+                line.append(&w);
+                let b = button(self.t("Применить", "Apply"));
+                line.append(&b);
+                let x = w.clone();
+                let weak = Rc::downgrade(self);
+                b.connect_clicked(move |_| {
+                    if let Some(s) = weak.upgrade() {
+                        s.patch(f.key, toml::Value::Integer(i64::from(x.value_as_int())));
+                    }
+                });
+                let x = w.clone();
+                change(
+                    w.upcast(),
+                    Box::new(move |v| {
+                        if let Some(n) = v.as_integer() {
+                            x.set_value(n as f64)
+                        }
+                    }),
+                );
+            }
+            Kind::Choice(values) => {
+                let choices = values.iter().map(|(_, l)| self.tr(*l)).collect::<Vec<_>>();
+                let w = gtk::DropDown::from_strings(&choices);
+                line.append(&w);
+                let weak = Rc::downgrade(self);
+                w.connect_selected_notify(move |w| {
+                    if let (Some(s), Some((id, _))) =
+                        (weak.upgrade(), values.get(w.selected() as usize))
+                    {
+                        s.patch(f.key, toml::Value::String((*id).into()));
+                    }
+                });
+                let x = w.clone();
+                change(
+                    w.upcast(),
+                    Box::new(move |v| {
+                        if let Some(i) = values.iter().position(|(id, _)| v.as_str() == Some(*id)) {
+                            x.set_selected(i as u32)
+                        }
+                    }),
+                );
+            }
+            Kind::String => {
+                let w = gtk::Entry::new();
+                w.set_max_length(256);
+                w.set_hexpand(true);
+                line.append(&w);
+                let b = button(self.t("Применить", "Apply"));
+                line.append(&b);
+                let x = w.clone();
+                let weak = Rc::downgrade(self);
+                b.connect_clicked(move |_| {
+                    if let Some(s) = weak.upgrade() {
+                        s.patch(f.key, toml::Value::String(x.text().into()));
+                    }
+                });
+                let x = w.clone();
+                change(
+                    w.upcast(),
+                    Box::new(move |v| {
+                        if let Some(s) = v.as_str() {
+                            x.set_text(s)
+                        }
+                    }),
+                );
+            }
+            Kind::Color => {
+                let dlg = gtk::ColorDialog::builder()
+                    .title(self.tr(f.name))
+                    .with_alpha(false)
+                    .build();
+                let w = gtk::ColorDialogButton::new(Some(dlg));
+                line.append(&w);
+                let b = button(self.t("Цвет темы", "Use theme color"));
+                line.append(&b);
+                let weak = Rc::downgrade(self);
+                b.connect_clicked(move |_| {
+                    if let Some(s) = weak.upgrade() {
+                        s.patch(f.key, toml::Value::String(String::new()));
+                    }
+                });
+                let weak = Rc::downgrade(self);
+                w.connect_rgba_notify(move |w| {
+                    if let Some(s) = weak.upgrade() {
+                        let c = w.rgba();
+                        let [r, g, b] =
+                            [c.red(), c.green(), c.blue()].map(|v| (v * 255.).round() as u8);
+                        s.patch(
+                            f.key,
+                            toml::Value::String(format!("#{r:02X}{g:02X}{b:02X}")),
+                        );
+                    }
+                });
+                let x = w.clone();
+                let caption = text("", "mosaic-muted");
+                line.append(&caption);
+                let default = self.t("Из темы", "From theme");
+                change(
+                    w.upcast(),
+                    Box::new(move |v| {
+                        let s = v.as_str().unwrap_or("");
+                        caption.set_text(if s.is_empty() { default } else { s });
+                        if let Ok(c) = gdk::RGBA::parse(if s.is_empty() { "#91b5ff" } else { s }) {
+                            x.set_rgba(&c);
+                        }
+                    }),
+                );
+            }
+        }
+    }
+    pub fn dock_preview(&self) {
+        let name = self.t("Предпросмотр Dock", "Dock preview");
+        let row = card(
+            name,
+            self.t(
+                "Образец расположения и размеров, не список запущенных приложений.",
+                "Layout and size preview, not a list of running apps.",
+            ),
+        );
+        let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        surface.set_size_request(-1, 116);
+        let dock = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let icons: Vec<_> = [
+            "user-home-symbolic",
+            "system-file-manager-symbolic",
+            "preferences-system-symbolic",
+        ]
+        .iter()
+        .map(|i| {
+            let img = gtk::Image::from_icon_name(i);
+            dock.append(&img);
+            img
+        })
+        .collect();
+        surface.append(&dock);
+        row.append(&surface);
+        self.items.append(&row);
+        self.bindings.borrow_mut().push(Box::new(move |snap, _| {
+            let Some(s) = snap else { return };
+            let size = fields::value(&s.cfg, "dock.icon_size")
+                .and_then(|v| v.as_integer())
+                .unwrap_or(48);
+            let pct = fields::value(&s.cfg, "dock.icon_visual_percent")
+                .and_then(|v| v.as_integer())
+                .unwrap_or(100);
+            for i in &icons {
+                i.set_pixel_size((size * pct / 200).clamp(16, 40) as i32);
+            }
+            let edge = fields::value(&s.cfg, "dock.edge")
+                .and_then(|v| v.as_str())
+                .unwrap_or("bottom");
+            dock.set_orientation(if edge == "bottom" {
+                gtk::Orientation::Horizontal
+            } else {
+                gtk::Orientation::Vertical
+            });
+            dock.set_halign(match edge {
+                "left" => gtk::Align::Start,
+                "right" => gtk::Align::End,
+                _ => gtk::Align::Center,
+            });
+            dock.set_valign(if edge == "bottom" {
+                gtk::Align::End
+            } else {
+                gtk::Align::Center
+            });
+            dock.set_vexpand(true);
+        }));
+    }
+}

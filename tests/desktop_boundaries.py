@@ -44,9 +44,9 @@ class DesktopBoundaryTest(unittest.TestCase):
     def test_task_manager_window_and_table_delegate_widget_construction(self):
         task = ROOT / "crates/mosaic-task-manager/src"
         for owner, component, declaration in (
-            ("window.rs", "window/header.rs", "tasks-search"),
-            ("window.rs", "window/toolbar.rs", "Приостановить обновление"),
-            ("dashboard.rs", "dashboard/meter.rs", "metric-name"),
+            ("window.rs", "window/header.rs", "gtk::SearchEntry::builder"),
+            ("window.rs", "window/toolbar.rs", "Приостановить измерения"),
+            ("workbench.rs", "workbench/performance.rs", "canvas.set_draw_func"),
             ("table.rs", "table/columns.rs", "ColumnViewColumn::new"),
         ):
             with self.subTest(component=component):

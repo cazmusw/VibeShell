@@ -1,5 +1,8 @@
 use super::{COPIED_FILES, KDE_CUT_SELECTION, LocalBatch, Offer, URI_LIST, error};
-use crate::{file_transfer::{Batch, Kind}, files_locale::tr};
+use crate::{
+    file_transfer::{Batch, Kind},
+    files_locale::tr,
+};
 use gtk::{gdk, gio, glib, prelude::*};
 use std::{path::PathBuf, time::Duration};
 

@@ -1,6 +1,6 @@
 mod editing;
-mod transport;
 mod rows;
+mod transport;
 
 use editing::{VolumeEdit, VolumeTarget};
 use rows::{HardwareRow, StreamRow};

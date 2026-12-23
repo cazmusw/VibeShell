@@ -28,6 +28,7 @@ mod app_catalog;
 mod appearance;
 mod catalog;
 mod commands;
+mod config_bus;
 mod configuration;
 mod controls;
 mod dialog_state;
@@ -60,6 +61,7 @@ struct View {
     thermal: state::ThermalView,
     app: gtk::Application,
     session_socket: Option<PathBuf>,
+    publisher: config_bus::Publisher,
     appearance_css: gtk::CssProvider,
     appearance_style: Cell<(u32, u32, SymbolicIconWeight, String)>,
     trash: Rc<crate::trash::Trash>,

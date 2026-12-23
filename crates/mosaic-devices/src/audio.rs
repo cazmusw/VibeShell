@@ -11,8 +11,8 @@ mod plan;
 mod pulse;
 
 pub use codec::parse_snapshot;
-use model::{NORMAL_VOLUME, StereoOrder};
 pub use model::{AudioCard, AudioChoice, AudioState, Device, Playback};
+use model::{NORMAL_VOLUME, StereoOrder};
 use plan::valid_action;
 use pulse::Pulse;
 

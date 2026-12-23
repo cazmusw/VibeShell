@@ -10,7 +10,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-
 // A parent timestamp cannot detect writes deep inside an existing subtree.
 pub(super) const RECHECK_AFTER: u64 = 180;
 

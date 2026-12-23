@@ -4,10 +4,7 @@ use images::art_path;
 pub(crate) use images::{artwork, decode_local_image};
 
 use gtk::{gio, glib, prelude::*};
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-};
+use std::{collections::HashMap, path::PathBuf};
 
 pub(crate) const BUS: &str = "org.freedesktop.DBus";
 pub(crate) const BUS_PATH: &str = "/org/freedesktop/DBus";

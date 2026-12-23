@@ -1,5 +1,8 @@
 use super::{Identity, Stat, parse_stat};
-use rustix::{fd::OwnedFd, fs::{self as unix_fs, Mode, OFlags}};
+use rustix::{
+    fd::OwnedFd,
+    fs::{self as unix_fs, Mode, OFlags},
+};
 use std::{
     fs::File,
     io::{self, Read},

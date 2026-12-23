@@ -1,4 +1,6 @@
+mod recovery;
 use mosaic_core::settings::{Settings, decode, validate};
+pub use recovery::recover;
 use std::{io, path::Path};
 
 pub fn load(path: &Path) -> io::Result<Settings> {
@@ -28,7 +30,8 @@ pub fn save(path: &Path, value: &Settings) -> io::Result<Settings> {
             "managed config is read-only",
         ));
     }
-    if load(path)?.revision != value.revision {
+    let previous = load(path)?;
+    if previous.revision != value.revision {
         return Err(io::Error::other("config revision conflict"));
     }
     // Preserve the original legacy file before the first schema-2 write.
@@ -99,6 +102,7 @@ pub fn save(path: &Path, value: &Settings) -> io::Result<Settings> {
     let result = (|| {
         file.write_all(serialized.as_bytes())?;
         file.sync_all()?;
+        recovery::backup(path, path.exists().then_some(&previous), &next)?;
         std::fs::rename(&tmp, path)?;
         std::fs::File::open(parent)?.sync_all()?;
         Ok(next)

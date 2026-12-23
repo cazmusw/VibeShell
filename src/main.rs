@@ -45,7 +45,10 @@ fn main() -> ExitCode {
             "launcher" | "applications" | "settings" | "quit" | "windows" | "outputs"
             | "window-outputs" | "control-center",
         ]
-        | ["launcher" | "applications" | "control-center", _]
+        | [
+            "launcher" | "applications" | "control-center" | "settings",
+            _,
+        ]
         | ["dialog", "state" | "close"]
         | ["tray", "snapshot" | "state"]
         | ["trash", "status"]
@@ -72,7 +75,8 @@ fn main() -> ExitCode {
         | ["dock", "show" | "state" | "cards"]
         | ["dock", "show" | "state" | "cards", _]
         | ["launch" | "pin" | "unpin", _]
-        | ["config", "get"]
+        | ["config", "get" | "recover"]
+        | ["config", "import" | "reset", _]
         | ["config", "set", _]
         | ["reorder", _, _]
         | ["reload"]
@@ -131,7 +135,7 @@ fn main() -> ExitCode {
         }
         ["help"] | ["--help"] | [] => {
             println!(
-                "Использование: shellctl doctor | version | launcher [OUTPUT] | applications [OUTPUT] | control-center [OUTPUT] | settings | windows | quit\nКоманды: dialog state|close; dock show|state|cards [OUTPUT]; config get|set TOML; reorder SOURCE BEFORE; reload; outputs; window-outputs; tray state|snapshot; trash status; audio status; audio set REVISION ACTION DEVICE VALUE; wifi show [OUTPUT]; wifi status; wifi scan ADAPTER; wifi connect ADAPTER open|secured SSID; wifi disconnect ADAPTER ACTIVE; bluetooth show [OUTPUT]; bluetooth status; brightness show [OUTPUT]; brightness status."
+                "Использование: shellctl doctor | version | launcher [OUTPUT] | applications [OUTPUT] | control-center [OUTPUT] | settings [PAGE] | windows | quit\nКоманды: dialog state|close; dock show|state|cards [OUTPUT]; config get|set TOML|import PATH|reset SCOPE|recover; reorder SOURCE BEFORE; reload; outputs; window-outputs; tray state|snapshot; trash status; audio status; audio set REVISION ACTION DEVICE VALUE; wifi show [OUTPUT]; wifi status; wifi scan ADAPTER; wifi connect ADAPTER open|secured SSID; wifi disconnect ADAPTER ACTIVE; bluetooth show [OUTPUT]; bluetooth status; brightness show [OUTPUT]; brightness status."
             );
             println!("Диагностика: shellctl logs [--path]");
             println!("Температуры: shellctl temperatures status | temperatures show [OUTPUT]");
@@ -143,7 +147,7 @@ fn main() -> ExitCode {
         }
         _ => {
             eprintln!(
-                "Неизвестная команда. Использование: shellctl doctor | version | launcher | applications | control-center | settings | windows | quit"
+                "Неизвестная команда. Использование: shellctl doctor | version | launcher | applications | control-center | settings [PAGE] | windows | quit"
             );
             ExitCode::from(2)
         }

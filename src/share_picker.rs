@@ -1,6 +1,6 @@
-mod sources;
 mod cards;
 mod previews;
+mod sources;
 
 use cards::{Card, Cards, make_cards, page};
 use previews::Previews;

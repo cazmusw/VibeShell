@@ -1,70 +1,176 @@
+use crate::{locale::t, workbench};
 use gtk::{gio, glib, prelude::*};
-
 pub(super) struct Toolbar {
-    pub(super) count: gtk::Label,
-    pub(super) mine: gtk::CheckButton,
-    pub(super) speed: gtk::DropDown,
-    pub(super) pause: gtk::ToggleButton,
-    pub(super) refresh: gtk::Button,
+    pub count: gtk::Label,
+    pub speed: gtk::DropDown,
+    pub pause: gtk::ToggleButton,
+    pub refresh: gtk::Button,
 }
-
 impl Toolbar {
     pub(super) fn append_to(content: &gtk::Box, window: &gtk::ApplicationWindow) -> Self {
-        let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        toolbar.add_css_class("actions");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.add_css_class("actions");
         let count = gtk::Label::builder()
-            .label("Процессы")
             .xalign(0.)
             .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
-        count.add_css_class("heading");
-        toolbar.append(&count);
-        let mine = gtk::CheckButton::with_label("Только мои");
-        toolbar.append(&mine);
-        let speed = gtk::DropDown::from_strings(&["1 с", "2 с", "5 с", "10 с"]);
-        speed.set_selected(1);
-        speed.set_tooltip_text(Some("Интервал обновления"));
-        toolbar.append(&speed);
+        row.append(&count);
+        let speed = gtk::DropDown::from_strings(&[
+            t("250 мс", "250 ms"),
+            t("500 мс", "500 ms"),
+            t("1 с", "1 s"),
+            t("2 с", "2 s"),
+            t("5 с", "5 s"),
+            t("Вручную", "Manual"),
+        ]);
+        let name = t("Интервал измерений", "Sampling interval");
+        speed.set_tooltip_text(Some(name));
+        speed.update_property(&[gtk::accessible::Property::Label(name)]);
+        row.append(&speed);
         let pause = gtk::ToggleButton::new();
         pause.set_icon_name("media-playback-pause-symbolic");
-        pause.set_tooltip_text(Some("Приостановить обновление"));
-        toolbar.append(&pause);
+        let name = t("Приостановить измерения", "Pause monitoring");
+        pause.set_tooltip_text(Some(name));
+        pause.update_property(&[gtk::accessible::Property::Label(name)]);
+        row.append(&pause);
         let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
-        refresh.set_tooltip_text(Some("Обновить (F5)"));
-        toolbar.append(&refresh);
-        let launch = gtk::Button::with_label("＋ Новая задача");
-        launch.connect_clicked({
-            let weak = window.downgrade();
-            move |_| {
-                let weak = weak.clone();
-                glib::spawn_future_local(async move {
-                    let ok = gio::spawn_blocking(|| {
-                        let exe = std::env::current_exe()?.with_file_name("shellctl");
-                        std::process::Command::new(exe)
-                            .arg("launcher")
-                            .status()
-                            .map(|s| s.success())
-                    })
-                    .await;
-                    if !matches!(ok, Ok(Ok(true)))
-                        && let Some(win) = weak.upgrade()
-                    {
-                        gtk::AlertDialog::builder()
-                            .message("Не удалось открыть список приложений")
-                            .build()
-                            .show(Some(&win));
-                    }
-                });
+        let name = t("Обновить (F5)", "Refresh (F5)");
+        refresh.set_tooltip_text(Some(name));
+        refresh.update_property(&[gtk::accessible::Property::Label(name)]);
+        row.append(&refresh);
+        let run = gtk::Button::from_icon_name("list-add-symbolic");
+        let name = t("Запустить новую задачу", "Run new task");
+        run.set_tooltip_text(Some(name));
+        run.update_property(&[gtk::accessible::Property::Label(name)]);
+        let weak = window.downgrade();
+        run.connect_clicked(move |_| {
+            if let Some(win) = weak.upgrade() {
+                launch_dialog(&win)
             }
         });
-        toolbar.append(&launch);
-        content.append(&toolbar);
+        row.append(&run);
+        content.append(&row);
         Self {
             count,
-            mine,
             speed,
             pause,
             refresh,
         }
     }
+}
+fn launch_dialog(win: &gtk::ApplicationWindow) {
+    let dialog = gtk::Window::builder()
+        .transient_for(win)
+        .modal(true)
+        .title(t("Новая задача", "Run new task"))
+        .default_width(430)
+        .build();
+    let area = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    dialog.set_child(Some(&area));
+    area.set_spacing(8);
+    area.set_margin_start(16);
+    area.set_margin_end(16);
+    area.set_margin_top(12);
+    area.set_margin_bottom(12);
+    area.append(&workbench::caption(t(
+        "Команда и аргументы. Команда запускается напрямую, без оболочки.",
+        "Program and arguments. The program runs directly, without a shell.",
+    )));
+    let cmd = gtk::Entry::builder()
+        .placeholder_text("program --option \"two words\"")
+        .activates_default(true)
+        .build();
+    cmd.update_property(&[gtk::accessible::Property::Label(t("Команда", "Command"))]);
+    area.append(&cmd);
+    let cwd = gtk::Entry::builder()
+        .placeholder_text(t(
+            "Рабочий каталог (необязательно)",
+            "Working directory (optional)",
+        ))
+        .build();
+    cwd.update_property(&[gtk::accessible::Property::Label(t(
+        "Рабочий каталог",
+        "Working directory",
+    ))]);
+    area.append(&cwd);
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    bar.set_halign(gtk::Align::End);
+    let cancel = gtk::Button::with_label(t("Отмена", "Cancel"));
+    let go = gtk::Button::with_label(t("Запустить", "Run"));
+    go.add_css_class("suggested-action");
+    bar.append(&cancel);
+    bar.append(&go);
+    area.append(&bar);
+    dialog.set_default_widget(Some(&go));
+    let wd = dialog.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(d) = wd.upgrade() {
+            d.close();
+        }
+    });
+    let wd = dialog.downgrade();
+    let weak = win.downgrade();
+    let initial = cmd.clone();
+    go.connect_clicked(move |_| {
+        let Some(d) = wd.upgrade() else { return };
+        let Ok(argv) = glib::shell_parse_argv(cmd.text().as_str()) else {
+            if let Some(w) = weak.upgrade() {
+                workbench::show_text(
+                    &w,
+                    t("Некорректная команда", "Invalid command"),
+                    t(
+                        "Проверьте кавычки и аргументы.",
+                        "Check the quotation marks and arguments.",
+                    ),
+                );
+            }
+            return;
+        };
+        if argv.is_empty() {
+            return;
+        }
+        let dir = cwd.text().trim().to_owned();
+        if !dir.is_empty() && !std::path::Path::new(&dir).is_absolute() {
+            if let Some(w) = weak.upgrade() {
+                workbench::show_text(
+                    &w,
+                    t("Некорректный каталог", "Invalid directory"),
+                    t("Укажите абсолютный путь.", "Enter an absolute path."),
+                );
+            }
+            return;
+        }
+        d.close();
+        let weak = weak.clone();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                let mut cmd = std::process::Command::new(&argv[0]);
+                cmd.args(&argv[1..]);
+                if !dir.is_empty() {
+                    cmd.current_dir(dir);
+                }
+                cmd.stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let mut child = cmd.spawn()?;
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                Ok::<(), std::io::Error>(())
+            })
+            .await;
+            if let Ok(Err(e)) = result
+                && let Some(w) = weak.upgrade()
+            {
+                workbench::show_text(
+                    &w,
+                    t("Не удалось запустить задачу", "Could not launch task"),
+                    &e.to_string(),
+                );
+            }
+        });
+    });
+    dialog.present();
+    initial.grab_focus();
 }

@@ -1,7 +1,10 @@
 use super::*;
 
 impl Service {
-    pub(super) fn lock_device(&self, target: &DeviceTarget<'_>) -> Result<DeviceLock<'_>, ApiError> {
+    pub(super) fn lock_device(
+        &self,
+        target: &DeviceTarget<'_>,
+    ) -> Result<DeviceLock<'_>, ApiError> {
         if target.path.len() > 192 || target.owner.len() > 255 || target.address.is_empty() {
             return Err(ApiError::InvalidArgument(
                 "invalid Bluetooth device identity".into(),

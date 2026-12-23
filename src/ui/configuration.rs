@@ -18,6 +18,7 @@ impl View {
             }
         })?;
         *self.settings.borrow_mut() = saved.clone();
+        self.publisher.notify(&saved);
         self.fail("");
         self.reconfigure();
         self.redraw();
@@ -180,6 +181,7 @@ impl View {
             ApiError::InvalidArgument("invalid config; last working settings retained".into())
         })?;
         *self.settings.borrow_mut() = next.clone();
+        self.publisher.notify(&next);
         self.reconfigure();
         self.redraw();
         self.fail("");

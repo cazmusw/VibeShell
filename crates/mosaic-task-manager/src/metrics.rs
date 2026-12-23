@@ -1,3 +1,11 @@
+#[path = "metrics/catalog.rs"]
+pub mod catalog;
+#[path = "metrics/telemetry.rs"]
+mod telemetry;
+pub use telemetry::Telemetry;
+#[path = "metrics/process_gpu.rs"]
+mod process_gpu;
+
 use crate::processes::{self, Process};
 use nvml_wrapper::Nvml;
 use std::{collections::HashMap, fs, io, path::Path, time::Instant};
@@ -7,6 +15,7 @@ type Counters = HashMap<String, Pair>;
 
 #[derive(Default)]
 pub struct Load {
+    pub telemetry: Telemetry,
     pub cpu: Option<u32>,
     pub memory: Option<Pair>,
     pub disk: Option<Pair>,
@@ -23,6 +32,7 @@ struct Reading {
 
 #[derive(Default)]
 pub struct Sampler {
+    telemetry: telemetry::Collector,
     last: Option<Reading>,
     gpu: Option<Option<Nvml>>,
     pub rows: Vec<Process>,
@@ -179,22 +189,25 @@ impl Sampler {
                 Nvml::init().ok()
             }
         });
+        let cpu_stat = fs::read_to_string("/proc/stat").unwrap_or_default();
+        let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let now = Instant::now();
         let mut load = Load {
+            telemetry: self
+                .telemetry
+                .sample(nvml.as_ref(), &cpu_stat, &meminfo, now),
             gpu: gpu(nvml.as_ref()),
-            memory: fs::read_to_string("/proc/meminfo")
-                .ok()
-                .and_then(|s| memory(&s)),
+            memory: memory(&meminfo),
             ..Load::default()
         };
         let current = Reading {
-            at: Instant::now(),
-            cpu: fs::read_to_string("/proc/stat")
-                .ok()
-                .and_then(|s| cpu_ticks(&s)),
+            at: now,
+            cpu: cpu_ticks(&cpu_stat),
             disk: disks(),
             network: network(),
         };
         let mut rows = processes::snapshot()?;
+        process_gpu::enrich(&mut rows, nvml.as_ref());
         if let Some(old) = &self.last {
             let secs = current.at.duration_since(old.at).as_secs_f64();
             let delta = current.cpu.zip(old.cpu).and_then(|(a, b)| cpu_delta(a, b));
@@ -206,14 +219,21 @@ impl Sampler {
                 if let Some(prev) = previous.get(&row.identity) {
                     row.cpu = delta
                         .and_then(|(total, _)| percent(row.ticks.checked_sub(prev.ticks)?, total));
-                    row.disk = row
-                        .io
-                        .zip(prev.io)
-                        .and_then(|(a, b)| rates(a, b, secs))
-                        .map(|(r, w)| r.saturating_add(w));
+                    row.read_write_bps = row.io.zip(prev.io).and_then(|(a, b)| rates(a, b, secs));
+                    row.disk = row.read_write_bps.map(|(r, w)| r.saturating_add(w));
                 }
             }
         }
+        load.telemetry
+            .detail("cpu", "Processes", rows.len().to_string());
+        load.telemetry.detail(
+            "cpu",
+            "Threads",
+            rows.iter()
+                .map(|p| u64::from(p.threads))
+                .sum::<u64>()
+                .to_string(),
+        );
         self.last = Some(current);
         Ok((load, std::mem::replace(&mut self.rows, rows)))
     }

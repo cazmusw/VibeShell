@@ -1,8 +1,8 @@
 //! Event-driven SNI adapter. Confined to a dedicated GLib context, never GTK.
 
+mod export;
 mod item;
 mod watcher;
-mod export;
 
 use export::register_objects;
 use item::refresh;

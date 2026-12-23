@@ -48,6 +48,7 @@ pub fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             proxy.call::<_, _, ()>("ShowApplications", &(hint.first().copied().unwrap_or(""),))?
         }
         ["settings"] => proxy.call::<_, _, ()>("OpenSettings", &("",))?,
+        ["settings", page] => proxy.call::<_, _, ()>("OpenSettings", &(*page,))?,
         ["wifi", "show", hint @ ..] if hint.len() <= 1 => {
             proxy.call::<_, _, ()>("ShowWifi", &(hint.first().copied().unwrap_or(""),))?
         }
@@ -101,6 +102,29 @@ pub fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         ["dock", "state", output] => {
             let info: DockInfo = proxy.call("GetDockStateForOutput", &(*output,))?;
             print!("{}", toml::to_string(&info)?);
+        }
+        ["config", "recover"] => {
+            let (_, text): (u64, String) = proxy.call("RecoverConfig", &())?;
+            print!("{text}");
+        }
+        ["config", op @ ("import" | "reset"), input] => {
+            use std::io::Read;
+            let (revision, _): (u64, String) = proxy.call("GetConfig", &())?;
+            let result: (u64, String) = if *op == "reset" {
+                proxy.call("ResetConfig", &(revision, input))?
+            } else {
+                let mut text = String::new();
+                let file = std::fs::File::open(input)?;
+                if !file.metadata()?.is_file() {
+                    return Err("expected a regular configuration file".into());
+                }
+                file.take(65_537).read_to_string(&mut text)?;
+                if text.len() > 65_536 {
+                    return Err("configuration exceeds 64 KiB".into());
+                }
+                proxy.call("ReplaceConfig", &(revision, text))?
+            };
+            print!("{}", result.1);
         }
         ["config", "get"] => {
             let (_, text): (u64, String) = proxy.call("GetConfig", &())?;

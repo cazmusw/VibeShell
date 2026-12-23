@@ -1,9 +1,12 @@
+pub mod library;
+pub mod workshop;
+
 use super::video::is_video;
 use rustix::fs::{Mode, OFlags, open};
 use serde::Deserialize;
 use std::{
     collections::HashSet,
-    fs::{self, File},
+    fs::File,
     io::{self, Read},
     path::{Component, Path, PathBuf},
 };
@@ -23,6 +26,7 @@ pub struct Project {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectKind {
+    Image,
     Video,
     ScenePreview,
     WebPreview,
@@ -31,6 +35,7 @@ pub enum ProjectKind {
 impl ProjectKind {
     pub(super) fn label(self) -> &'static str {
         match self {
+            Self::Image => "Изображение",
             Self::Video => "Видео",
             Self::ScenePreview => "Эскиз сцены",
             Self::WebPreview => "Эскиз веб-проекта",
@@ -177,7 +182,7 @@ pub(crate) fn steam_roots() -> Vec<PathBuf> {
     .collect()
 }
 
-pub fn discover(steamapps: &[PathBuf]) -> Vec<Project> {
+fn libraries(steamapps: &[PathBuf]) -> Vec<PathBuf> {
     let mut seen_libraries = HashSet::new();
     let mut libraries = Vec::new();
     for root in steamapps
@@ -194,43 +199,25 @@ pub fn discover(steamapps: &[PathBuf]) -> Vec<Project> {
         }
     }
 
-    let mut visited = HashSet::new();
-    let mut sources = HashSet::new();
-    let mut projects = Vec::new();
-    for library in libraries
+    let mut seen = HashSet::new();
+    libraries
         .into_iter()
         .filter_map(|path| path.canonicalize().ok())
-        .filter(|path| visited.insert(path.clone()))
+        .filter(|path| seen.insert(path.clone()))
         .take(MAX_LIBRARIES)
-    {
-        for root in [
-            "workshop/content/431960",
-            "common/wallpaper_engine/projects/myprojects",
-            "common/wallpaper_engine/projects/backup",
-        ] {
-            let Ok(entries) = fs::read_dir(library.join(root)) else {
-                continue;
-            };
-            for entry in entries.take(MAX_ENTRIES).flatten() {
-                let manifest = entry.path().join("project.json");
-                if entry.file_type().is_ok_and(|kind| kind.is_dir())
-                    && manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
-                    && let Ok(project) = load_project(&manifest)
-                    && sources.insert(project.source.clone())
-                {
-                    projects.push(project);
-                    if projects.len() == MAX_PROJECTS {
-                        return sorted(projects);
-                    }
-                }
-            }
-        }
-    }
-    sorted(projects)
+        .collect()
 }
 
-fn sorted(mut projects: Vec<Project>) -> Vec<Project> {
-    projects.sort_by_cached_key(|project| (project.title.to_lowercase(), project.source.clone()));
+pub fn discover(steamapps: &[PathBuf]) -> Vec<Project> {
+    let (entries, _) = library::scan(steamapps, &library::Index::default());
+    let mut seen = HashSet::new();
+    let mut projects: Vec<_> = entries
+        .into_iter()
+        .filter_map(|e| e.project.ok())
+        .filter(|p| seen.insert(p.source.clone()))
+        .take(MAX_PROJECTS)
+        .collect();
+    projects.sort_by_cached_key(|p| (p.title.to_lowercase(), p.source.clone()));
     projects
 }
 
@@ -274,3 +261,6 @@ fn quoted(line: &str) -> Option<(String, &str)> {
     }
     None
 }
+
+#[cfg(test)]
+mod tests;

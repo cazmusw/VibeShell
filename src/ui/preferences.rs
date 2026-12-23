@@ -2,10 +2,76 @@ use super::*;
 
 impl View {
     pub(super) fn settings(self: &Rc<Self>, source: Option<&gdk::Monitor>) {
-        self.settings_section(source, PreferencesSection::General);
+        self.open_center(source, "home");
+    }
+
+    pub(super) fn open_settings_page(self: &Rc<Self>, section: &str) {
+        self.open_center(None, section);
+    }
+
+    fn open_center(self: &Rc<Self>, source: Option<&gdk::Monitor>, page: &str) {
+        if page == "audio-editor" {
+            if let Some(monitor) = self.dialog_monitor(source, "") {
+                self.show_audio(&monitor);
+            }
+            return;
+        }
+        let legacy = match page {
+            "wallpaper-editor" => Some("wallpapers"),
+            "panel-editor" => Some("panel"),
+            _ => None,
+        };
+        if let Some(target) = legacy {
+            self.legacy_preferences(source, PreferencesSection::General);
+            if let Some(prefs) = self.preferences.borrow().as_ref() {
+                prefs.pages.set_visible_child_name(target);
+                prefs.window.present();
+            }
+            return;
+        }
+        let page = if page.is_empty() { "home" } else { page };
+        let ok = std::env::current_exe().ok().and_then(|exe| {
+            let bin = exe.parent()?.join("mosaic-settings");
+            // Only execute the sibling from this installation, not an arbitrary PATH entry.
+            std::process::Command::new(bin)
+                .args(["--page", page])
+                .spawn()
+                .ok()
+        });
+        if let Some(mut child) = ok {
+            self.close_dialog();
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        } else {
+            // Developer builds may only contain mosaic-shell. Keep controls available.
+            self.legacy_preferences(
+                source,
+                match page {
+                    "dock" => PreferencesSection::Dock,
+                    "theme" => PreferencesSection::Appearance,
+                    _ => PreferencesSection::General,
+                },
+            );
+        }
     }
 
     pub(super) fn settings_section(
+        self: &Rc<Self>,
+        source: Option<&gdk::Monitor>,
+        section: PreferencesSection,
+    ) {
+        self.open_center(
+            source,
+            match section {
+                PreferencesSection::General => "home",
+                PreferencesSection::Appearance => "theme",
+                PreferencesSection::Dock => "dock",
+            },
+        );
+    }
+
+    fn legacy_preferences(
         self: &Rc<Self>,
         source: Option<&gdk::Monitor>,
         section: PreferencesSection,

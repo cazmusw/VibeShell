@@ -1131,6 +1131,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mosaic-design"
+version = "0.4.10"
+dependencies = [
+ "gtk4",
+ "mosaic-core",
+ "mosaic-platform",
+]
+
+[[package]]
 name = "mosaic-devices"
 version = "0.4.10"
 dependencies = [
@@ -1156,6 +1165,7 @@ dependencies = [
  "gtk4",
  "image",
  "mosaic-core",
+ "mosaic-design",
  "mosaic-platform",
  "rustix",
  "serde",
@@ -1200,6 +1210,7 @@ dependencies = [
  "gtk4-layer-shell",
  "image",
  "mosaic-core",
+ "mosaic-design",
  "mosaic-devices",
  "mosaic-files",
  "mosaic-ipc",
@@ -1224,6 +1235,7 @@ dependencies = [
  "futures-lite",
  "gtk4",
  "mosaic-core",
+ "mosaic-design",
  "nvml-wrapper",
  "rustix",
 ]

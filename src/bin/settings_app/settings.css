@@ -1,0 +1,21 @@
+window.mosaic-settings { background-color: var(--mosaic-canvas); color: var(--mosaic-text); }
+.settings-sidebar { padding: 12px 6px; border-right: 1px solid var(--mosaic-line); }
+.settings-nav { min-height: 34px; padding: 3px 8px; border-radius: 6px; }
+.settings-nav.selected { background-color: var(--mosaic-selected); border-left: 3px solid var(--mosaic-accent); }
+.settings-content { padding: 18px 20px; }
+.narrow .settings-content { padding: 10px 8px; }
+.settings-card,.settings-link { padding: 12px; border-radius: 10px; background-color: var(--mosaic-card); color: var(--mosaic-text); }
+.settings-link:hover { background-color: var(--mosaic-hover); }
+.settings-link { min-height: 40px; }
+.settings-status { padding: 6px 0; color: var(--mosaic-text); }
+/* Adwaita may be light while Mosaic is dark: style interactive surfaces with the live semantic tokens, not the toolkit theme's gradients. */
+.mosaic-settings button, .mosaic-settings dropdown > button, .mosaic-settings spinbutton, .mosaic-settings spinbutton button { background:var(--mosaic-surface); color:var(--mosaic-text); border-color:var(--mosaic-line); }
+.mosaic-settings button:hover, .mosaic-settings dropdown > button:hover { background:var(--mosaic-hover); }
+.mosaic-settings button:disabled, .mosaic-settings dropdown:disabled { color:var(--mosaic-secondary); }
+.mosaic-settings headerbar button, .mosaic-settings button.settings-nav { background:transparent; color:var(--mosaic-text); }
+.mosaic-settings button.settings-nav.selected { background:var(--mosaic-selected); }
+.mosaic-settings box:focus-visible, .mosaic-settings scrolledwindow:focus-visible, .mosaic-settings viewport:focus-visible { outline:0; }
+.mosaic-settings button:focus-visible, .mosaic-settings entry:focus-visible, .mosaic-settings dropdown:focus-visible, .mosaic-settings switch:focus-visible, .mosaic-settings searchentry:focus-within, .mosaic-settings spinbutton:focus-within { outline:3px solid var(--mosaic-focus); outline-offset:-3px; }
+
+
+.settings-preview { border-left: 4px solid var(--mosaic-accent); padding: 8px; background-color: var(--mosaic-selected); color: var(--mosaic-text); }
