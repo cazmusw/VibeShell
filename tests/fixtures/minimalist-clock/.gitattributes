@@ -1,0 +1,4 @@
+# Preserve the unmodified author's bytes including stylistic trailing whitespace.
+*.css -whitespace
+*.js -whitespace
+*.html -whitespace

@@ -75,7 +75,7 @@ impl TabStrip {
         widget.append(&scroll_right);
         bind_scroll_state(&adjustment, &scroll_left, &scroll_right);
 
-        let add = icon_button("list-add-symbolic", tr("Новая вкладка (Ctrl+T)"));
+        let add = crate::live_labels::icon_button("list-add-symbolic", "Новая вкладка (Ctrl+T)");
         add.add_css_class("files-add-tab");
         add.set_size_request(BUTTON_SIZE, BUTTON_SIZE);
         add.set_valign(gtk::Align::Center);

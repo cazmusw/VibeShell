@@ -1,4 +1,15 @@
 use crate::locale::t;
+pub(super) fn elapsed(seconds: Option<u64>) -> String {
+    seconds.map_or_else(
+        || "—".into(),
+        |s| {
+            let h = s / 3600;
+            let m = s % 3600 / 60;
+            let sec = s % 60;
+            format!("{h}:{m:02}:{sec:02}")
+        },
+    )
+}
 fn decimal(value: f64) -> String {
     let s = format!("{value:.1}");
     if t("ru", "en") == "ru" {

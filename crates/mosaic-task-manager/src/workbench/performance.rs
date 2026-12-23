@@ -2,6 +2,8 @@ use super::model::SeriesHistory;
 use crate::{locale::t, metrics::Telemetry};
 use gtk::{gio, glib, prelude::*};
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Instant};
+#[path = "performance_cursor.rs"]
+mod cursor;
 const RANGES: [u64; 5] = [30_000, 60_000, 300_000, 900_000, 3_600_000];
 #[derive(Default)]
 struct Stream {
@@ -23,6 +25,10 @@ pub struct Charts {
     canvas: gtk::DrawingArea,
     summary: gtk::Label,
     memory: gtk::ProgressBar,
+    inspection: gtk::Label,
+    cursor: Rc<std::cell::Cell<Option<u64>>>,
+    details: gtk::Label,
+    more: gtk::Expander,
     data: Rc<RefCell<Data>>,
     origin: Instant,
     quick: super::quick::Quick,
@@ -82,6 +88,13 @@ impl Charts {
             .selectable(true)
             .build();
         card.append(&summary);
+        let inspection = gtk::Label::builder()
+            .xalign(0.)
+            .wrap(true)
+            .selectable(true)
+            .visible(false)
+            .build();
+        card.append(&inspection);
         let memory = gtk::ProgressBar::new();
         memory.set_show_text(true);
         memory.set_visible(false);
@@ -109,6 +122,16 @@ impl Charts {
         lower.append(&limit);
         lower.append(&manual);
         root.append(&lower);
+        let more = gtk::Expander::builder()
+            .label(t(
+                "Сведения о выбранном ресурсе",
+                "Selected resource details",
+            ))
+            .build();
+        let (scroll, details) = super::text_view();
+        scroll.set_height_request(108);
+        more.set_child(Some(&scroll));
+        root.append(&more);
         let result = Self {
             root,
             picker,
@@ -124,11 +147,17 @@ impl Charts {
             })),
             origin: Instant::now(),
             quick,
+            inspection,
+            cursor: Default::default(),
+            details,
+            more,
         };
+        cursor::install(&result);
         let selected = result.picker.downgrade();
         let range = result.range.downgrade();
         let manual = result.manual.downgrade();
         let data = result.data.clone();
+        let cursor = result.cursor.clone();
         result.canvas.set_draw_func(move |w, c, width, height| {
             let (Some(sel), Some(range), Some(m)) =
                 (selected.upgrade(), range.upgrade(), manual.upgrade())
@@ -154,22 +183,14 @@ impl Charts {
                 .get(sel.selected() as usize)
                 .and_then(|k| pair(k))
                 .and_then(|k| d.all.get(&k));
-            let max = if m.is_sensitive() {
-                m.value()
-            } else {
-                s.history.stats(d.last, span).map_or(1., |(_, max, _)| {
-                    let max = max.max(
-                        companion
-                            .and_then(|s| s.history.stats(d.last, span))
-                            .map_or(0., |(_, max, _)| max),
-                    );
-                    if s.unit == "%" {
-                        100f64.max(max)
-                    } else {
-                        (max * 1.08).max(0.0001)
-                    }
-                })
-            };
+            let a = s.history.stats(d.last, span);
+            let b = companion.and_then(|s| s.history.stats(d.last, span));
+            let (min, max) = a
+                .into_iter()
+                .chain(b)
+                .fold((0f64, 0f64), |(lo, hi), (a, b, _)| (lo.min(a), hi.max(b)));
+            let (lo, hi) =
+                super::model::limits(min, max, &s.unit, m.is_sensitive().then(|| m.value()));
             let (width, height) = (f64::from(width).max(1.), f64::from(height).max(1.));
             let color = w.color();
             let (r, g, b) = (
@@ -185,6 +206,19 @@ impl Charts {
                 c.line_to(width, y);
             }
             let _ = c.stroke();
+            if let Some(ms) = cursor.get()
+                && ms >= cutoff
+                && ms <= d.last
+            {
+                let x = width * ms.saturating_sub(cutoff) as f64 / span as f64;
+                c.set_line_width(1.5);
+                c.set_dash(&[2., 3.], 0.);
+                c.set_source_rgba(r, g, b, 0.9);
+                c.move_to(x, 0.);
+                c.line_to(x, height);
+                let _ = c.stroke();
+                c.set_dash(&[], 0.);
+            }
             c.set_source_rgb(r, g, b);
             c.set_line_width(2.);
             for (stream, dashed) in
@@ -192,11 +226,17 @@ impl Charts {
             {
                 c.set_dash(if dashed { &[5., 4.] } else { &[] }, 0.);
                 let mut contiguous = false;
+                let mut prev = None;
                 for (ms, v) in stream.history.recent(d.last, span) {
+                    if prev.is_some_and(|last| ms.saturating_sub(last) > 12_000) {
+                        contiguous = false;
+                    }
+                    prev = Some(ms);
                     match v {
                         Some(v) => {
                             let x = width * (ms.saturating_sub(cutoff) as f64) / (span as f64);
-                            let y = (height - 2.) * (1. - (v / max).clamp(0., 1.)) + 1.;
+                            let y =
+                                (height - 2.) * (1. - ((v - lo) / (hi - lo)).clamp(0., 1.)) + 1.;
                             if contiguous {
                                 c.line_to(x, y)
                             } else {
@@ -212,12 +252,18 @@ impl Charts {
             }
         });
         for dropdown in [&result.picker, &result.range] {
+            let cursor = result.cursor.clone();
+            let inspection = result.inspection.downgrade();
             let graph = result.canvas.downgrade();
             let note = result.summary.downgrade();
             let picker = result.picker.downgrade();
             let range = result.range.downgrade();
             let data = result.data.clone();
             dropdown.connect_selected_notify(move |_| {
+                cursor.set(None);
+                if let Some(row) = inspection.upgrade() {
+                    row.set_visible(false);
+                }
                 if let (Some(g), Some(n), Some(p), Some(r)) = (
                     graph.upgrade(),
                     note.upgrade(),
@@ -327,6 +373,13 @@ impl Charts {
         });
         result
     }
+    pub fn break_history(&self) {
+        let now = self.origin.elapsed().as_millis() as u64;
+        for stream in self.data.borrow_mut().all.values_mut() {
+            stream.history.push(now, None);
+        }
+        self.quick.break_history();
+    }
     pub fn update_memory(&self, usage: Option<(u64, u64)>) {
         let d = self.data.borrow();
         let memory_selected = d
@@ -352,6 +405,24 @@ impl Charts {
             self.memory.set_visible(false);
         }
     }
+    pub fn search(&self, q: &str) {
+        if q.is_empty() {
+            return;
+        }
+        let d = self.data.borrow();
+        let index = d.keys.iter().position(|k| {
+            k.to_lowercase().contains(q)
+                || d.all
+                    .get(k)
+                    .is_some_and(|s| s.name.to_lowercase().contains(q))
+        });
+        drop(d);
+        if let Some(i) = index
+            && self.picker.selected() != i as u32
+        {
+            self.picker.set_selected(i as u32);
+        }
+    }
     pub fn select_section(&self, section: &str) {
         let d = self.data.borrow();
         let prefix = if section == "system" { "cpu" } else { section };
@@ -364,8 +435,7 @@ impl Charts {
             self.picker.set_selected(p as u32);
         }
     }
-    pub fn update(&self, snapshot: &Telemetry) {
-        self.quick.update(snapshot);
+    pub fn update(&self, snapshot: &Telemetry, paint: bool) {
         let ms = self.origin.elapsed().as_millis() as u64;
         let mut d = self.data.borrow_mut();
         d.last = ms;
@@ -397,6 +467,38 @@ impl Charts {
             self.picker.set_selected(pos as u32);
         } else {
             drop(d);
+        }
+        if !paint {
+            return;
+        }
+        self.quick.update(snapshot);
+        if self.more.is_expanded() {
+            let d = self.data.borrow();
+            let id = d
+                .keys
+                .get(self.picker.selected() as usize)
+                .map(String::as_str)
+                .unwrap_or("");
+            let key = id.split(':').next().unwrap_or("");
+            let mut rows: Vec<_> = snapshot
+                .details
+                .iter()
+                .filter(|v| v.section == key)
+                .map(|v| format!("{}: {}", super::translate::field(&v.name), v.value))
+                .collect();
+            if rows.is_empty() {
+                rows.push(
+                    t(
+                        "Драйвер не предоставил дополнительные сведения.",
+                        "The driver exposes no additional details.",
+                    )
+                    .into(),
+                );
+            }
+            let text = rows.join("\n");
+            if self.details.text().as_str() != text {
+                self.details.set_text(&text);
+            }
         }
         summarize(
             &self.summary,

@@ -22,29 +22,55 @@ pub(super) fn scope_key(cgroup: &str) -> Option<String> {
     }
     None
 }
+// A parent edge is only meaningful in this snapshot. Memoization lives for one call,
+// never across PID reuse. Defend against malformed/self-parent cycles without recursion.
+fn ancestor<'a>(
+    mut p: &'a Process,
+    by_pid: &HashMap<i32, &'a Process>,
+    roots: &mut HashMap<i32, i32>,
+) -> i32 {
+    if let Some(&known) = roots.get(&p.identity.pid) {
+        return known;
+    }
+    let mut path = Vec::new();
+    let mut seen = HashMap::new();
+    let root = loop {
+        let pid = p.identity.pid;
+        if let Some(&known) = roots.get(&pid) {
+            break known;
+        }
+        if let Some(&at) = seen.get(&pid) {
+            break *path[at..].iter().min().unwrap_or(&pid);
+        }
+        seen.insert(pid, path.len());
+        path.push(pid);
+        let Some(&parent) = by_pid.get(&p.parent) else {
+            break pid;
+        };
+        if parent.uid != p.uid
+            || parent.name != p.name
+            || parent.identity.start_time > p.identity.start_time
+            || parent.app_scope.is_some()
+        {
+            break pid;
+        }
+        p = parent;
+    };
+    for id in path {
+        roots.insert(id, root);
+    }
+    root
+}
 pub fn groups(rows: &[Process]) -> Vec<ProcessGroup> {
     let mut result = Vec::new();
     let mut buckets: BTreeMap<(u32, String), Vec<&Process>> = BTreeMap::new();
     let by_pid: HashMap<_, _> = rows.iter().map(|p| (p.identity.pid, p)).collect();
+    let mut roots = HashMap::with_capacity(rows.len());
     for p in rows {
-        let key = p.app_scope.clone().unwrap_or_else(|| {
-            let mut r = p;
-            let mut visited = HashSet::new();
-            while visited.insert(r.identity.pid) {
-                let Some(parent) = by_pid.get(&r.parent) else {
-                    break;
-                };
-                if parent.uid != p.uid
-                    || parent.name != p.name
-                    || parent.identity.start_time > r.identity.start_time
-                    || parent.app_scope.is_some()
-                {
-                    break;
-                }
-                r = parent;
-            }
-            format!("pid:{}", r.identity.pid)
-        });
+        let key = p
+            .app_scope
+            .clone()
+            .unwrap_or_else(|| format!("pid:{}", ancestor(p, &by_pid, &mut roots)));
         buckets.entry((p.uid, key)).or_default().push(p);
     }
     for mut bucket in buckets.into_values() {
@@ -72,6 +98,36 @@ pub fn groups(rows: &[Process]) -> Vec<ProcessGroup> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tree::tests::row;
+    #[test]
+    fn deep_chains_are_compressed_and_separated_by_ownership_or_pid_reuse() {
+        let mut rows: Vec<_> = (1..=6000)
+            .rev()
+            .map(|n| row(n, n - 1, n as u64, true))
+            .collect();
+        assert_eq!(super::groups(&rows)[0].members.len(), 6000);
+        rows[5997].uid = 3456; // PID 3 has a different owner
+        rows[5995].identity.start_time = 2; // PID 5 predates its claimed parent (4)
+        let g = super::groups(&rows);
+        assert_eq!(
+            g.iter().map(|g| g.root.pid).collect::<Vec<_>>(),
+            vec![1, 3, 4, 5]
+        );
+        assert_eq!(g[3].members.len(), 5996);
+    }
+    #[test]
+    fn malformed_equal_age_cycle_has_one_stable_group() {
+        let rows = [
+            row(13, 11, 1, true),
+            row(11, 12, 1, true),
+            row(12, 13, 1, true),
+            row(14, 12, 2, true),
+        ];
+        let g = super::groups(&rows);
+        assert_eq!(g.len(), 1);
+        assert_eq!(g[0].root.pid, 11);
+        assert_eq!(g[0].members.len(), 4);
+    }
     #[test]
     fn app_scope_is_not_login_session_or_unrelated_service() {
         use super::*;

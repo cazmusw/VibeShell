@@ -1,7 +1,12 @@
 use super::*;
+#[path = "gpu_sensors.rs"]
+mod gpu_sensors;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 
+#[path = "dimm.rs"]
+mod dimm;
 pub(super) fn inventory(o: &mut Telemetry) {
+    dimm::inventory(o);
     if let Some(info) = read("/proc/cpuinfo") {
         let mut model = None;
         let mut cores = std::collections::BTreeSet::new();
@@ -98,6 +103,14 @@ pub(super) fn inventory(o: &mut Telemetry) {
             .ok()
             .map(|p| name(&p))
             .unwrap_or_default();
+        if let Some(model) = read(d.join("product_name")) {
+            o.detail("gpu", format!("{id} product"), model);
+        }
+        if !driver.is_empty()
+            && let Some(v) = read(Path::new("/sys/module").join(&driver).join("version"))
+        {
+            o.detail("gpu", format!("{id} {driver} driver version"), v);
+        }
         o.detail(
             "gpu",
             id,
@@ -225,6 +238,16 @@ pub(super) fn sample(o: &mut Telemetry, n: Option<&Nvml>) {
         let id = name(&hw);
         for sensor in entries(&hw) {
             let file = name(&sensor);
+            if let Some((tag, unit, scale)) = gpu_sensors::channel(&chip, &file)
+                && let Some(v) = read(&sensor).and_then(|s| s.parse::<i64>().ok())
+            {
+                o.gauge(
+                    format!("gpu:{chip}:{id}:{file}"),
+                    format!("{chip} {id} {tag}"),
+                    unit,
+                    Some(v as f64 / scale),
+                );
+            }
             let Some(index) = file
                 .strip_prefix("temp")
                 .and_then(|v| v.strip_suffix("_input"))

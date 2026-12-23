@@ -1,6 +1,6 @@
 .mosaic-surface, window.mosaic-surface {
   font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
-  background: var(--mosaic-canvas); color: var(--mosaic-text);
+  background: var(--mosaic-window-material); color: var(--mosaic-text);
 }
 .mosaic-surface headerbar { background: var(--mosaic-title); color: var(--mosaic-text); }
 .mosaic-sidebar { background: var(--mosaic-sidebar); color: var(--mosaic-text); padding: 8px; }

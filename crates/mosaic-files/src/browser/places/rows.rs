@@ -17,6 +17,28 @@ impl Sidebar {
         file: &gio::File,
         kind: Kind,
     ) {
+        self.make_row(parent, name, icon, file, kind);
+    }
+    pub(super) fn static_row(
+        self: &Rc<Self>,
+        parent: &gtk::Box,
+        name: &'static str,
+        icon: &str,
+        file: &gio::File,
+        kind: Kind,
+    ) {
+        let (label, button) = self.make_row(parent, tr(name), icon, file, kind);
+        crate::live_labels::label(&label, name);
+        crate::live_labels::accessible(&button, name);
+    }
+    fn make_row(
+        self: &Rc<Self>,
+        parent: &gtk::Box,
+        name: &str,
+        icon: &str,
+        file: &gio::File,
+        kind: Kind,
+    ) -> (gtk::Label, gtk::Button) {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         row.add_css_class("files-place-row");
         let place = gtk::Button::builder()
@@ -78,6 +100,7 @@ impl Sidebar {
         parent.append(&row);
         let disclosure = (kind == Kind::Folder).then(|| self.branch(parent, &row, name, file));
         self.bind_row(&place, file, kind, disclosure.as_ref());
+        (label, place)
     }
 
     pub(super) fn select(&self, file: &gio::File) {

@@ -49,15 +49,21 @@ impl View {
         self.sync_preferences();
     }
     fn sync_appearance_style(&self, settings: &Settings) {
+        let key = (
+            settings.panel.clone(),
+            settings.dock.clone(),
+            settings.theme.symbolic_icon_weight,
+        );
+        if self.appearance_style.borrow().as_ref() == Some(&key) {
+            return;
+        }
+        self.appearance_style.replace(Some(key));
         let values = (
             settings.panel.transparency_percent,
             settings.dock.transparency_percent,
             settings.theme.symbolic_icon_weight,
-            settings.dock.background_color.clone(),
+            settings.dock.background_color.as_str(),
         );
-        if self.appearance_style.replace(values.clone()) == values {
-            return;
-        }
         let mut css = String::new();
         let stroke = match values.2 {
             SymbolicIconWeight::Default => None,
@@ -101,6 +107,13 @@ impl View {
                 values.3,
             ));
         }
+        if !settings.panel.background_color.is_empty() {
+            css.push_str(&format!(
+                "window.mosaic-panel, window.mosaic-panel.light {{ --mosaic-panel-color: {}; }}\n",
+                settings.panel.background_color
+            ));
+        }
+        css.push_str(&format!("window.mosaic-dock .dock-surface {{ border-radius: {}px; }} window.mosaic-panel .panel-button image, window.mosaic-panel .panel-clock image {{ -gtk-icon-size: {}px; }}",settings.dock.corner_radius,settings.panel.icon_size));
         self.appearance_css.load_from_string(&css);
     }
     pub(super) fn sync_preferences(&self) {

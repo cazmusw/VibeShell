@@ -13,7 +13,9 @@
         filter = path: type: !(lib.elem (baseNameOf path) [ "target" ".git" "result" "flake.nix" "flake.lock" "docs" "nix" ]);
       };
       tools = import ./nix/package.nix { inherit pkgs lib src system; };
+      desktopFast = import ./nix/package.nix { inherit pkgs lib src system; withFixtures = false; };
       platform = import ./nix/platform-checks.nix { inherit pkgs lib src system tools; };
+      verifyDesktop = import ./nix/verify-desktop.nix { inherit pkgs src; desktop = desktopFast; layerProbe = platform.packages.layer-smoke; labwc = platform.packages.labwc-headless; };
       homeConfig = home-manager.lib.homeManagerConfiguration {
         inherit pkgs;
         modules = [ self.homeManagerModules.default {
@@ -25,7 +27,8 @@
         } ];
       };
     in {
-      packages.${system} = platform.packages // { default = tools; shellctl = tools; };
+      packages.${system} = platform.packages // { default = tools; shellctl = tools; desktop-fast = desktopFast; };
+      apps.${system}.verify-desktop = { type = "app"; program = "${verifyDesktop}/bin/mosaic-verify-desktop"; };
       checks.${system} = platform.checks // { home-manager = homeConfig.activationPackage; };
       homeManagerModules.default = { config, lib, pkgs, ... }: import ./nix/home-manager.nix { inherit config lib pkgs; defaultPackage = tools; };
       devShells.${system}.default = pkgs.mkShell {

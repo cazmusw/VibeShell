@@ -8,6 +8,7 @@ pub(super) struct Editor {
     values: RefCell<Vec<PathBuf>>,
     interval: gtk::SpinButton,
     shuffle: gtk::Switch,
+    timing: super::schedule::Controls,
     up: gtk::Button,
     down: gtk::Button,
     remove: gtk::Button,
@@ -31,6 +32,8 @@ impl Editor {
         }
         let interval = gtk::SpinButton::with_range(5.0, 86_400.0, 5.0);
         let shuffle = gtk::Switch::new();
+        let timing = super::schedule::Controls::new(&interval, &shuffle);
+        widget.append(&timing.body);
         widget.append(&selection);
         widget.append(&add);
         widget.append(&buttons);
@@ -51,6 +54,7 @@ impl Editor {
             values: RefCell::default(),
             interval,
             shuffle,
+            timing,
             up,
             down,
             remove,
@@ -160,6 +164,7 @@ impl Editor {
         self.actions();
     }
     pub fn set(&self, value: &Playlist) {
+        self.timing.set(value.timing);
         self.values.replace(value.entries.clone());
         self.interval.set_value(value.interval_seconds.into());
         self.shuffle.set_active(value.shuffle);
@@ -170,6 +175,7 @@ impl Editor {
             entries: self.values.borrow().clone(),
             interval_seconds: self.interval.value_as_int() as u32,
             shuffle: self.shuffle.is_active(),
+            timing: self.timing.get(),
         }
     }
 }

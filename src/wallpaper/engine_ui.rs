@@ -1,9 +1,12 @@
 //! The selector only changes the preview. The parent editor retains the explicit Apply step.
 mod catalog;
+mod catalog_actions;
 mod collections;
 mod online;
 mod poster;
+mod properties;
 mod thumbs;
+mod transfers;
 use super::engine::{
     Project,
     library::{self, Entry, Index, ScanInfo},
@@ -19,6 +22,9 @@ use std::{
 };
 
 fn t<'a>(ru: &'a str, en: &'a str) -> &'a str {
+    if let Some(english) = mosaic_design::language_override() {
+        return if english { en } else { ru };
+    }
     let code = std::env::var("LC_ALL")
         .ok()
         .filter(|v| !v.is_empty())
@@ -101,8 +107,28 @@ pub(super) fn button(
         let sel = selected.clone();
         let m = m.downgrade();
         let status = status.clone();
+        let output = monitor
+            .upgrade()
+            .and_then(|m| m.selected_item().and_downcast::<gtk::StringObject>())
+            .map(|s| s.string().to_string());
+        let outputs = monitor
+            .upgrade()
+            .and_then(|m| m.model())
+            .map(|model| {
+                (0..model.n_items())
+                    .filter_map(|i| {
+                        model
+                            .item(i)
+                            .and_downcast::<gtk::StringObject>()
+                            .map(|s| s.string().to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         open(
             &parent,
+            output,
+            outputs,
             Rc::new(move |p| {
                 if m.upgrade()
                     .is_some_and(|m| m.selected() == index && m.root().is_some())
@@ -122,6 +148,8 @@ pub(super) fn button(
 type Receiver = Rc<dyn Fn(Project)>;
 struct App {
     window: glib::WeakRef<gtk::Window>,
+    output: Option<String>,
+    outputs: Vec<String>,
     status: gtk::Label,
     state: RefCell<Index>,
     source: RefCell<Vec<Entry>>,
@@ -132,6 +160,7 @@ struct App {
     watching: Cell<bool>,
     catalog: catalog::Widgets,
     downloads: online::Downloads,
+    transfers: Rc<transfers::Queue>,
     select: Receiver,
 }
 impl App {
@@ -251,7 +280,7 @@ impl App {
         });
     }
 }
-fn open(parent: &gtk::Window, select: Receiver) {
+fn open(parent: &gtk::Window, output: Option<String>, outputs: Vec<String>, select: Receiver) {
     let window = gtk::Window::builder()
         .transient_for(parent)
         .destroy_with_parent(true)
@@ -278,6 +307,7 @@ fn open(parent: &gtk::Window, select: Receiver) {
     let catalog = catalog::Widgets::new();
     let downloads = online::Downloads::new();
     let online = online::Workshop::new();
+    let transfers = transfers::Queue::new();
     tabs.add_titled(&catalog.page, Some("library"), t("Библиотека", "Library"));
     tabs.add_titled(&online.page, Some("workshop"), "Workshop");
     tabs.add_titled(
@@ -285,8 +315,15 @@ fn open(parent: &gtk::Window, select: Receiver) {
         Some("tracking"),
         t("Загрузки", "Downloads"),
     );
+    tabs.add_titled(
+        &transfers.page,
+        Some("copies"),
+        t("Личные копии", "My copies"),
+    );
     let app = Rc::new(App {
         window: window.downgrade(),
+        output,
+        outputs,
         status,
         config: glib::user_config_dir().join("mosaic-shell/wallpaper-library.json"),
         state: Default::default(),
@@ -297,11 +334,13 @@ fn open(parent: &gtk::Window, select: Receiver) {
         watching: Cell::new(false),
         catalog,
         downloads,
+        transfers,
         select,
     });
     app.catalog.bind(&app);
     online.bind(&app);
     app.downloads.bind(&app);
+    app.transfers.bind(&app);
     let weak = Rc::downgrade(&app);
     glib::timeout_add_local(Duration::from_secs(8), move || {
         let Some(app) = weak.upgrade() else {

@@ -8,6 +8,7 @@ pub(super) struct Workshop {
     query: gtk::Entry,
     sort: gtk::DropDown,
     browse: gtk::Button,
+    external: gtk::Button,
     id: gtk::Entry,
     lookup: gtk::Button,
     result: gtk::Label,
@@ -26,7 +27,10 @@ impl Workshop {
         ));
         header.add_css_class("mosaic-section-title");
         body.append(&header);
-        body.append(&note(t("Поиск по названию открывается в официальном Workshop. В Mosaic доступны публичные сведения о проекте по его ID или ссылке.","Search by title opens the official Workshop. To inspect an item inside Mosaic, enter its ID or link.")));
+        body.append(&note(t(
+            "Откройте анонимный поиск по Workshop и выберите проект. Его сведения появятся здесь.",
+            "Open anonymous Workshop search and select a project to see its details here.",
+        )));
         let query = gtk::Entry::builder()
             .placeholder_text(t("Название или теги", "Title or tags"))
             .max_length(128)
@@ -35,9 +39,11 @@ impl Workshop {
         let bar = actions();
         let sort =
             gtk::DropDown::from_strings(&[t("Популярные", "Trending"), t("Новые", "Latest")]);
-        let browse = action(t("Найти в Steam", "Search Steam"));
+        let browse = action(t("Поиск в Workshop…", "Search Workshop…"));
+        let external = action(t("Во внешнем браузере", "Open in external browser"));
         add(&bar, &sort);
         add(&bar, &browse);
+        add(&bar, &external);
         body.append(&bar);
         body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let id = gtk::Entry::builder()
@@ -76,6 +82,7 @@ impl Workshop {
             query,
             sort,
             browse,
+            external,
             id,
             lookup,
             result,
@@ -88,12 +95,36 @@ impl Workshop {
         let q = self.query.clone();
         let sort = self.sort.clone();
         let st = app.status.clone();
-        self.browse.connect_clicked(move |b| {
+        self.external.connect_clicked(move |b| {
             uri(
                 b,
                 workshop::browse_url(&q.text(), sort.selected() == 1),
                 &st,
             )
+        });
+        let q = self.query.clone();
+        let sort = self.sort.clone();
+        let entry = self.id.downgrade();
+        let lookup = self.lookup.downgrade();
+        let status = app.status.downgrade();
+        self.browse.connect_clicked(move |button|{
+            let url=workshop::browse_url(&q.text(),sort.selected()==1);let (entry,lookup,status)=(entry.clone(),lookup.clone(),status.clone());
+            let button=button.downgrade();if let Some(b)=button.upgrade(){b.set_sensitive(false)}
+            glib::spawn_future_local(async move{
+                let result=gio::spawn_blocking(move||{
+                    use std::process::{Command,Stdio};
+                    let bin=option_env!("MOSAIC_WORKSHOP_BROWSER").unwrap_or("mosaic-workshop-browser");
+                    let output=Command::new(bin).arg(url).stdin(Stdio::null()).stderr(Stdio::null()).output()?;
+                    if !output.status.success(){return Err(io::Error::other("Workshop window unavailable"))}
+                    let id=String::from_utf8_lossy(&output.stdout);if id.trim().is_empty(){return Ok(None)}
+                    workshop::item_id(id.trim()).map(Some).ok_or_else(||io::Error::other("Invalid selection"))
+                }).await;
+                if let Some(b)=button.upgrade(){b.set_sensitive(true)}
+                match result{
+                    Ok(Ok(Some(id)))=>if let(Some(en),Some(b))=(entry.upgrade(),lookup.upgrade()){en.set_text(&id.to_string());b.emit_clicked();},
+                    Ok(Ok(None))=>(),_=>if let Some(label)=status.upgrade(){label.set_text(t("Не удалось открыть изолированный поиск. Используйте внешний браузер.","Could not open isolated search. Use the external browser instead."))}
+                }
+            });
         });
         let b = self.browse.downgrade();
         self.query.connect_activate(move |_| {
@@ -324,6 +355,21 @@ impl Downloads {
                     "Waiting for local manifest · download progress unknown",
                 )
             }));
+            if let Some(r) = info.records.get(&id) {
+                if let Some(n) = r.installed_bytes {
+                    row.append(&note(&format!(
+                        "{}: {}",
+                        t(
+                            "Установленный объём по записи Steam",
+                            "Installed size recorded by Steam"
+                        ),
+                        glib::format_size(n)
+                    )));
+                }
+                if r.update_known() {
+                    row.append(&note(t("В локальном каталоге Steam указана другая редакция. Проверьте обновления в клиенте.","Steam's local catalog lists a different revision. Check the client for updates.")));
+                }
+            }
             if let Some(when) = index
                 .observed
                 .get(&id)

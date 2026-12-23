@@ -1,10 +1,10 @@
 """Optional end-to-end NixOS test. Run as a regular user:
-    python3 tests/platform/task_manager_workbench_smoke.py OUT_DIR BINARY en
+    python3 tests/platform/task_manager_workbench_smoke.py OUT_DIR BINARY en [TEST_BINARY|-] [LANGUAGE_FIXTURE]
 Uses an isolated D-Bus, headless Labwc and private PID/network namespaces.
 The requested output directory receives logs and a screenshot; no user processes
-are modified. Requires labwc, grim, dbus-daemon, gdbus and bwrap.
+are modified. Requires Labwc, grim, dbus-daemon, gdbus, bwrap, wtype and at-spi2-registryd.
 """
-import os, subprocess, sys, time, tempfile, shutil
+import os, subprocess, sys, time, tempfile, shutil, re
 from pathlib import Path
 out = Path(sys.argv[1]).resolve()
 bin = Path(sys.argv[2]).resolve()
@@ -19,7 +19,14 @@ for d in ['home', 'runtime', 'config', 'cache', 'share', 'state', 'empty', 'labw
 (root / 'labwc/environment').write_text('')
 addr = 'unix:path=' + str(root / 'runtime/session-bus')
 (root / 'private.conf').write_text('<busconfig><type>session</type><auth>EXTERNAL</auth><listen>' + addr + '</listen><policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy></busconfig>')
-env = {'PATH': str(base), 'LANG': 'C.UTF-8', 'MOSAIC_LANGUAGE': locale, 'HOME': str(root / 'home'), 'XDG_RUNTIME_DIR': str(root / 'runtime'), 'XDG_CONFIG_HOME': str(root / 'config'), 'XDG_CONFIG_DIRS': str(root / 'empty'), 'XDG_DATA_HOME': str(root / 'share'), 'XDG_DATA_DIRS': str(base.parent / 'share'), 'XDG_STATE_HOME': str(root / 'state'), 'XDG_CACHE_HOME': str(root / 'cache'), 'GDK_BACKEND': 'wayland', 'GSK_RENDERER': 'cairo', 'WAYLAND_DISPLAY': 'wayland-0', 'WLR_BACKENDS': 'headless', 'WLR_HEADLESS_OUTPUTS': '1', 'WLR_RENDERER': 'pixman', 'WLR_LIBINPUT_NO_DEVICES': '1', 'GTK_A11Y': 'none', 'GTK_USE_PORTAL': '0', 'GSETTINGS_BACKEND': 'memory', 'DBUS_SESSION_BUS_ADDRESS': addr, 'DBUS_SYSTEM_BUS_ADDRESS': addr}
+env = {'PATH': str(base), 'LANG': 'C.UTF-8', 'MOSAIC_LANGUAGE': locale, 'HOME': str(root / 'home'), 'XDG_RUNTIME_DIR': str(root / 'runtime'), 'XDG_CONFIG_HOME': str(root / 'config'), 'XDG_CONFIG_DIRS': str(root / 'empty'), 'XDG_DATA_HOME': str(root / 'share'), 'XDG_DATA_DIRS': str(base.parent / 'share'), 'XDG_STATE_HOME': str(root / 'state'), 'XDG_CACHE_HOME': str(root / 'cache'), 'GDK_BACKEND': 'wayland', 'GSK_RENDERER': 'cairo', 'WAYLAND_DISPLAY': 'wayland-0', 'WLR_BACKENDS': 'headless', 'WLR_HEADLESS_OUTPUTS': '1', 'WLR_RENDERER': 'pixman', 'WLR_LIBINPUT_NO_DEVICES': '1', 'GTK_A11Y': 'atspi', 'AT_SPI_BUS_ADDRESS': addr, 'GTK_USE_PORTAL': '0', 'GSETTINGS_BACKEND': 'memory', 'DBUS_SESSION_BUS_ADDRESS': addr, 'DBUS_SYSTEM_BUS_ADDRESS': addr}
+language_fixture = Path(sys.argv[5]).resolve() if len(sys.argv)>5 else None
+if language_fixture:
+    assert language_fixture.is_file()
+    env.pop('MOSAIC_LANGUAGE')
+    config=root/'config/mosaic-shell'
+    config.mkdir()
+    (config/'config.toml').write_text('schema_version=2\nrevision=1\npins=[]\n[general]\nlanguage="'+locale+'"\n')
 procs = []
 logs = []
 
@@ -44,19 +51,71 @@ def call(args):
 
 def describe(path):
     return call([base / 'gdbus', 'call', '--session', '--dest', 'org.mosaic.TaskManager', '--object-path', path, '--method', 'org.gtk.Actions.Describe', 'page'])
+
+def atspi(dest, path, method, *args):
+    return call([base / 'gdbus','call','--address',addr,'--dest',dest,'--object-path',path,'--method',method,*args])
+def atspi_owner():
+    p=atspi('org.a11y.atspi.Registry','/org/a11y/atspi/accessible/root','org.a11y.atspi.Accessible.GetChildren')
+    hit=re.search(r"(':[0-9]+[.][0-9]+')",p.stdout)
+    return hit[0].strip("'") if hit else None
+def lookup_tool(name, pattern):
+    system=shutil.which(name,path=str(base))
+    if system: return system
+    candidates=sorted(Path('/nix/store').glob(pattern))
+    if not candidates: raise SystemExit('Missing test prerequisite: '+name)
+    return str(candidates[-1])
+registry=lookup_tool('at-spi2-registryd','*-at-spi2-core-*/libexec/at-spi2-registryd')
+wtype=lookup_tool('wtype','*-wtype-*/bin/wtype')
+
 bwrap = shutil.which('bwrap')
 assert bwrap, 'bubblewrap is required; do not run without PID isolation'
 sandbox = [bwrap, '--die-with-parent', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--bind', str(root), str(root), '--']
 try:
     launch([base / 'dbus-daemon', '--nofork', '--config-file=' + str(root / 'private.conf')], 'dbus')
     wait(lambda: (root / 'runtime/session-bus').is_socket())
+    launch([registry], 'a11y-registry')
     launch([base / 'labwc', '-C', root / 'labwc'], 'labwc')
     wait(lambda: (root / 'runtime/wayland-0').is_socket())
     proc = launch([*sandbox, bin, '--page', 'performance'], 'tasks')
     path = '/org/mosaic/TaskManager/window/1'
     wait(lambda: describe(path).returncode == 0)
     wait(lambda: 'performance' in describe(path).stdout)
-    time.sleep(6)
+    wait(atspi_owner)
+    owner=atspi_owner()
+    # GTK exports accessibility objects lazily: discover the real tree, not just
+    # the initial cache entry for the window. Restricted to this test application.
+    def tree():
+        paths=['/org/a11y/atspi/accessible/root']; seen=set(paths)
+        for obj in paths:
+            children=atspi(owner,obj,'org.a11y.atspi.Accessible.GetChildren')
+            for dest,node in re.findall(r"'(:[0-9.]+)', (?:objectpath )?'([^']+)'",children.stdout):
+                if dest==owner and node not in seen and len(paths)<600:
+                    paths.append(node);seen.add(node)
+        return paths
+    nodes=tree()
+    cache=atspi(owner,'/org/a11y/atspi/cache','org.a11y.atspi.Cache.GetItems')
+    assert cache.returncode==0,cache.stderr
+    (root/'atspi.txt').write_text(cache.stdout)
+    search='Search this page' if locale=='en' else 'Поиск по текущему разделу'
+    assert search in cache.stdout,(len(nodes),cache.stdout[:420])
+    def keyboard(*args):
+        sent=call([wtype,*args]);assert sent.returncode==0,sent.stderr
+    keyboard('-s','200','-M','ctrl','-k','f','-m','ctrl','-s','200','uid:0','-s','150')
+    time.sleep(.2)
+    found=False
+    for seg in cache.stdout.split("), (("):
+        if search not in seg or 'EditableText' not in seg: continue
+        paths=re.findall(r"'(/org/[^']+)'",seg);node=paths[0]
+        count=atspi(owner,node,'org.freedesktop.DBus.Properties.Get','org.a11y.atspi.Text','CharacterCount')
+        value=atspi(owner,node,'org.a11y.atspi.Text.GetText','0','5')
+        assert '<5>' in count.stdout, count.stdout
+        if 'uid:0' in value.stdout:
+            found=True;break
+    assert found,'Ctrl+F and keyboard typing did not reach an AT-SPI text field'
+    keyboard('-M','ctrl','-k','a','-m','ctrl','-k','BackSpace')
+    print('PASS: visible navigation and keyboard search exposed to AT-SPI in private session',flush=True)
+    time.sleep(3)
+
     shot = root / 'performance.png'
     s = call([base / 'grim', '-o', 'HEADLESS-1', shot])
     assert s.returncode == 0 and shot.stat().st_size > 5000
@@ -65,6 +124,45 @@ try:
         p = call([*sandbox, bin, '--page', k])
         assert p.returncode == 0, (k, p.stderr[-800:])
         wait(lambda: k in describe(path).stdout)
+    # New navigation is exposed as read-only window actions.
+    def invoke(action, argv="[]"):
+        result=call([base/'gdbus','call','--session','--dest','org.mosaic.TaskManager',
+            '--object-path',path,'--method','org.gtk.Actions.Activate',action,argv,'{}'])
+        assert result.returncode==0,(action,result.stderr)
+    invoke('related-processes',"[<'uid:0'>]")
+    wait(lambda:'details' in describe(path).stdout)
+    keyboard('-s','100','-M','ctrl','-k','Page_Down','-m','ctrl','-s','100')
+    wait(lambda:'services' in describe(path).stdout)
+    invoke('related-service'," [<(false, 'example.service')>]")
+    wait(lambda:'services' in describe(path).stdout)
+    if len(sys.argv)>4 and sys.argv[4] != '-':
+        fixture=Path(sys.argv[4]).resolve()
+        result=subprocess.run([*sandbox,str(fixture),'--exact','table::stress::virtualized_model_retains_identity_across_six_thousand_rows','--ignored','--nocapture'],env=env,capture_output=True,text=True,timeout=45)
+        (root/'stress.log').write_text(result.stdout+'\n'+result.stderr)
+        assert result.returncode==0 and '1 passed' in result.stdout, (result.stdout,result.stderr)
+        print(result.stdout.strip(),flush=True)
+    if language_fixture:
+        other='en' if locale=='ru' else 'ru'
+        invoke('related-processes',"[<'uid:0'>]")
+        wait(lambda:'details' in describe(path).stdout)
+        invoke('paused')
+        swap=call([*sandbox,language_fixture,addr,other]);assert swap.returncode==0,swap.stderr
+        path='/org/mosaic/TaskManager/window/2'
+        wait(lambda:'details' in describe(path).stdout)
+        pause=call([base/'gdbus','call','--session','--dest','org.mosaic.TaskManager','--object-path',path,'--method','org.gtk.Actions.Describe','paused'])
+        assert 'true' in pause.stdout, pause.stdout
+        tree()
+        translated=atspi(owner,'/org/a11y/atspi/cache','org.a11y.atspi.Cache.GetItems')
+        title='Search this page' if other=='en' else 'Поиск по текущему разделу'
+        matched=False
+        for seg in translated.stdout.split("), (("):
+            if title in seg and 'EditableText' in seg:
+                node=re.findall(r"'(/org/[^']+)'",seg)[0]
+                value=atspi(owner,node,'org.a11y.atspi.Text.GetText','0','5')
+                if 'uid:0' in value.stdout:
+                    matched=True
+        assert matched,'language did not update or current query lost'
+        print('PASS: live language, page, pause and search survived a real Shell1 notification',flush=True)
     bad = call([*sandbox, bin, '--page', 'does-not-exist'])
     assert bad.returncode != 0
     assert not (root / 'state/mosaic-task-manager/app-history-v1.tsv').exists(), 'history must be opt-in'

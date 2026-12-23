@@ -22,6 +22,7 @@ impl Wallpapers {
         body.set_margin_top(16);
         body.set_margin_bottom(16);
         let preview = Preview::new();
+        preview.set_connector(Some(connector.clone()));
         preview.widget.set_vexpand(true);
         let chosen = gtk::Label::builder()
             .xalign(0.)

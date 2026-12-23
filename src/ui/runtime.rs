@@ -47,9 +47,9 @@ pub fn run(
         thermal: Default::default(),
         app: app.clone(),
         session_socket,
-        publisher: config_bus::Publisher::new(bus),
+        publisher: config_bus::Publisher::new(bus.clone()),
         appearance_css,
-        appearance_style: Cell::default(),
+        appearance_style: RefCell::default(),
         trash: crate::trash::Trash::new({
             let owner = owner.clone();
             move |state| {
@@ -63,7 +63,7 @@ pub fn run(
         tray: crate::tray_ui::Tray::new(),
         notifications: crate::notifications::Notifications::start(app),
         desktop_icons: crate::desktop_icons::DesktopIcons::new(app),
-        wallpapers: crate::wallpaper::ui::Wallpapers::new(app),
+        wallpapers: crate::wallpaper::ui::Wallpapers::new(app, bus),
         status_text: RefCell::new(error.unwrap_or("").into()),
         apps: RefCell::new(AppCatalog::load()),
         windows: RefCell::new(Vec::new()),

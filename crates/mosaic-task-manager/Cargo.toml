@@ -24,4 +24,4 @@ futures-lite = { workspace = true, optional = true }
 gtk = { workspace = true, optional = true }
 mosaic-core = { workspace = true, optional = true }
 nvml-wrapper = { version = "0.12", optional = true }
-rustix = { workspace = true, features = ["fs", "process"], optional = true }
+rustix = { workspace = true, features = ["fs", "process", "thread"], optional = true }

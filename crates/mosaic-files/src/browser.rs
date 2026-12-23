@@ -22,7 +22,7 @@ use std::{
     path::Path,
     rc::{Rc, Weak},
 };
-use tab::{Clipboard, Command, Tab, icon_button, unparent_popup};
+use tab::{Clipboard, Command, Tab, unparent_popup};
 
 pub(crate) const PLACES_WIDTH: i32 = 232;
 

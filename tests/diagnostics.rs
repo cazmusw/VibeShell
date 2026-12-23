@@ -35,7 +35,21 @@ fn bounds_retention_and_keeps_private_modes() {
     let path = dir.0.join("mosaic");
     let journal = Journal::open(path.clone(), 256);
     for index in 0..70 {
-        journal.record("files", "open_failed", index).unwrap();
+        // An unrelated parallel CLI test can briefly inherit a locked descriptor
+        // between fork and exec. Contention is an explicitly supported journal result.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        loop {
+            match journal.record("files", "open_failed", index) {
+                Ok(()) => break,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(2))
+                }
+                Err(e) => panic!("write to private test journal failed: {e}"),
+            }
+        }
     }
     let lines = journal.recent(3).unwrap();
     assert_eq!(lines.len(), 3);

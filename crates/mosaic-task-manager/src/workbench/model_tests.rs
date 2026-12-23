@@ -1,5 +1,13 @@
 use super::*;
 #[test]
+fn signed_temperatures_and_saturation_do_not_flatten_the_axis() {
+    let (a, b) = limits(-18., -3., "°C", None);
+    assert!(a < -18. && b >= 0.);
+    assert_eq!(limits(2., 97., "%", None), (0., 100.));
+    assert_eq!(limits(0., 250., "B/s", Some(80.)), (0., 80.));
+    assert!(limits(0., 0., "B", None).1 > 0.);
+}
+#[test]
 fn gap_is_not_zero_and_old_points_expire() {
     let mut h = SeriesHistory::default();
     for (t, v) in [

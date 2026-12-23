@@ -76,6 +76,8 @@ pub enum Command {
     Power(String),
     Notifications(String),
     Settings(String),
+    WallpaperRuntime(Reply<String>),
+    WallpaperAccent(Reply<String>),
     PreviewWallpaper(String, String, Reply<()>),
     DialogInfo(Reply<DialogInfo>),
     CloseDialog,

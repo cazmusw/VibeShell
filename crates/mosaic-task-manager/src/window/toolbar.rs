@@ -94,6 +94,52 @@ fn launch_dialog(win: &gtk::ApplicationWindow) {
         "Working directory",
     ))]);
     area.append(&cwd);
+    let more = gtk::Expander::builder()
+        .label(t("Параметры запуска", "Launch options"))
+        .build();
+    let options = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    more.set_child(Some(&options));
+    let use_nice = gtk::CheckButton::with_label(t(
+        "Задать nice только для новой задачи",
+        "Set nice for the new task only",
+    ));
+    let nice = gtk::SpinButton::with_range(-20., 19., 1.);
+    nice.set_sensitive(false);
+    nice.set_value(0.);
+    nice.update_property(&[gtk::accessible::Property::Label(t(
+        "Значение nice",
+        "Nice value",
+    ))]);
+    use_nice
+        .bind_property("active", &nice, "sensitive")
+        .sync_create()
+        .build();
+    options.append(&use_nice);
+    options.append(&nice);
+    let cpus = gtk::Entry::new();
+    cpus.set_placeholder_text(Some(t(
+        "Логические CPU: например 0,2-3",
+        "Logical CPUs, e.g. 0,2-3",
+    )));
+    cpus.update_property(&[gtk::accessible::Property::Label(t(
+        "Разрешённые CPU новой задачи",
+        "Allowed CPUs for the new task",
+    ))]);
+    options.append(&cpus);
+    let allowed = workbench::caption(t(
+        "Пустое поле CPU: наследовать маску.",
+        "Leave CPUs blank to inherit the current mask.",
+    ));
+    options.append(&allowed);
+    area.append(&more);
+    let weak_hint = allowed.downgrade();
+    glib::spawn_future_local(async move {
+        let value = gio::spawn_blocking(crate::processes::allowed_cpus).await;
+        if let (Ok(Ok(cpu)), Some(h)) = (value, weak_hint.upgrade()) {
+            h.set_text(&format!("{}: {cpu}", t("Допустимые CPU", "Available CPUs")));
+        }
+    });
+
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     bar.set_halign(gtk::Align::End);
     let cancel = gtk::Button::with_label(t("Отмена", "Cancel"));
@@ -141,23 +187,18 @@ fn launch_dialog(win: &gtk::ApplicationWindow) {
             }
             return;
         }
+        let cpus = cpus.text().trim().to_owned();
+        let nice = use_nice.is_active().then(|| nice.value_as_int());
         d.close();
         let weak = weak.clone();
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
-                let mut cmd = std::process::Command::new(&argv[0]);
-                cmd.args(&argv[1..]);
-                if !dir.is_empty() {
-                    cmd.current_dir(dir);
-                }
-                cmd.stdin(std::process::Stdio::null())
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null());
-                let mut child = cmd.spawn()?;
-                std::thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                Ok::<(), std::io::Error>(())
+                crate::processes::launch_task(
+                    &argv,
+                    (!dir.is_empty()).then(|| std::path::Path::new(&dir)),
+                    nice,
+                    (!cpus.is_empty()).then_some(cpus.as_str()),
+                )
             })
             .await;
             if let Ok(Err(e)) = result

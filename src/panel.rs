@@ -18,6 +18,7 @@ pub struct Panel {
     temperatures: gtk::Label,
     quick: gtk::Button,
     clock: gtk::MenuButton,
+    clock_format: Rc<std::cell::Cell<settings::ClockFormat>>,
     row: gtk::Box,
     items: Vec<(PanelItem, gtk::Widget)>,
 }
@@ -64,7 +65,8 @@ impl Panel {
         button.update_property(&[gtk::accessible::Property::Label("Настройки Mosaic")]);
         let action = activate.clone();
         button.connect_clicked(move |_| action(PanelItem::Settings));
-        let clock = calendar_button(&window);
+        let clock_format = Rc::new(std::cell::Cell::new(settings::ClockFormat::default()));
+        let clock = calendar_button(&window, clock_format.clone());
         let quick = gtk::Button::new();
         let switches = gtk::Box::new(gtk::Orientation::Vertical, 2);
         switches.set_valign(gtk::Align::Center);
@@ -146,6 +148,7 @@ impl Panel {
             temperatures,
             quick,
             clock,
+            clock_format,
             row,
             items,
         }
@@ -167,6 +170,22 @@ impl Panel {
         }
     }
     pub fn configure(&self, layout: &settings::Panel) {
+        let bottom = layout.edge == settings::PanelEdge::Bottom;
+        self.window.set_anchor(Edge::Top, !bottom);
+        self.window.set_anchor(Edge::Bottom, bottom);
+        self.window.set_default_height(layout.height as i32);
+        self.row.set_size_request(-1, layout.height as i32);
+        if let Some(popup) = self.clock.popover() {
+            popup.set_position(if bottom {
+                gtk::PositionType::Top
+            } else {
+                gtk::PositionType::Bottom
+            });
+        }
+        self.clock_format.set(layout.clock_format);
+        if let Some(label) = self.clock.child().and_downcast::<gtk::Label>() {
+            clock::paint_clock(&label, layout.clock_format);
+        }
         for (key, widget) in &self.items {
             widget.set_visible(layout.is_visible(*key));
         }

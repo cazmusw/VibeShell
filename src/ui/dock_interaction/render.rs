@@ -44,7 +44,7 @@ impl View {
         let running: Vec<_> = dock_windows.iter().map(|w| self.key(w)).collect();
         let settings = self.settings.borrow();
         let pins = &settings.pins;
-        let items = desktop::dock_order(pins, &running)
+        let items = desktop::dock_order(if settings.dock.show_pins { pins } else { &[] }, &running)
             .into_iter()
             .map(|id| {
                 let entry = self.app_entry(&id);
@@ -136,9 +136,11 @@ impl View {
             }
             dock.dock.fullscreen(fullscreen);
         }
-        for panel in self.outputs.panels.borrow().iter() {
+        for (index, panel) in self.outputs.panels.borrow().iter().enumerate() {
             let connector = panel.connector();
-            panel.window.set_visible(!shell_surfaces_hidden(&connector));
+            panel.window.set_visible(
+                (settings.panel.all_outputs || index == 0) && !shell_surfaces_hidden(&connector),
+            );
             if let Some(w) = windows
                 .iter()
                 .find(|w| w.active && w.on_output(&connector, only))

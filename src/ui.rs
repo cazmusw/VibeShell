@@ -63,7 +63,7 @@ struct View {
     session_socket: Option<PathBuf>,
     publisher: config_bus::Publisher,
     appearance_css: gtk::CssProvider,
-    appearance_style: Cell<(u32, u32, SymbolicIconWeight, String)>,
+    appearance_style: RefCell<Option<(settings::Panel, settings::Dock, SymbolicIconWeight)>>,
     trash: Rc<crate::trash::Trash>,
     tray: Rc<crate::tray_ui::Tray>,
     notifications: Rc<crate::notifications::Notifications>,

@@ -13,6 +13,7 @@ impl Browser {
             .default_height(height)
             .build();
         window.add_css_class("mosaic-files");
+        crate::live_labels::title(&window, "Файлы · Mosaic");
 
         let tab_strip = chrome::TabStrip::new();
         window.set_titlebar(Some(&tab_strip.widget));

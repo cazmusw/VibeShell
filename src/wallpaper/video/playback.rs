@@ -44,6 +44,15 @@ pub(in crate::wallpaper) struct VideoOutput {
 }
 
 impl VideoOutput {
+    pub(in crate::wallpaper) fn pid(&self) -> Option<u32> {
+        self.player
+            .process
+            .borrow()
+            .as_ref()?
+            .identifier()?
+            .parse()
+            .ok()
+    }
     pub(in crate::wallpaper) fn animate(&self, enabled: bool) {
         if self.active.replace(enabled) != enabled {
             self.player.sync();
@@ -136,13 +145,13 @@ impl Player {
                 if length != size {
                     break;
                 }
-                let texture = gdk::MemoryTexture::new(
-                    player.clip.width as i32,
-                    player.clip.height as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from_owned(rgba),
-                    player.clip.width as usize * 4,
-                );
+                let texture = crate::wallpaper::ui::media_texture(Frame {
+                    width: player.clip.width,
+                    height: player.clip.height,
+                    milliseconds: 0,
+                    rec2100_pq: player.clip.pq,
+                    rgba,
+                });
                 for output in player.outputs.borrow().iter().filter_map(Weak::upgrade) {
                     if output.active.get() {
                         output.picture.set_paintable(Some(&texture));

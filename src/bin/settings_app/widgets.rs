@@ -156,7 +156,22 @@ impl Center {
                     if let (Some(s), Some((id, _))) =
                         (weak.upgrade(), values.get(w.selected() as usize))
                     {
-                        s.patch(f.key, toml::Value::String((*id).into()));
+                        if f.key == "theme.accent_source" {
+                            if !s.syncing.get()
+                                && let Some(snap) = s.cfg.borrow().as_ref()
+                            {
+                                s.mutate(
+                                    "ApplyPatch",
+                                    (
+                                        snap.rev,
+                                        format!("theme.accent_source=\"{id}\"\ntheme.accent=\"\""),
+                                    )
+                                        .to_variant(),
+                                );
+                            }
+                        } else {
+                            s.patch(f.key, toml::Value::String((*id).into()));
+                        }
                     }
                 });
                 let x = w.clone();
@@ -249,16 +264,44 @@ impl Center {
         let surface = gtk::Box::new(gtk::Orientation::Vertical, 0);
         surface.set_size_request(-1, 116);
         let dock = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        dock.add_css_class("settings-dock-sample");
+        let provider = gtk::CssProvider::new();
+        let display = dock.display();
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 5,
+        );
+        let css = provider.clone();
+        row.connect_destroy(move |_| {
+            gtk::style_context_remove_provider_for_display(&display, &css)
+        });
+        let base = Rc::new(std::cell::Cell::new(25));
+        let zoom = Rc::new(std::cell::Cell::new(100));
         let icons: Vec<_> = [
             "user-home-symbolic",
             "system-file-manager-symbolic",
             "preferences-system-symbolic",
         ]
         .iter()
-        .map(|i| {
-            let img = gtk::Image::from_icon_name(i);
-            dock.append(&img);
-            img
+        .enumerate()
+        .map(|(i, name)| {
+            let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            let image = gtk::Image::from_icon_name(name);
+            col.append(&image);
+            let mark = gtk::Label::new(Some("•"));
+            col.append(&mark);
+            dock.append(&col);
+            let m = gtk::EventControllerMotion::new();
+            let b = base.clone();
+            let z = zoom.clone();
+            let img = image.clone();
+            m.connect_enter(move |_, _, _| img.set_pixel_size(b.get() * z.get() / 100));
+            let img = image.clone();
+            let b = base.clone();
+            m.connect_leave(move |_| img.set_pixel_size(b.get()));
+            col.add_controller(m);
+            (i, col, image, mark)
         })
         .collect();
         surface.append(&dock);
@@ -272,8 +315,18 @@ impl Center {
             let pct = fields::value(&s.cfg, "dock.icon_visual_percent")
                 .and_then(|v| v.as_integer())
                 .unwrap_or(100);
-            for i in &icons {
-                i.set_pixel_size((size * pct / 200).clamp(16, 40) as i32);
+            let int=|k,fallback|fields::value(&s.cfg,k).and_then(toml::Value::as_integer).unwrap_or(fallback);
+            let boolean=|k,d|fields::value(&s.cfg,k).and_then(toml::Value::as_bool).unwrap_or(d);
+            base.set((size*pct/200).clamp(16,40) as i32);zoom.set(if boolean("dock.magnification",true){100+int("dock.hover.zoom_percent",0) as i32}else{100});
+            dock.set_visible(boolean("dock.enabled",true));dock.set_spacing(int("dock.spacing",0) as i32);
+            let custom=fields::value(&s.cfg,"dock.background_color").and_then(toml::Value::as_str).and_then(|v|gdk::RGBA::parse(v).ok());
+            let alpha=100-int("dock.transparency_percent",0).clamp(0,100);
+            let color=custom.map_or_else(||"var(--mosaic-card)".into(),|c|c.to_string());
+            provider.load_from_string(&format!(".settings-dock-sample {{background: color-mix(in srgb, {color} {alpha}%, transparent); border-radius: {}px; padding: {}px;}}",int("dock.corner_radius",18),int("dock.padding",0)));
+            for (i,col,img,mark) in &icons {
+                img.set_pixel_size(base.get());
+                col.set_visible(*i!=0 || boolean("dock.show_pins",true));
+                mark.set_visible(*i>0 && boolean("dock.show_running_indicators",true));
             }
             let edge = fields::value(&s.cfg, "dock.edge")
                 .and_then(|v| v.as_str())

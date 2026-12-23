@@ -7,6 +7,11 @@ use std::{
 };
 
 pub fn english() -> bool {
+    if let Some(en) = mosaic_design::language_override() {
+        return en;
+    }
+    // Existing Settings-only preferences are read but no longer written in system mode.
+
     let v = std::env::var("MOSAIC_SETTINGS_LANGUAGE")
         .ok()
         .or_else(|| {
@@ -237,14 +242,4 @@ pub fn local_report(id: &str, en: bool) -> String {
         }
         _ => String::new(),
     }
-}
-pub fn set_language(lang: &str) -> Result<(), std::io::Error> {
-    use std::io::Write;
-    let dir = glib::user_config_dir().join("mosaic-settings");
-    fs::create_dir_all(&dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-    file.write_all(lang.as_bytes())?;
-    file.as_file().sync_all()?;
-    file.persist(dir.join("language")).map_err(|e| e.error)?;
-    Ok(())
 }

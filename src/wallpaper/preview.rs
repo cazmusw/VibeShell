@@ -48,6 +48,7 @@ impl Preview {
         });
         let shade = dimmer(0);
         let message = gtk::Label::new(None);
+        message.set_can_target(false);
         message.add_css_class("wallpaper-preview-message");
         message.set_halign(gtk::Align::Center);
         message.set_valign(gtk::Align::Center);
@@ -82,6 +83,7 @@ impl Preview {
             videos: Players::default(),
             delayed: RefCell::default(),
         });
+        state.install_pointer();
         let weak = Rc::downgrade(&state);
         play.connect_toggled(move |_| {
             if let Some(p) = weak.upgrade() {
@@ -102,6 +104,64 @@ impl Preview {
             }
         });
         state
+    }
+
+    fn install_pointer(self: &Rc<Self>) {
+        let send = Rc::new({
+            let weak = Rc::downgrade(self);
+            move |kind: &str, x: f64, y: f64, dx: f64, dy: f64| {
+                if let Some(s) = weak.upgrade()
+                    && let Some(p) = s.playback.borrow().as_ref()
+                {
+                    let w = f64::from(s.picture.width()).max(1.);
+                    let h = f64::from(s.picture.height()).max(1.);
+                    let (x, y) = (x / w, y / h);
+                    if (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y) {
+                        p.preview_pointer(kind, x, y, dx, dy);
+                    }
+                }
+            }
+        });
+        let target = self.picture.clone();
+        let last = Rc::new(Cell::new((0., 0.)));
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion({
+            let send = send.clone();
+            let last = last.clone();
+            move |_, x, y| {
+                last.set((x, y));
+                send("mouseMove", x, y, 0., 0.);
+            }
+        });
+        target.add_controller(motion);
+        let click = gtk::GestureClick::new();
+        click.set_button(1);
+        click.connect_pressed({
+            let send = send.clone();
+            move |_, _, x, y| send("mouseDown", x, y, 0., 0.)
+        });
+        click.connect_released({
+            let send = send.clone();
+            move |_, _, x, y| send("mouseUp", x, y, 0., 0.)
+        });
+        target.add_controller(click);
+        let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        wheel.connect_scroll(move |_, dx, dy| {
+            let (x, y) = last.get();
+            send("mouseWheel", x, y, -dx * 40., -dy * 40.);
+            glib::Propagation::Proceed
+        });
+        target.add_controller(wheel);
+    }
+    pub fn set_connector(self: &Rc<Self>, connector: Option<String>) {
+        let mut options = self.options.borrow_mut();
+        if options.live_connector != connector {
+            options.live_connector = connector;
+            drop(options);
+            if self.play.is_active() {
+                self.reload();
+            }
+        }
     }
 
     pub fn set_color(&self, color: [u8; 3]) {
@@ -184,6 +244,10 @@ impl Preview {
         if self.play.is_active() {
             let mut opts = self.options.borrow().clone();
             let fps = opts.fps;
+            opts.live_viewport = Some((
+                self.picture.width().max(320) as u32,
+                self.picture.height().max(180) as u32,
+            ));
             if is_video(&path) {
                 opts.video = Some(path);
             } else {
@@ -231,6 +295,9 @@ impl Preview {
                 }
                 Some(if is_video(&path) {
                     Clip::prepare(path, 1, false, Quality::Preview).map(|(_, frame)| frame)
+                } else if crate::wallpaper::live::manifest(&path) {
+                    // Merely opening the editor never executes a project.
+                    return None;
                 } else {
                     decode_preview(&path)
                 })
@@ -246,9 +313,10 @@ impl Preview {
                 preview.picture.set_paintable(Some(&texture(frame)));
                 preview.message.set_visible(false);
             } else {
-                preview
-                    .message
-                    .set_text(tr("Предпросмотр недоступен", "Preview unavailable"));
+                preview.message.set_text(tr(
+                    "Для живого проекта нажмите «Воспроизвести». Для файла эскиз недоступен.",
+                    "For a live project choose Play. No file poster available.",
+                ));
             }
         });
     }

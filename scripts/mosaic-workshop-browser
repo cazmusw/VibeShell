@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Public, anonymous Workshop search window. Its only output is a chosen item ID."""
+import sys
+from urllib.parse import urlsplit, parse_qs
+
+APP_ID = "431960"
+
+def route(url):
+    try:
+        p = urlsplit(url)
+        if p.scheme != "https" or p.netloc != "steamcommunity.com" or len(url)>4096:
+            return ("deny", None)
+        q = parse_qs(p.query, max_num_fields=64)
+        if p.path.rstrip("/") == "/workshop/browse" and q.get("appid")==[APP_ID]:
+            return ("browse", None)
+        if p.path.rstrip("/") in ("/sharedfiles/filedetails", "/workshop/filedetails"):
+            ids=q.get("id",[])
+            if len(ids)==1 and ids[0].isascii() and ids[0].isdigit() and 0<int(ids[0])<2**64:
+                return ("item", str(int(ids[0])))
+    except (ValueError,TypeError):
+        pass
+    return ("deny", None)
+
+def main(url):
+    if route(url)[0]!="browse": return 2
+    import os
+    import gi
+    gi.require_version("Gtk","3.0")
+    gi.require_version("WebKit2","4.1")
+    from gi.repository import Gtk, Gdk, GLib, WebKit2 as W
+    en=not any(os.environ.get(k,"").lower().startswith("ru") for k in ("LC_ALL","LC_MESSAGES","LANG"))
+    tr=lambda ru,en_: en_ if en else ru
+    Gtk.init([])
+    screen=Gdk.Screen.get_default()
+    settings=Gtk.Settings.get_default()
+    if screen and screen.get_resolution()<=0:screen.set_resolution(96)
+    if settings and settings.get_property("gtk-xft-dpi")<=0:settings.set_property("gtk-xft-dpi",96*1024)
+    context=W.WebContext.new_ephemeral()
+    context.set_sandbox_enabled(True)
+    if not context.get_sandbox_enabled():
+        print("WebKit sandbox is unavailable",file=sys.stderr); return 1
+    view=W.WebView.new_with_context(context)
+    opts=view.get_settings()
+    for name,value in {
+        "allow-file-access-from-file-urls":False, "allow-universal-access-from-file-urls":False,
+        "enable-html5-database":False, "enable-developer-extras":False,
+        "enable-media-stream":False, "enable-webrtc":False, "enable-media":False,
+        "enable-webgl":False, "javascript-can-access-clipboard":False,
+        "javascript-can-open-windows-automatically":False,
+    }.items():
+        if opts.find_property(name):opts.set_property(name,value)
+    context.get_cookie_manager().set_accept_policy(W.CookieAcceptPolicy.NO_THIRD_PARTY)
+    view.set_is_muted(True)
+    window=Gtk.Window(title=tr("Поиск обоев в Steam Workshop · Mosaic","Steam Workshop wallpaper search · Mosaic"))
+    window.set_default_size(1050,680)
+    box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=5);window.add(box)
+    message=Gtk.Label(label=tr("Открытый Workshop. Выберите проект, чтобы вернуться в Mosaic. Вход и загрузки здесь отключены.",
+        "Public Workshop. Select an item to return to Mosaic. Sign-in and downloads are disabled here."))
+    message.set_line_wrap(True);box.pack_start(message,False,False,4);box.pack_start(view,True,True,0)
+    # Accessible alternate view of links already rendered in the current public page.
+    # No metadata scraping service, separate network request, DOM bridge or project execution.
+    links=Gtk.Button.new_with_mnemonic(tr("_Ссылки на обои на этой странице","Wallpaper _links on this page"))
+    box.pack_start(links,False,False,0);box.reorder_child(links,1)
+    def show_links(_):
+        if route(view.get_uri() or "")[0]!="browse":denied();return
+        js="""JSON.stringify(Array.from(document.links).slice(0,2500).filter(a=>a.href.startsWith("https://steamcommunity.com/sharedfiles/filedetails/") && a.textContent.trim()).slice(0,100).map(a=>[a.href.slice(0,1024),a.textContent.trim().slice(0,160)]))"""
+        def done(web,res,*_):
+            import json
+            if route(web.get_uri() or "")[0]!="browse":return
+            try: raw=json.loads(web.evaluate_javascript_finish(res).to_string())
+            except (ValueError,TypeError,GLib.Error):raw=[]
+            items={}
+            for link,title in raw:
+                kind,ident=route(link)
+                if kind=="item" and title:
+                    items.setdefault(ident,"".join(c for c in title if c.isprintable())[:160])
+            if not items:
+                message.set_text(tr("На этой странице пока нет ссылок на обои. Дождитесь загрузки или измените поиск.","No wallpaper links are available yet. Wait for the page to load or change the search."));return
+            dialog=Gtk.Dialog(title=tr("Результаты на текущей странице","Results on the current page"),transient_for=window,modal=True)
+            dialog.set_default_size(600,420);scroll=Gtk.ScrolledWindow();rows=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=4);rows.set_border_width(10);scroll.add(rows);dialog.get_content_area().pack_start(scroll,True,True,0)
+            for ident,title in items.items():
+                b=Gtk.Button(label=title);b.get_child().set_line_wrap(True)
+                def choose(_,id_=ident):print(id_,flush=True);dialog.destroy();window.destroy()
+                b.connect("clicked",choose);rows.pack_start(b,False,False,0)
+            dialog.show_all();rows.get_children()[0].grab_focus()
+        view.evaluate_javascript(js,-1,None,None,None,done,None)
+    links.connect("clicked",show_links)
+    timer=[None]
+    def expired():
+        timer[0]=None
+        if view.is_loading():
+            view.stop_loading();message.set_text(tr("Workshop не ответил за 35 секунд. Повторите поиск позже или откройте внешний браузер.","Workshop did not respond within 35 seconds. Retry later or open the external browser."))
+        return False
+    def loading(_,evt):
+        if evt in (W.LoadEvent.STARTED,W.LoadEvent.FINISHED):
+            if timer[0] is not None: GLib.source_remove(timer[0]);timer[0]=None
+            if evt==W.LoadEvent.STARTED:timer[0]=GLib.timeout_add_seconds(35,expired)
+    view.connect("load-changed",loading)
+    def denied():
+        message.set_text(tr("Разрешены только общедоступный поиск и выбор проекта.","Only public Workshop search and item selection are allowed."))
+    def policy(_,decision,kind):
+        if kind in (W.PolicyDecisionType.NAVIGATION_ACTION,W.PolicyDecisionType.NEW_WINDOW_ACTION):
+            action=decision.get_navigation_action()
+            command,item=route(action.get_request().get_uri())
+            if command=="browse" and kind==W.PolicyDecisionType.NAVIGATION_ACTION:
+                decision.use()
+            elif command=="item" and action.is_user_gesture():
+                decision.ignore(); print(item,flush=True);window.destroy()
+            else:
+                decision.ignore();denied()
+            return True
+        if kind==W.PolicyDecisionType.RESPONSE and decision.is_main_frame_main_resource() and not decision.is_mime_type_supported():
+            decision.ignore();return True
+        return False
+    def failed(_,event,uri,error):
+        message.set_text(tr("Не удалось открыть Workshop: ","Could not open Workshop: ")+error.message);return True
+    view.connect("decide-policy",policy)
+    view.connect("load-failed",failed)
+    view.connect("permission-request",lambda _,req:(req.deny(),True)[1])
+    view.connect("run-file-chooser",lambda _,req:(req.cancel(),True)[1])
+    view.connect("authenticate",lambda _,req:(req.cancel(),True)[1])
+    view.connect("context-menu",lambda *args:True)
+    view.connect("script-dialog",lambda *args:True)
+    context.connect("download-started",lambda _,req:req.cancel())
+    view.connect("web-process-terminated",lambda *args:message.set_text(tr("Браузер завершил работу. Закройте окно и повторите поиск.","Browser stopped. Close the window and retry.")))
+    window.connect("destroy",lambda *_:Gtk.main_quit())
+    view.load_uri(url);window.show_all();Gtk.main();return 0
+
+if __name__=="__main__":
+    if len(sys.argv)!=2:sys.exit(2)
+    try:sys.exit(main(sys.argv[1]))
+    except (ImportError, ValueError, RuntimeError) as error:
+        print(str(error),file=sys.stderr);sys.exit(1)

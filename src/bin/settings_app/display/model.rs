@@ -22,13 +22,15 @@ pub struct State {
     pub y: i32,
     pub scale: f64,
     pub transform: String,
+    pub vrr: Option<bool>,
 }
 #[derive(Clone, Debug)]
 pub struct Output {
     pub name: String,
     pub modes: Vec<String>,
     pub now: State,
-    pub vrr: Option<bool>,
+    pub vrr_editable: bool,
+    pub hdr: Option<&'static str>,
 }
 pub fn path() -> Option<PathBuf> {
     option_env!("MOSAIC_WLR_RANDR")
@@ -107,8 +109,10 @@ pub fn parse(json: &str) -> Result<Vec<Output>, String> {
                 y,
                 scale,
                 transform: rot.into(),
+                vrr: h["adaptive_sync"].as_bool(),
             },
-            vrr: h["adaptive_sync"].as_bool(),
+            vrr_editable: false,
+            hdr: None,
         });
     }
     Ok(result)
@@ -121,10 +125,16 @@ impl State {
             self.y.to_string(),
             self.scale.to_string(),
             self.transform.clone(),
+            match self.vrr {
+                Some(true) => "on",
+                Some(false) => "off",
+                None => "na",
+            }
+            .into(),
         ]
     }
     pub fn from_wire(s: &[String]) -> Option<Self> {
-        if s.len() != 5 {
+        if s.len() != 6 {
             return None;
         }
         let v = Self {
@@ -133,6 +143,12 @@ impl State {
             y: s[2].parse().ok()?,
             scale: s[3].parse().ok()?,
             transform: s[4].clone(),
+            vrr: match s[5].as_str() {
+                "on" => Some(true),
+                "off" => Some(false),
+                "na" => None,
+                _ => return None,
+            },
         };
         if !v.scale.is_finite()
             || !(0.1..=16.).contains(&v.scale)
@@ -146,6 +162,7 @@ impl State {
     pub fn same(&self, other: &Self) -> bool {
         self.mode == other.mode
             && self.transform == other.transform
+            && self.vrr == other.vrr
             && self.x == other.x
             && self.y == other.y
             && (self.scale - other.scale).abs() < 0.0041
@@ -194,7 +211,41 @@ pub fn snapshots() -> Result<Vec<Output>, String> {
     let bin = path().ok_or("wlr-randr unavailable")?;
     parse(&command(&bin, &["--json"])?)
 }
-fn set(bin: &std::path::Path, name: &str, s: &State, test: bool) -> Result<(), String> {
+/// A reported *state* is not a hardware capability. Ask the compositor to test the
+/// opposite value without applying it; the guard separately checks effective readback.
+pub fn editable() -> Result<Vec<Output>, String> {
+    let bin = path().ok_or("wlr-randr unavailable")?;
+    let mut heads = snapshots()?;
+    let start = Instant::now();
+    for head in heads.iter_mut().take(32) {
+        if start.elapsed() > Duration::from_secs(5) {
+            break;
+        }
+        head.hdr = super::capabilities::hdr(&head.name);
+        if let Some(active) = head.now.vrr {
+            let option = if active { "disabled" } else { "enabled" };
+            head.vrr_editable = command(
+                &bin,
+                &[
+                    "--dryrun",
+                    "--output",
+                    &head.name,
+                    "--adaptive-sync",
+                    option,
+                ],
+            )
+            .is_ok();
+        }
+    }
+    Ok(heads)
+}
+fn set(
+    bin: &std::path::Path,
+    name: &str,
+    s: &State,
+    vrr_change: bool,
+    test: bool,
+) -> Result<(), String> {
     let xy = format!("{},{}", s.x, s.y);
     let scale = s.scale.to_string();
     let mut args = vec![
@@ -209,18 +260,28 @@ fn set(bin: &std::path::Path, name: &str, s: &State, test: bool) -> Result<(), S
         "--transform",
         &s.transform,
     ];
+    if vrr_change {
+        args.extend([
+            "--adaptive-sync",
+            match s.vrr {
+                Some(true) => "enabled",
+                Some(false) => "disabled",
+                None => return Err("Adaptive sync unavailable".into()),
+            },
+        ]);
+    }
     if test {
         args.insert(0, "--dryrun");
     }
     command(bin, &args).map(drop)
 }
 pub fn guard(args: &[String]) -> Result<i32, String> {
-    if args.len() != 11 {
+    if args.len() != 13 {
         return Err("Invalid preview request".into());
     }
     let name = &args[0];
-    let old = State::from_wire(&args[1..6]).ok_or("Invalid baseline")?;
-    let new = State::from_wire(&args[6..11]).ok_or("Invalid change")?;
+    let old = State::from_wire(&args[1..7]).ok_or("Invalid baseline")?;
+    let new = State::from_wire(&args[7..13]).ok_or("Invalid change")?;
     let bin = path().ok_or("wlr-randr unavailable")?;
     let snapshot = snapshots()?
         .into_iter()
@@ -229,8 +290,23 @@ pub fn guard(args: &[String]) -> Result<i32, String> {
     if !old.same(&snapshot.now) || !snapshot.modes.contains(&new.mode) {
         return Err("Display configuration changed; reload the page".into());
     }
-    set(&bin, name, &new, true)?;
-    set(&bin, name, &new, false)?;
+    let change_vrr = old.vrr != new.vrr;
+    set(&bin, name, &new, change_vrr, true)?;
+    set(&bin, name, &new, change_vrr, false)?;
+    // Some compositors accept a request yet keep an unsupported VRR state.
+    let actual = snapshots()?
+        .into_iter()
+        .find(|h| h.name == *name)
+        .ok_or("Output disconnected")?
+        .now;
+    if !actual.same(&new) {
+        let mut fallback = new.clone();
+        fallback.vrr = old.vrr;
+        if !actual.same(&old) && actual.same(&fallback) {
+            set(&bin, name, &old, false, false)?;
+        }
+        return Err("The compositor did not apply the requested display state".into());
+    }
     // The independent child owns the rollback deadline. A closed application pipe also reverts.
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -248,7 +324,7 @@ pub fn guard(args: &[String]) -> Result<i32, String> {
     }
     match snapshots()?.into_iter().find(|h| h.name == *name) {
         Some(h) if h.now.same(&new) => {
-            set(&bin, name, &old, false)?;
+            set(&bin, name, &old, change_vrr, false)?;
             Ok(10)
         }
         _ => Err("Output changed externally; a newer configuration was left untouched".into()),

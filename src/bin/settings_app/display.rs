@@ -1,3 +1,5 @@
+#[path = "display/capabilities.rs"]
+mod capabilities;
 #[path = "display/model.rs"]
 mod model;
 use super::{Center, widgets};
@@ -23,12 +25,12 @@ pub fn guard_entry() -> Option<glib::ExitCode> {
     };
     Some(glib::ExitCode::from(code as u8))
 }
-fn size(h: &model::Output) -> (f64, f64) {
-    let (m, _) = h.now.mode.split_once('@').unwrap_or((&h.now.mode, ""));
+fn size(mode: &str, scale: f64, transform: &str) -> (f64, f64) {
+    let (m, _) = mode.split_once('@').unwrap_or((mode, ""));
     let (w, hg) = m.split_once('x').unwrap_or(("1", "1"));
-    let mut w = w.parse::<f64>().unwrap_or(1.) / h.now.scale;
-    let mut ht = hg.parse::<f64>().unwrap_or(1.) / h.now.scale;
-    if h.now.transform.ends_with("90") || h.now.transform.ends_with("270") {
+    let mut w = w.parse::<f64>().unwrap_or(1.) / scale;
+    let mut ht = hg.parse::<f64>().unwrap_or(1.) / scale;
+    if transform.ends_with("90") || transform.ends_with("270") {
         std::mem::swap(&mut w, &mut ht)
     }
     (w, ht)
@@ -59,10 +61,18 @@ impl Center {
                 ));
             }
         }
+        let refresh = widgets::button(self.t("Обновить список дисплеев", "Refresh displays"));
+        let w = Rc::downgrade(self);
+        refresh.connect_clicked(move |_| {
+            if let Some(s) = w.upgrade() {
+                s.paint(None);
+            }
+        });
+        area.append(&refresh);
         let weak = Rc::downgrade(self);
         let target = area.downgrade();
         glib::spawn_future_local(async move {
-            let states = gio::spawn_blocking(model::snapshots).await;
+            let states = gio::spawn_blocking(model::editable).await;
             let (Some(s), Some(area)) = (weak.upgrade(), target.upgrade()) else {
                 return;
             };
@@ -112,6 +122,9 @@ impl Center {
             )]);
             form.append(&scheme);
             let o = outputs.clone();
+            let md = mode.clone();
+            let rt = rot.clone();
+            let sc = scale.clone();
             let x2 = x.clone();
             let y2 = y.clone();
             let rect = Rc::new(Cell::new((0.0, 0.0, 0.0, 0.0)));
@@ -123,7 +136,17 @@ impl Center {
                     .iter()
                     .enumerate()
                     .map(|(i, hh)| {
-                        let (width, height) = size(hh);
+                        let (width, height) = if i == index {
+                            size(
+                                hh.modes
+                                    .get(md.selected() as usize)
+                                    .map_or(hh.now.mode.as_str(), String::as_str),
+                                sc.value(),
+                                model::ROT.get(rt.selected() as usize).unwrap_or(&"normal"),
+                            )
+                        } else {
+                            size(&hh.now.mode, hh.now.scale, &hh.now.transform)
+                        };
                         (
                             if i == index {
                                 x2.value()
@@ -212,6 +235,45 @@ impl Center {
                     sc.queue_draw()
                 }
             });
+            let redraw = scheme.downgrade();
+            mode.connect_selected_notify(move |_| {
+                if let Some(sc) = redraw.upgrade() {
+                    sc.queue_draw();
+                }
+            });
+            let redraw = scheme.downgrade();
+            rot.connect_selected_notify(move |_| {
+                if let Some(sc) = redraw.upgrade() {
+                    sc.queue_draw();
+                }
+            });
+            let redraw = scheme.downgrade();
+            scale.connect_value_changed(move |_| {
+                if let Some(sc) = redraw.upgrade() {
+                    sc.queue_draw();
+                }
+            });
+            if let Some(neighbour) = outputs.iter().find(|other| other.name != h.name) {
+                let (w, _) = size(
+                    &neighbour.now.mode,
+                    neighbour.now.scale,
+                    &neighbour.now.transform,
+                );
+                let right = f64::from(neighbour.now.x) + w.round();
+                let top = neighbour.now.y;
+                let b = widgets::button(&format!(
+                    "{} {}",
+                    s.t("Расширить справа от", "Extend to the right of"),
+                    neighbour.name
+                ));
+                let px = x.clone();
+                let py = y.clone();
+                b.connect_clicked(move |_| {
+                    px.set_value(right);
+                    py.set_value(f64::from(top));
+                });
+                form.append(&b);
+            }
             for (name, input) in [
                 (
                     s.t("Разрешение и частота", "Resolution & refresh rate"),
@@ -230,15 +292,38 @@ impl Center {
                 r.append(&input);
                 form.append(&r);
             }
-            if let Some(v) = h.vrr {
+            if let Some(hdr) = h.hdr {
                 form.append(&widgets::text(
-                    if v {
-                        s.t("VRR: включено", "VRR: enabled")
-                    } else {
-                        s.t("VRR: выключено", "VRR: disabled")
-                    },
+                    &format!(
+                        "{}: {hdr}. {}",
+                        s.t("HDR по данным монитора", "Display-reported HDR"),
+                        s.t(
+                            "Это возможности устройства, а не активный режим вывода.",
+                            "This is a hardware capability, not the current output mode."
+                        )
+                    ),
                     "mosaic-muted",
                 ));
+            }
+            let vrr = gtk::CheckButton::with_label(s.t(
+                "Переменная частота обновления (VRR)",
+                "Variable refresh rate (VRR)",
+            ));
+            if h.vrr_editable {
+                vrr.set_active(h.now.vrr.unwrap_or(false));
+                form.append(&vrr);
+            } else {
+                let info = match h.now.vrr {
+                    Some(true) => s.t(
+                        "VRR включена. Композитор не разрешил переключение.",
+                        "VRR is on. The compositor did not allow switching.",
+                    ),
+                    _ => s.t(
+                        "Переключение VRR недоступно для этого выхода.",
+                        "VRR switching is unavailable for this output.",
+                    ),
+                };
+                form.append(&widgets::text(info, "mosaic-muted"));
             }
             let b = widgets::button(s.t(
                 "Проверить изменения на 15 секунд…",
@@ -260,6 +345,11 @@ impl Center {
                     y: y.value_as_int(),
                     scale: scale.value(),
                     transform: rot.to_string(),
+                    vrr: if h.vrr_editable {
+                        Some(vrr.is_active())
+                    } else {
+                        h.now.vrr
+                    },
                 };
                 if target.same(&h.now) {
                     s.status(s.t("Параметры не изменились.", "No changes to preview."));

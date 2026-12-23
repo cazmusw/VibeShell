@@ -247,7 +247,7 @@ impl Dock {
         self.0.event(Event::Menu(value));
     }
     pub fn show(&self, focus: bool) -> bool {
-        if self.0.model.borrow().fullscreen {
+        if !self.0.config.borrow().enabled || self.0.model.borrow().fullscreen {
             return false;
         }
         self.0.event(Event::Show);

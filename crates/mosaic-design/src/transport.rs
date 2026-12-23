@@ -71,8 +71,29 @@ pub(super) fn connect(app: &gtk::Application, state: &Rc<Design>) {
                 s.receive(signal.parameters);
             },
         );
+        let wg = Rc::new(Cell::new(0u64));
+        let generation_wall = wg.clone();
+        let s = state.clone();
+        let wc = bus.subscribe_to_signal(
+            Some(BUS),
+            Some(BUS),
+            Some("WallpaperAccentChanged"),
+            Some(PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |sig| {
+                if let Some((c,)) = sig.parameters.get::<(String,)>()
+                    && (c.is_empty() || super::palette::rgb(&c).is_some())
+                {
+                    generation_wall.set(generation_wall.get().wrapping_add(1));
+                    s.wallpaper_accent.replace(c);
+                    s.apply();
+                }
+            },
+        );
         let s = state.clone();
         let g = generation.clone();
+        let owner_gen = wg.clone();
         let owner = bus.subscribe_to_signal(
             Some(DBUS),
             Some(DBUS),
@@ -88,10 +109,13 @@ pub(super) fn connect(app: &gtk::Application, state: &Rc<Design>) {
                     .is_some_and(|(_, _, owner)| !owner.is_empty())
                 {
                     refresh(signal.connection, &s, &g);
+                    owner_gen.set(owner_gen.get().wrapping_add(1));
+                    refresh_wallpaper(signal.connection, &s, &owner_gen);
                 }
             },
         );
         refresh(&bus, &state, &generation);
+        refresh_wallpaper(&bus, &state, &wg);
         let s = state.clone();
         let changed_portal = bus.subscribe_to_signal(
             Some(PORTAL),
@@ -110,7 +134,8 @@ pub(super) fn connect(app: &gtk::Application, state: &Rc<Design>) {
                 }
             },
         );
-        subs.borrow_mut().extend([changed, owner, changed_portal]);
+        subs.borrow_mut()
+            .extend([changed, owner, changed_portal, wc]);
         if let Ok(reply) = bus
             .call_future(
                 Some(PORTAL),
@@ -128,6 +153,35 @@ pub(super) fn connect(app: &gtk::Application, state: &Rc<Design>) {
         {
             state.portal_accent.replace(color);
             state.apply();
+        }
+    });
+}
+
+fn refresh_wallpaper(bus: &gio::DBusConnection, state: &Rc<Design>, generation: &Rc<Cell<u64>>) {
+    let gen_id = generation.get();
+    let generation = generation.clone();
+    let b = bus.clone();
+    let weak = Rc::downgrade(state);
+    glib::spawn_future_local(async move {
+        if let Ok(r) = b
+            .call_future(
+                Some(BUS),
+                PATH,
+                BUS,
+                "GetWallpaperAccent",
+                None,
+                None,
+                gio::DBusCallFlags::NO_AUTO_START,
+                2500,
+            )
+            .await
+            && gen_id == generation.get()
+            && let Some((c,)) = r.get::<(String,)>()
+            && (c.is_empty() || super::palette::rgb(&c).is_some())
+            && let Some(s) = weak.upgrade()
+        {
+            s.wallpaper_accent.replace(c);
+            s.apply();
         }
     });
 }

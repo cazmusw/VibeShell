@@ -3,8 +3,12 @@ pub mod catalog;
 #[path = "metrics/telemetry.rs"]
 mod telemetry;
 pub use telemetry::Telemetry;
+#[path = "metrics/process_drm.rs"]
+mod process_drm;
 #[path = "metrics/process_gpu.rs"]
 mod process_gpu;
+#[path = "metrics/process_tcp.rs"]
+mod process_tcp;
 
 use crate::processes::{self, Process};
 use nvml_wrapper::Nvml;
@@ -32,6 +36,8 @@ struct Reading {
 
 #[derive(Default)]
 pub struct Sampler {
+    tcp: process_tcp::TcpTracker,
+    drm: process_drm::DrmTracker,
     telemetry: telemetry::Collector,
     last: Option<Reading>,
     gpu: Option<Option<Nvml>>,
@@ -180,6 +186,12 @@ fn cpu_delta(now: Pair, old: Pair) -> Option<Pair> {
 }
 
 impl Sampler {
+    pub fn set_drm_accounting(&mut self, enabled: bool) {
+        self.drm.enabled(enabled);
+    }
+    pub fn set_tcp_accounting(&mut self, enabled: bool) {
+        self.tcp.enabled(enabled);
+    }
     pub fn sample(&mut self) -> io::Result<(Load, Vec<Process>)> {
         let nvml = self.gpu.get_or_insert_with(|| {
             let path = Path::new("/run/opengl-driver/lib/libnvidia-ml.so.1");
@@ -208,6 +220,14 @@ impl Sampler {
         };
         let mut rows = processes::snapshot()?;
         process_gpu::enrich(&mut rows, nvml.as_ref());
+        if let Some(status) = self.drm.sample(&mut rows, now) {
+            load.telemetry
+                .detail("gpu", "Own DRM client accounting", status);
+        }
+        if let Some(status) = self.tcp.sample(&mut rows, now) {
+            load.telemetry
+                .detail("network", "Own processes: observed TCP", status);
+        }
         if let Some(old) = &self.last {
             let secs = current.at.duration_since(old.at).as_secs_f64();
             let delta = current.cpu.zip(old.cpu).and_then(|(a, b)| cpu_delta(a, b));

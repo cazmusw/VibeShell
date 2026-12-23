@@ -10,7 +10,7 @@ import time
 CASE = "wallpaper::engine_ui::gui_test::actual_editor_selector_discovers_filters_and_selects"
 
 
-def smoke(binary, screenshot=None):
+def smoke(binary, screenshot=None, case=CASE, rollover=False):
     if os.geteuid() == 0:
         raise ValueError("Run as a regular user, not root")
     tools = {name: shutil.which(name) for name in ("dbus-daemon", "labwc", "grim")}
@@ -43,6 +43,8 @@ def smoke(binary, screenshot=None):
             "GTK_A11Y": "none", "GTK_USE_PORTAL": "0", "GSETTINGS_BACKEND": "memory",
             "MOSAIC_TEST_LIBRARY_ROOT": work,
         }
+        if rollover:
+            env["MOSAIC_TEST_DAILY_ROLLOVER"] = "1"
         if screenshot:
             env["MOSAIC_TEST_CAPTURE"] = "1"
         procs = []
@@ -67,13 +69,13 @@ def smoke(binary, screenshot=None):
             wait((root / "runtime/bus").is_socket)
             start([tools["labwc"], "-C", str(root / "labwc")], "labwc")
             wait((root / "runtime/wayland-0").is_socket)
-            test = start([binary, CASE, "--ignored", "--exact", "--nocapture", "--test-threads=1"], "test")
+            test = start([binary, case, "--ignored", "--exact", "--nocapture", "--test-threads=1"], "test")
             if screenshot:
                 wait((root / "gui-ready").is_file)
                 subprocess.run([tools["grim"], "-o", "HEADLESS-1", str(screenshot)], check=True,
                                timeout=4, env=env)
                 (root / "captured").touch()
-            if test.wait(12) != 0:
+            if test.wait(95 if rollover else 12) != 0:
                 raise RuntimeError("Wallpaper library GTK smoke failed")
         finally:
             for p in reversed(procs):
@@ -95,5 +97,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--screenshot", type=Path)
+    parser.add_argument("--daily-schedule", action="store_true", help="Run the real local daily/manual schedule GTK smoke")
+    parser.add_argument("--daily-rollover", action="store_true", help="Additionally wait for an actual next-minute transition; do not change the clock")
     args = parser.parse_args()
-    smoke(args.binary.resolve(strict=True), args.screenshot)
+    if args.daily_rollover: args.daily_schedule = True
+    if args.daily_schedule and args.screenshot: parser.error("The schedule smoke checks actual decoded layer colors and does not request a screenshot")
+    case = "wallpaper::ui::schedule::smoke::native_editor_and_layer_follow_local_period_then_manual" if args.daily_schedule else CASE
+    smoke(args.binary.resolve(strict=True), args.screenshot, case, args.daily_rollover)

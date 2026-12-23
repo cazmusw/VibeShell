@@ -159,6 +159,15 @@ impl Quick {
             .build();
         Self { root, entries }
     }
+    pub fn break_history(&self) {
+        for c in &self.entries {
+            let mut h = c.samples.borrow_mut();
+            if h.len() >= 45 {
+                h.pop_front();
+            }
+            h.push_back(None);
+        }
+    }
     pub fn update(&self, tel: &Telemetry) {
         for c in &self.entries {
             if let Some((idx, s)) = tel

@@ -74,9 +74,63 @@ impl PanelItem {
         matches!(self, Self::Active | Self::Status | Self::Tray) || Self::SHORTCUTS.contains(&self)
     }
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelEdge {
+    #[default]
+    Top,
+    Bottom,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ClockFormat {
+    #[default]
+    WeekdayTime,
+    Time24,
+    Time12,
+    DateTime,
+}
+impl ClockFormat {
+    pub fn pattern(self) -> &'static str {
+        match self {
+            Self::WeekdayTime => "%a %H:%M",
+            Self::Time24 => "%H:%M",
+            Self::Time12 => "%I:%M %p",
+            Self::DateTime => "%Y-%m-%d %H:%M",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AccentSource {
+    #[default]
+    System,
+    Wallpaper,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Material {
+    #[default]
+    Solid,
+    WallpaperTint,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+    Spacious,
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Panel {
+    pub edge: PanelEdge,
+    pub height: u32,
+    pub icon_size: u32,
+    pub all_outputs: bool,
+    pub background_color: String,
+    pub clock_format: ClockFormat,
     pub compact_tray: bool,
     pub transparency_percent: u32,
     pub order: Vec<PanelItem>,
@@ -94,14 +148,29 @@ impl Default for Panel {
         Self {
             transparency_percent: 0,
             compact_tray: true,
+            edge: PanelEdge::Top,
+            height: 32,
+            icon_size: 16,
+            all_outputs: true,
+            background_color: String::new(),
+            clock_format: ClockFormat::default(),
             order: PanelItem::BUILT_IN.to_vec(),
             hidden: Vec::new(),
         }
     }
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    System,
+    Ru,
+    En,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct General {
+    pub language: Language,
     pub reduced_motion: bool,
     pub do_not_disturb: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -124,14 +193,35 @@ pub enum SymbolicIconWeight {
     Bold,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Theme {
+    pub material: Material,
+    pub surface_opacity: u32,
+    pub accent_source: AccentSource,
+    pub density: Density,
+    pub radius: u32,
+    pub animation_percent: u32,
     /// Empty selects the desktop accent; explicit colors are validated RGB hex.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub accent: String,
     pub mode: ThemeMode,
     pub symbolic_icon_weight: SymbolicIconWeight,
+}
+impl Default for Theme {
+    fn default() -> Self {
+        Self {
+            material: Material::Solid,
+            surface_opacity: 100,
+            accent_source: AccentSource::System,
+            density: Density::Comfortable,
+            radius: 12,
+            animation_percent: 100,
+            accent: String::new(),
+            mode: ThemeMode::default(),
+            symbolic_icon_weight: SymbolicIconWeight::default(),
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -158,6 +248,12 @@ pub enum IconFilter {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct Dock {
+    pub enabled: bool,
+    pub spacing: u32,
+    pub padding: u32,
+    pub corner_radius: u32,
+    pub show_running_indicators: bool,
+    pub show_pins: bool,
     pub transparency_percent: u32,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub background_color: String,
@@ -180,6 +276,12 @@ impl Default for Dock {
     fn default() -> Self {
         Self {
             transparency_percent: 22,
+            enabled: true,
+            spacing: 0,
+            padding: 0,
+            corner_radius: 18,
+            show_running_indicators: true,
+            show_pins: true,
             background_color: String::new(),
             edge: DockEdge::Bottom,
             icon_size: 52,

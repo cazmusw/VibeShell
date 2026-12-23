@@ -81,7 +81,7 @@ glib-unix = { version = "=0.22.8", optional = true }
 serde_json = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
-rustix = { workspace = true, features = ["fs", "process"], optional = true }
+rustix = { workspace = true, features = ["fs", "process", "param"], optional = true }
 
 [[bin]]
 name = "mosaic-shell"

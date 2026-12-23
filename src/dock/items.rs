@@ -190,6 +190,10 @@ impl Inner {
             } else {
                 button.button.remove_css_class("active");
             }
+            button
+                .indicator
+                .area
+                .set_visible(self.config.borrow().show_running_indicators);
             button.indicator.update(item.windows, item.pending);
         }
     }

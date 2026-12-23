@@ -38,6 +38,15 @@ pub fn ticks_per_second() -> Option<u64> {
             .filter(|v| *v > 0)
     })
 }
+pub(super) fn age(uptime: f64, start: u64, hz: u64) -> Option<u64> {
+    if !uptime.is_finite() || hz == 0 {
+        return None;
+    }
+    let age = uptime - start as f64 / hz as f64;
+    // procfs prints uptime with centisecond precision. A just-started task may
+    // be younger than that precision, but arbitrary future ticks are invalid.
+    (age >= -0.011).then(|| age.max(0.).floor() as u64)
+}
 /// Read lazily for a selected/examined process, not in global telemetry or persisted history.
 pub fn properties(identity: Identity) -> io::Result<ProcessDetail> {
     let files = ProcessFiles::open(identity.pid)?;
@@ -68,15 +77,18 @@ pub fn properties(identity: Identity) -> io::Result<ProcessDetail> {
         super::status_field(&String::from_utf8_lossy(&b), "Cpus_allowed_list:")
             .map(|v| v.trim().to_owned())
     });
-    let fds = fs::read_dir(format!("/proc/{}/fd", identity.pid))
-        .ok()
-        .and_then(|mut es| es.try_fold(0usize, |sum, e| e.map(|_| sum + 1)).ok());
-    let uptime = fs::read_to_string("/proc/uptime")
-        .ok()
-        .and_then(|s| s.split_once('.')?.0.parse::<u64>().ok());
-    let elapsed_seconds = uptime
-        .zip(ticks_per_second())
-        .and_then(|(up, hz)| up.checked_sub(identity.start_time / hz));
+    let fds = files.fd_count().or_else(|| {
+        fs::read_dir(format!("/proc/{}/fd", identity.pid))
+            .ok()
+            .and_then(|mut es| es.try_fold(0usize, |sum, e| e.map(|_| sum + 1)).ok())
+    });
+    let elapsed_seconds = fs::read_to_string("/proc/uptime").ok().and_then(|s| {
+        age(
+            s.split_ascii_whitespace().next()?.parse().ok()?,
+            identity.start_time,
+            ticks_per_second()?,
+        )
+    });
     require_same()?;
     Ok(ProcessDetail {
         executable,

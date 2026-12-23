@@ -23,9 +23,13 @@ pub struct Workspace {
     pub page: Rc<Cell<Page>>,
     pub charts: performance::Charts,
     pub record: gtk::CheckButton,
+    pub tcp: gtk::CheckButton,
+    pub drm: gtk::CheckButton,
+    pub repaint: gtk::DropDown,
     pub days: gtk::DropDown,
     pub epoch: Rc<Cell<u64>>,
     history: gtk::Label,
+    last_history: Rc<RefCell<String>>,
     sections: BTreeMap<&'static str, gtk::Label>,
     user_summary: gtk::Label,
     pub services: Catalog,
@@ -77,6 +81,29 @@ pub fn show_text(win: &gtk::ApplicationWindow, title: &str, text: &str) {
     body.append(&close);
     dialog.set_child(Some(&body));
     dialog.present();
+}
+fn open_settings(w: &gtk::ApplicationWindow, section: &'static str) {
+    let w = w.downgrade();
+    gtk::glib::spawn_future_local(async move {
+        let res = gtk::gio::spawn_blocking(move || {
+            let exe = std::env::current_exe()?.with_file_name("mosaic-settings");
+            let mut child = std::process::Command::new(exe)
+                .args(["--page", section])
+                .spawn()?;
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+            Ok::<(), std::io::Error>(())
+        })
+        .await;
+        if let (Ok(Err(e)), Some(w)) = (res, w.upgrade()) {
+            show_text(
+                &w,
+                t("Настройки недоступны", "Settings unavailable"),
+                &e.to_string(),
+            );
+        }
+    });
 }
 pub fn caption(text: &str) -> gtk::Label {
     gtk::Label::builder()
@@ -146,6 +173,53 @@ impl Workspace {
             bar.append(&copy);
             let graph = gtk::Button::with_label(t("Показать графики", "View charts"));
             bar.append(&graph);
+            let route = match section {
+                "network" => Some("network"),
+                "power" => Some("power"),
+                "storage" => Some("storage"),
+                "system" => Some("about"),
+                _ => None,
+            };
+            if let Some(route) = route {
+                let b = gtk::Button::with_label(t("Настройки…", "Settings…"));
+                let w = win.downgrade();
+                b.connect_clicked(move |_| {
+                    if let Some(w) = w.upgrade() {
+                        open_settings(&w, route);
+                    }
+                });
+                bar.append(&b);
+            }
+            if section == "storage" {
+                let smart =
+                    gtk::Button::with_label(t("SMART (кэш UDisks2)", "SMART (UDisks2 cache)"));
+                let w = win.downgrade();
+                smart.connect_clicked(move |b| {
+                    let weak = b.downgrade();
+                    b.set_sensitive(false);
+                    let w = w.clone();
+                    gtk::glib::spawn_future_local(async move {
+                        let result =
+                            gtk::gio::spawn_blocking(crate::metrics::catalog::disk_health).await;
+                        if let Some(b) = weak.upgrade() {
+                            b.set_sensitive(true);
+                        }
+                        if let Some(w) = w.upgrade() {
+                            let s = match result {
+                                Ok(Ok(s)) => s,
+                                Ok(Err(e)) => e.to_string(),
+                                Err(_) => t(
+                                    "Не удалось прочитать состояние накопителя",
+                                    "Could not read disk health",
+                                )
+                                .to_owned(),
+                            };
+                            show_text(&w, "SMART", &s);
+                        }
+                    });
+                });
+                bar.append(&smart);
+            }
             let ch = charts.clone();
             let weak = win.downgrade();
             graph.connect_clicked(move |_| {
@@ -246,6 +320,34 @@ impl Workspace {
             .build();
         settings.append(&caption(t("Интервал измерений", "Sampling interval")));
         settings.append(&rate);
+        let repaint = gtk::DropDown::from_strings(&[
+            t("250 мс", "250 ms"),
+            t("500 мс", "500 ms"),
+            t("1 с", "1 s"),
+            t("2 с", "2 s"),
+        ]);
+        repaint.set_selected(prefs.repaint);
+        let label = t("Интервал перерисовки", "Display refresh interval");
+        repaint.update_property(&[gtk::accessible::Property::Label(label)]);
+        settings.append(&caption(label));
+        settings.append(&repaint);
+        let tcp = gtk::CheckButton::with_label(t(
+            "Измерять TCP своих процессов",
+            "Measure own processes’ TCP traffic",
+        ));
+        tcp.set_active(prefs.tcp);
+        settings.append(&tcp);
+        settings.append(&caption(t("Только однозначно связанные TCP-сокеты. UDP, короткие и общие соединения не учитываются. Адреса и аргументы в историю не записываются.","Only attributable TCP sockets. UDP, short-lived and shared sockets are excluded. Addresses and arguments are never saved.")));
+        let drm = gtk::CheckButton::with_label(t(
+            "Измерять DRM-клиенты GPU своих процессов",
+            "Measure own processes’ DRM GPU clients",
+        ));
+        drm.set_active(prefs.drm);
+        settings.append(&drm);
+        settings.append(&caption(t(
+            "Если драйвер не предоставляет счётчики, вместо значения будет прочерк.",
+            "If the driver does not expose a counter, its value is shown as unavailable.",
+        )));
         let nav =
             gtk::CheckButton::with_label(t("Компактная боковая панель", "Compact navigation"));
         compact
@@ -288,16 +390,26 @@ impl Workspace {
             });
         });
         settings.append(&open);
-        stack.add_named(&settings, Some("settings"));
+        settings.append(&caption(t("Клавиатура: Ctrl+F — поиск; Ctrl+Page Up/Down — предыдущий/следующий раздел; F5 — обновить; F8 — пауза; F9 — боковая панель. На графике стрелки перемещают курсор по измерениям.","Keyboard: Ctrl+F searches; Ctrl+Page Up/Down changes page; F5 refreshes; F8 pauses; F9 switches navigation. Focus the chart and use arrow keys to inspect readings.")));
+        let page_scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&settings)
+            .build();
+        stack.add_named(&page_scroll, Some("settings"));
         Self {
             stack,
             title,
             page: Rc::new(Cell::new(Page::Processes)),
             charts,
             record,
+            tcp,
+            drm,
+            repaint,
             days,
             epoch,
             history,
+            last_history: Default::default(),
             sections,
             user_summary,
             services,
@@ -330,6 +442,18 @@ impl Workspace {
     fn apply_search(&self) {
         let q = self.query.borrow();
         match self.page.get() {
+            Page::Performance => self.charts.search(&q),
+            Page::History => {
+                let src = self.last_history.borrow();
+                let text = src
+                    .lines()
+                    .filter(|l| q.is_empty() || l.to_lowercase().contains(q.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if self.history.text().as_str() != text {
+                    self.history.set_text(&text);
+                }
+            }
             Page::Services => self.services.search(&q),
             Page::Startup => self.startup.search(&q),
             Page::Users => self.sessions.search(&q),
@@ -351,7 +475,6 @@ impl Workspace {
         }
     }
     pub fn update(&self, tel: &Telemetry, rows: &[Process], history: Option<&str>) {
-        self.charts.update(tel);
         let mut sections: BTreeMap<&'static str, String> = BTreeMap::new();
         for d in &tel.details {
             let section = if matches!(d.section, "cpu" | "memory") {
@@ -380,6 +503,26 @@ impl Workspace {
                 ));
             }
         }
+        let gpu: Vec<_> = rows
+            .iter()
+            .filter(|p| {
+                p.gpu_busy_pct.is_some_and(|x| x > 0) || p.gpu_vram_bytes.is_some_and(|x| x > 0)
+            })
+            .collect();
+        if !gpu.is_empty() {
+            let section = sections.entry("gpu").or_default();
+            section.push_str(t("\nПроцессы GPU:\n", "\nGPU processes:\n"));
+            for p in gpu {
+                section.push_str(&format!(
+                    "{} · PID {} · GPU {} · VRAM {}\n",
+                    p.name,
+                    p.identity.pid,
+                    p.gpu_busy_pct
+                        .map_or_else(|| "—".into(), |x| format!("{x}%")),
+                    crate::display_values::mem(p.gpu_vram_bytes.map(|v| v / 1024))
+                ));
+            }
+        }
         for (k, label) in &self.sections {
             let s = sections.entry(k).or_insert_with(|| {
                 t(
@@ -398,12 +541,16 @@ impl Workspace {
         *self.latest.borrow_mut() = sections;
         self.apply_search();
         if self.page.get() == Page::Users {
-            let mut grouped: BTreeMap<&str, (usize, u64, u64)> = BTreeMap::new();
+            let mut grouped: BTreeMap<&str, (usize, Option<u32>, Option<u64>)> = BTreeMap::new();
             for p in rows {
                 let e = grouped.entry(&p.user).or_default();
                 e.0 += 1;
-                e.1 += u64::from(p.cpu.unwrap_or_default());
-                e.2 = e.2.saturating_add(p.rss_kib.unwrap_or_default());
+                if let Some(v) = p.cpu {
+                    e.1 = Some(e.1.unwrap_or(0).saturating_add(v));
+                }
+                if let Some(v) = p.rss_kib {
+                    e.2 = Some(e.2.unwrap_or(0).saturating_add(v));
+                }
             }
             let q = self.query.borrow();
             let summary = grouped
@@ -411,10 +558,10 @@ impl Workspace {
                 .filter(|(k, _)| q.is_empty() || k.to_lowercase().contains(q.as_str()))
                 .map(|(n, (c, cpu, ram))| {
                     format!(
-                        "{n}  ·  {c} {}  ·  CPU {:.1}%  ·  RAM {:.1} MiB",
+                        "{n}  ·  {c} {}  ·  CPU {}  ·  RAM {}",
                         t("проц.", "proc."),
-                        cpu as f64 / 10.,
-                        ram as f64 / 1024.
+                        crate::display_values::pct(cpu),
+                        crate::display_values::mem(ram)
                     )
                 })
                 .collect::<Vec<_>>()
@@ -422,9 +569,10 @@ impl Workspace {
             self.user_summary.set_text(&summary);
         }
         if let Some(s) = history
-            && self.history.text().as_str() != s
+            && self.last_history.borrow().as_str() != s
         {
-            self.history.set_text(s);
+            s.clone_into(&mut self.last_history.borrow_mut());
+            self.apply_search();
         }
     }
 }

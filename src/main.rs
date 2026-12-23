@@ -75,6 +75,7 @@ fn main() -> ExitCode {
         | ["dock", "show" | "state" | "cards"]
         | ["dock", "show" | "state" | "cards", _]
         | ["launch" | "pin" | "unpin", _]
+        | ["wallpaper", "stats"]
         | ["config", "get" | "recover"]
         | ["config", "import" | "reset", _]
         | ["config", "set", _]

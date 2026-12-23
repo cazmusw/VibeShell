@@ -42,7 +42,8 @@ impl TabChip {
                 }
             });
         }
-        let close = icon_button("window-close-symbolic", tr("Закрыть вкладку (Ctrl+W)"));
+        let close =
+            crate::live_labels::icon_button("window-close-symbolic", "Закрыть вкладку (Ctrl+W)");
         close.add_css_class("flat");
         close.add_css_class("files-tab-close");
         widget.append(&close);

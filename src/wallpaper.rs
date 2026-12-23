@@ -1,3 +1,5 @@
+#[cfg(feature = "desktop")]
+mod accent;
 use image::{
     AnimationDecoder, DynamicImage, Frames, ImageDecoder, ImageFormat, ImageReader, Limits,
     codecs::{gif::GifDecoder, png::PngDecoder, webp::WebPDecoder},
@@ -32,6 +34,8 @@ pub struct DecoderOptions {
     pub allow_hardware: bool,
     /// Our GTK texture path is SDR. Do not silently flatten HDR when this is off.
     pub tone_map_hdr: bool,
+    /// Keep a tagged Rec.2100 PQ texture; display output is negotiated by GTK/compositor.
+    pub color_managed_pq: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -50,9 +54,15 @@ pub struct Preference {
     /// Keep the source pixel grid; reject over-budget media instead of silently resampling.
     pub native_quality: bool,
     pub independent_video: bool,
+    pub span_displays: bool,
     pub pause_on_battery: bool,
     pub pause_on_power_saver: bool,
     pub show_metrics: bool,
+    pub spectrum_project: Option<PathBuf>,
+    #[serde(skip)]
+    pub live_viewport: Option<(u32, u32)>,
+    #[serde(skip)]
+    pub live_connector: Option<String>,
     pub playlist: Playlist,
     pub decoder: DecoderOptions,
     pub pause_for_fullscreen_elsewhere: bool,
@@ -72,9 +82,13 @@ impl Default for Preference {
             high_quality: false,
             native_quality: false,
             independent_video: false,
+            span_displays: false,
             pause_on_battery: false,
             pause_on_power_saver: false,
             show_metrics: false,
+            spectrum_project: None,
+            live_viewport: None,
+            live_connector: None,
             playlist: Playlist::default(),
             decoder: DecoderOptions::default(),
             pause_for_fullscreen_elsewhere: true,
@@ -137,6 +151,7 @@ impl Settings {
 }
 
 pub struct Frame {
+    pub rec2100_pq: bool,
     pub width: u32,
     pub height: u32,
     pub milliseconds: u32,
@@ -288,6 +303,7 @@ fn animated(frames: Frames<'_>, preview: bool, native: bool) -> io::Result<Vec<F
 
 fn frame(pixels: image::RgbaImage, milliseconds: u32) -> Frame {
     Frame {
+        rec2100_pq: false,
         width: pixels.width(),
         height: pixels.height(),
         milliseconds,
@@ -295,6 +311,7 @@ fn frame(pixels: image::RgbaImage, milliseconds: u32) -> Frame {
     }
 }
 
+pub(crate) mod live;
 mod metrics;
 mod playlist;
 pub use playlist::Playlist;

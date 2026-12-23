@@ -1,5 +1,14 @@
 #[path = "table/columns.rs"]
 mod columns;
+#[path = "table/layout.rs"]
+mod layout;
+#[path = "table/query.rs"]
+mod query;
+#[path = "table/resources.rs"]
+mod resources;
+#[cfg(test)]
+#[path = "table/stress.rs"]
+mod stress;
 use crate::{
     locale::t,
     processes::{self, Identity, Process},
@@ -14,6 +23,7 @@ use std::{
 #[derive(Clone, PartialEq, Eq)]
 pub struct Row {
     pub process: Process,
+    pub resources: resources::Resources,
     pub name: String,
     pub category: &'static str,
     pub aggregate_cpu: Option<u32>,
@@ -49,6 +59,8 @@ pub(super) struct Table {
     grouped: Rc<Cell<bool>>,
     icons: Rc<RefCell<Icons>>,
     predicate: gtk::CustomFilter,
+    pinned: Rc<Cell<Option<Identity>>>,
+    query: Rc<RefCell<String>>,
     filtered: gtk::FilterListModel,
     restore_id: Rc<Cell<Option<Identity>>>,
     extra: Rc<RefCell<HashMap<Identity, String>>>,
@@ -61,9 +73,11 @@ impl Table {
     ) -> Self {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let q = Rc::new(RefCell::new(String::new()));
+        let pinned = Rc::new(Cell::new(None::<Identity>));
         let extra: Rc<RefCell<HashMap<Identity, String>>> = Default::default();
         let filter = gtk::CustomFilter::new({
             let q = q.clone();
+            let pin = pinned.clone();
             let extra = extra.clone();
             let mine = mine.downgrade();
             let f = filters.downgrade();
@@ -74,6 +88,20 @@ impl Table {
                     .borrow::<Row>();
                 let p = &row.process;
                 let q = q.borrow();
+                if let Some(exact) = query::exact(&q) {
+                    return match exact {
+                        query::Exact::Pid(pid) => {
+                            p.identity.pid == pid && pin.get().is_none_or(|id| id == p.identity)
+                        }
+                        query::Exact::Uid(uid) => p.uid == uid,
+                        query::Exact::Unit { system, name } => p
+                            .service
+                            .as_ref()
+                            .is_some_and(|s| s.system == system && s.unit == name),
+                    };
+                }
+                let folded = q.to_lowercase();
+                let q = &folded;
                 let category = f.upgrade().map(|f| f.selected()).unwrap_or_default();
                 (!mine.upgrade().is_some_and(|b| b.is_active()) || p.own)
                     && match category {
@@ -87,12 +115,16 @@ impl Table {
                             p.gpu_busy_pct.unwrap_or_default() > 0
                                 || p.gpu_vram_bytes.unwrap_or_default() > 0
                         }
+                        8 => p.tcp_bps.is_some_and(|(rx, tx)| rx > 0 || tx > 0),
                         _ => true,
                     }
                     && (q.is_empty()
                         || row.name.to_lowercase().contains(q.as_str())
                         || p.name.to_lowercase().contains(q.as_str())
                         || p.user.to_lowercase().contains(q.as_str())
+                        || p.service
+                            .as_ref()
+                            .is_some_and(|s| s.unit.to_lowercase().contains(q.as_str()))
                         || p.identity.pid.to_string().contains(q.as_str())
                         || extra
                             .borrow()
@@ -115,8 +147,16 @@ impl Table {
             }
         });
         let f = filter.downgrade();
+        let query = q.clone();
+        let pin = pinned.clone();
         search.connect_search_changed(move |s| {
-            *q.borrow_mut() = s.text().trim().to_lowercase();
+            let val = s.text().trim().to_owned();
+            if let Some(want) = pin.get()
+                && query::exact(&val) != Some(query::Exact::Pid(want.pid))
+            {
+                pin.set(None);
+            }
+            *q.borrow_mut() = val;
             if let Some(f) = f.upgrade() {
                 f.changed(gtk::FilterChange::Different);
             }
@@ -124,6 +164,7 @@ impl Table {
         let view = gtk::ColumnView::new(None::<gtk::SingleSelection>);
         view.set_reorderable(true);
         columns::install(&view);
+        layout::install(&view);
         let sorted = gtk::SortListModel::new(Some(filtered.clone()), None::<gtk::Sorter>);
         let selection = gtk::SingleSelection::new(None::<gio::ListModel>);
         selection.set_autoselect(false);
@@ -158,10 +199,26 @@ impl Table {
             grouped: Rc::new(Cell::new(true)),
             icons: Default::default(),
             predicate: filter,
+            pinned,
+            query,
             filtered,
             restore_id,
             extra,
         }
+    }
+    pub fn snapshot(&self) -> Vec<Process> {
+        self.raw.borrow().clone()
+    }
+    pub fn pin_process(&self, id: Identity) -> bool {
+        if self.raw.borrow().iter().all(|p| p.identity != id) {
+            return false;
+        }
+        *self.query.borrow_mut() = format!("pid:{}", id.pid);
+        self.pinned.set(Some(id));
+        self.restore_id.set(Some(id));
+        self.predicate.changed(gtk::FilterChange::Different);
+        restore_selection(&self.selection, id);
+        true
     }
     pub fn set_grouped(&self, v: bool) {
         if self.grouped.replace(v) == v {
@@ -192,7 +249,7 @@ impl Table {
         }
     }
     pub fn columns_menu(&self) -> gtk::MenuButton {
-        columns::chooser(&self.view)
+        layout::chooser(&self.view)
     }
     pub fn update(&self, after: &[Process], icons: Option<Icons>) {
         if let Some(icons) = icons {
@@ -267,6 +324,7 @@ impl Table {
         };
         let make = |p: &Process| Row {
             process: p.clone(),
+            resources: resources::Resources::one(p),
             name: p.name.clone(),
             category: category(p, p.app_scope.is_some() || get(p).is_some()),
             aggregate_cpu: p.cpu,
@@ -276,26 +334,29 @@ impl Table {
             members: 1,
             nested: false,
         };
-        let after = if !self.grouped.get() {
+        let after = if !self.grouped.get() || !self.query.borrow().is_empty() {
             raw.iter().map(make).collect::<Vec<_>>()
         } else {
             let by_id = raw
                 .iter()
                 .map(|p| (p.identity, p))
                 .collect::<HashMap<_, _>>();
-            let mut groups = processes::groups(&raw);
-            groups.sort_by(|a, b| {
-                b.cpu
-                    .cmp(&a.cpu)
-                    .then_with(|| a.name.cmp(&b.name))
-                    .then_with(|| a.root.pid.cmp(&b.root.pid))
-            });
+            let groups = processes::groups(&raw);
+            let ordering = columns::grouped_sort(&self.view);
+            let cmp = |a: &Row, b: &Row| {
+                let v = ordering.map_or_else(
+                    || b.aggregate_cpu.cmp(&a.aggregate_cpu),
+                    |(f, desc)| if desc { f(b, a) } else { f(a, b) },
+                );
+                v.then_with(|| a.process.name.cmp(&b.process.name))
+                    .then_with(|| a.process.identity.pid.cmp(&b.process.identity.pid))
+            };
             let existing = groups.iter().map(|g| g.root).collect::<HashSet<_>>();
             self.expanded
                 .borrow_mut()
                 .retain(|id| existing.contains(id));
             let exp = self.expanded.borrow();
-            let mut out = Vec::new();
+            let mut blocks = Vec::with_capacity(groups.len());
             for g in groups {
                 let Some(p) = by_id.get(&g.root).copied() else {
                     continue;
@@ -304,6 +365,9 @@ impl Table {
                 row.aggregate_cpu = g.cpu;
                 row.aggregate_ram = g.rss_kib;
                 row.members = g.members.len();
+                row.resources = resources::Resources::group(
+                    g.members.iter().filter_map(|id| by_id.get(id).copied()),
+                );
                 if row.members > 1 {
                     row.name = format!(
                         "{} {} ({})",
@@ -312,7 +376,7 @@ impl Table {
                         row.members
                     );
                 }
-                out.push(row);
+                let mut children = Vec::new();
                 if exp.contains(&g.root) {
                     for id in &g.members {
                         if id == &g.root {
@@ -323,12 +387,18 @@ impl Table {
                             r.group = g.root;
                             r.nested = true;
                             r.name = format!("    {}", p.name);
-                            out.push(r);
+                            children.push(r);
                         }
                     }
                 }
+                children.sort_by(&cmp);
+                blocks.push((row, children));
             }
-            out
+            blocks.sort_by(|a, b| cmp(&a.0, &b.0));
+            blocks
+                .into_iter()
+                .flat_map(|(root, children)| std::iter::once(root).chain(children))
+                .collect()
         };
         let mut before = self.shown.borrow_mut();
         let Some(patch) = changed_rows(&before, &after) else {

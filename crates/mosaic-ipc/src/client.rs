@@ -103,6 +103,10 @@ pub fn cli(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             let info: DockInfo = proxy.call("GetDockStateForOutput", &(*output,))?;
             print!("{}", toml::to_string(&info)?);
         }
+        ["wallpaper", "stats"] => {
+            let text: String = proxy.call("GetWallpaperRuntime", &())?;
+            print!("{text}");
+        }
         ["config", "recover"] => {
             let (_, text): (u64, String) = proxy.call("RecoverConfig", &())?;
             print!("{text}");

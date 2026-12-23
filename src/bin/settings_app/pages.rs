@@ -75,6 +75,7 @@ impl Center {
             self.field(f, focus == Some(f.key));
         }
         let t = |a: &'static str, b: &'static str| self.t(a, b);
+        self.extended_page(p.id);
         match p.id {
             "display" => {
                 self.displays();
@@ -324,7 +325,6 @@ impl Center {
                 "loginctl",
                 &["list-sessions", "--no-legend"],
             ),
-            "language" => self.language(),
             "motion" => {
                 self.desktop_boolean(
                     "org.gnome.desktop.a11y.interface",
@@ -358,7 +358,7 @@ impl Center {
             }
         });
     }
-    fn open_action(
+    pub(super) fn open_action(
         self: &Rc<Self>,
         label: &str,
         name: &'static str,
@@ -396,7 +396,7 @@ impl Center {
             }
         });
     }
-    fn report_action(
+    pub(super) fn report_action(
         self: &Rc<Self>,
         label: &str,
         name: &'static str,
@@ -439,8 +439,17 @@ impl Center {
             });
         });
     }
-    fn defaults(self: &Rc<Self>) {
+    pub(super) fn defaults(self: &Rc<Self>) {
         for (mime, name) in [
+            (
+                "x-scheme-handler/https",
+                self.t("Ссылки HTTPS", "HTTPS links"),
+            ),
+            ("x-scheme-handler/http", self.t("Ссылки HTTP", "HTTP links")),
+            (
+                "x-scheme-handler/mailto",
+                self.t("Ссылки электронной почты", "Email links"),
+            ),
             ("text/html", self.t("HTML-документы", "HTML documents")),
             ("application/pdf", self.t("Документы PDF", "PDF documents")),
             ("image/png", self.t("Изображения PNG", "PNG images")),
@@ -518,38 +527,17 @@ impl Center {
             });
         }
     }
-    fn language(self: &Rc<Self>) {
-        let row = widgets::card(
-            self.t("Язык центра настроек", "Settings display language"),
-            self.t(
-                "Изменение применяется при следующем запуске центра настроек.",
-                "Takes effect the next time Settings starts.",
-            ),
-        );
-        let d = gtk::DropDown::from_strings(&["Русский", "English"]);
-        d.set_selected(u32::from(self.en.get()));
-        row.append(&d);
-        let weak = Rc::downgrade(self);
-        d.connect_selected_notify(move |d| {
-            if let Some(s) = weak.upgrade() {
-                let lang = if d.selected() == 1 { "en" } else { "ru" };
-                match system::set_language(lang) {
-                    Ok(()) => s.status(s.t(
-                        "Язык сохранён. Откройте настройки заново.",
-                        "Language saved. Reopen Settings to apply.",
-                    )),
-                    Err(e) => s.status(&e.to_string()),
-                }
-            }
-        });
-        self.items.append(&row);
-    }
-    fn gsettings(&self, sch: &str, key: &str, label: &str) -> Option<(gio::Settings, gtk::Box)> {
+    pub(super) fn gsettings(
+        &self,
+        sch: &str,
+        key: &str,
+        label: &str,
+    ) -> Option<(gio::Settings, gtk::Box)> {
         let row=widgets::card(label,self.t("Изменяет параметр выбранной схемы рабочего стола для приложений, которые её поддерживают.","Changes the desktop setting for applications that support this schema."));
         self.items.append(&row);
-        let schema = gio::SettingsSchemaSource::default()
-            .and_then(|src| src.lookup(sch, true))
-            .filter(|s| s.has_key(key));
+        row.set_widget_name(&format!("system:{sch}:{key}:fallback"));
+        row.set_focusable(true);
+        let schema = super::catalog::available_schema(sch, key);
         let Some(schema) = schema else {
             row.append(&widgets::text(
                 self.t(
@@ -565,11 +553,12 @@ impl Center {
             row,
         ))
     }
-    fn desktop_pref(self: &Rc<Self>, schema: &str, key: &'static str, label: &str) {
+    pub(super) fn desktop_pref(self: &Rc<Self>, schema: &str, key: &'static str, label: &str) {
         let Some((s, row)) = self.gsettings(schema, key, label) else {
             return;
         };
         let entry = gtk::Entry::new();
+        entry.set_widget_name(&format!("system:{schema}:{key}"));
         entry.set_text(&s.string(key));
         entry.set_max_length(256);
         entry.update_property(&[gtk::accessible::Property::Label(label)]);
@@ -578,10 +567,11 @@ impl Center {
         b.set_sensitive(s.is_writable(key));
         row.append(&b);
         let w = Rc::downgrade(self);
+        let empty_ok = schema.starts_with("org.gnome.system.proxy");
         b.connect_clicked(move |_| {
             if let Some(c) = w.upgrade() {
                 let v = entry.text();
-                if !v.trim().is_empty() {
+                if !v.trim().is_empty() || empty_ok {
                     match s.set_string(key, &v) {
                         Ok(()) => c.status(c.t("Сохранено.", "Saved.")),
                         Err(e) => c.status(&e.to_string()),
@@ -590,11 +580,12 @@ impl Center {
             }
         });
     }
-    fn desktop_boolean(self: &Rc<Self>, schema: &str, key: &'static str, label: &str) {
+    pub(super) fn desktop_boolean(self: &Rc<Self>, schema: &str, key: &'static str, label: &str) {
         let Some((s, row)) = self.gsettings(schema, key, label) else {
             return;
         };
         let w = gtk::Switch::new();
+        w.set_widget_name(&format!("system:{schema}:{key}"));
         w.set_halign(gtk::Align::Start);
         w.set_active(s.boolean(key));
         w.set_sensitive(s.is_writable(key));

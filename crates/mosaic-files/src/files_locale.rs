@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::{
     collections::HashMap,
     fs,
@@ -86,8 +87,25 @@ pub fn initialize(path: &Path) {
     LANGUAGE.get_or_init(|| Language::load(path));
 }
 
+static SHARED: AtomicU8 = AtomicU8::new(0);
+/// Desktop host supplies the resolved central setting; file-ui remains an independent library.
+pub fn set_language_override(english: Option<bool>) {
+    SHARED.store(
+        match english {
+            Some(true) => 2,
+            Some(false) => 1,
+            None => 0,
+        },
+        Ordering::Release,
+    );
+}
+
 pub fn current() -> Language {
-    LANGUAGE.get().copied().unwrap_or_default()
+    match SHARED.load(Ordering::Acquire) {
+        2 => Language::English,
+        1 => Language::Russian,
+        _ => LANGUAGE.get().copied().unwrap_or_default(),
+    }
 }
 
 pub fn tr(source: &str) -> &str {

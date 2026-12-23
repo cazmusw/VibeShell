@@ -46,9 +46,9 @@ impl Browser {
         let places = gtk::Box::new(gtk::Orientation::Vertical, 3);
         places.add_css_class("files-places");
         let user_home = home();
-        sidebar.row(
+        sidebar.static_row(
             &places,
-            tr("Главная"),
+            "Главная",
             "go-home-symbolic",
             &Page::Home.location(),
             Kind::Location,
@@ -73,9 +73,9 @@ impl Browser {
                 if info.is_ok_and(|i| i.file_type() == gio::FileType::Directory)
                     && let Some(slot) = slot.upgrade()
                 {
-                    sidebar.row(
+                    sidebar.static_row(
                         &slot,
-                        tr("Галерея"),
+                        "Галерея",
                         "image-x-generic-symbolic",
                         &file,
                         Kind::Gallery,
@@ -84,10 +84,10 @@ impl Browser {
                 }
             });
         }
-        let folders = section(&places, tr("Личные папки"));
-        sidebar.row(
+        let folders = section(&places, "Личные папки");
+        sidebar.static_row(
             &folders,
-            tr("Домашний каталог"),
+            "Домашний каталог",
             "user-home-symbolic",
             &user_home,
             Kind::Folder,
@@ -129,16 +129,16 @@ impl Browser {
                 && let file = gio::File::for_path(path)
                 && seen.insert(file.uri())
             {
-                sidebar.row(&folders, tr(label), icon, &file, Kind::Folder);
+                sidebar.static_row(&folders, label, icon, &file, Kind::Folder);
             }
         }
-        let favorites = section(&places, tr("Закреплённые"));
+        let favorites = section(&places, "Закреплённые");
         favorites.append(pinned);
         sidebar.bind_pins(pinned, &favorites);
-        let system = section(&places, tr("Система"));
-        sidebar.row(
+        let system = section(&places, "Система");
+        sidebar.static_row(
             &system,
-            tr("Этот компьютер"),
+            "Этот компьютер",
             "computer-symbolic",
             &Page::Computer.location(),
             Kind::Location,
@@ -146,9 +146,9 @@ impl Browser {
         let drives = gtk::Box::new(gtk::Orientation::Vertical, 1);
         sidebar.mounts(&drives);
         system.append(&drives);
-        sidebar.row(
+        sidebar.static_row(
             &system,
-            tr("Корзина"),
+            "Корзина",
             "user-trash-symbolic",
             &gio::File::for_uri(trash::URI),
             Kind::Location,
@@ -217,11 +217,12 @@ impl Browser {
     }
 }
 
-fn section(parent: &gtk::Box, name: &str) -> gtk::Box {
+fn section(parent: &gtk::Box, name: &'static str) -> gtk::Box {
     let title = gtk::Label::builder()
-        .label(name)
+        .label(tr(name))
         .accessible_role(gtk::AccessibleRole::Heading)
         .build();
+    crate::live_labels::label(&title, name);
     title.set_xalign(0.0);
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     title.add_css_class("files-places-heading");

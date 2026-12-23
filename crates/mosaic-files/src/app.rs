@@ -30,6 +30,11 @@ pub(super) fn run() -> glib::ExitCode {
                 gtk::IconTheme::for_display(&display).add_search_path(icons);
             }
             mosaic_design::install(app);
+            crate::locale::set_language_override(mosaic_design::language_override());
+            mosaic_design::on_language_changed(|| {
+                crate::locale::set_language_override(mosaic_design::language_override());
+                crate::live_labels::refresh();
+            });
             let provider = gtk::CssProvider::new();
             provider.load_from_string(include_str!("style.css"));
             gtk::style_context_add_provider_for_display(

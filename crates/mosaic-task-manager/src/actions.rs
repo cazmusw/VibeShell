@@ -10,6 +10,8 @@ use gtk::{gio, glib, prelude::*};
 pub enum Op {
     Details,
     CopyPid,
+    Service,
+    Gpu,
     CopyCommand,
     Folder,
     OpenFiles,
@@ -25,6 +27,8 @@ pub enum Op {
 pub fn name(op: Op) -> &'static str {
     match op {
         Op::Details => t("Свойства", "Properties"),
+        Op::Gpu => t("Клиенты GPU и видеопамять", "GPU clients and memory"),
+        Op::Service => t("Перейти к службе", "Go to service"),
         Op::CopyPid => t("Копировать PID", "Copy PID"),
         Op::CopyCommand => t("Копировать командную строку", "Copy command line"),
         Op::Folder => t("Открыть расположение", "Open file location"),
@@ -45,7 +49,8 @@ pub fn name(op: Op) -> &'static str {
 pub fn available(op: Op, p: &Process) -> bool {
     match op {
         Op::Pause | Op::Resume | Op::Terminate | Op::Kill | Op::Tree => p.can_terminate,
-        Op::CopyCommand | Op::Environment => p.own,
+        Op::CopyCommand | Op::Environment | Op::Gpu => p.own,
+        Op::Service => p.service.is_some(),
         _ => true,
     }
 }
@@ -60,6 +65,24 @@ pub fn invoke(win: &gtk::ApplicationWindow, p: &Process, op: Op) {
         let title = name(op);
         let err = |e: String| show_text(&w, t("Действие не выполнено", "Action failed"), &e);
         match op {
+            Op::Gpu => match gio::spawn_blocking(move || processes::gpu_details(id)).await {
+                Ok(Ok(text)) => show_text(&w, title, &text),
+                Ok(Err(e)) => err(e.to_string()),
+                Err(_) => err(t("Данные GPU недоступны", "GPU details unavailable").into()),
+            },
+            Op::Service => {
+                match gio::spawn_blocking(move || processes::confirmed_service(id)).await {
+                    Ok(Ok(s)) => gio::prelude::ActionGroupExt::activate_action(
+                        &w,
+                        "related-service",
+                        Some(&(s.system, s.unit).to_variant()),
+                    ),
+                    Ok(Err(e)) => err(e.to_string()),
+                    Err(_) => {
+                        err(t("Не удалось определить службу", "Unable to identify service").into())
+                    }
+                }
+            }
             Op::CopyPid => w.clipboard().set_text(&id.pid.to_string()),
             Op::Details | Op::CopyCommand | Op::Folder => {
                 let details = gio::spawn_blocking(move || processes::properties(id)).await;
@@ -131,7 +154,11 @@ pub fn invoke(win: &gtk::ApplicationWindow, p: &Process, op: Op) {
                                 .unwrap_or_else(|| "—".into()),
                             d.cgroup.unwrap_or_else(|| "—".into())
                         );
-                        show_text(&w, &p.name, &text);
+                        let note = t(
+                            "Nice и список CPU можно задать при запуске новой задачи. Для этого работающего PID изменение недоступно без риска подмены процесса.",
+                            "Nice and CPU affinity can be set when launching a new task. This running PID cannot be changed without risking PID reuse.",
+                        );
+                        show_text(&w, &p.name, &format!("{text}\n\n{note}"));
                     }
                 }
             }

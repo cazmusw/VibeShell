@@ -1,4 +1,7 @@
+pub mod inventory;
 pub mod library;
+pub mod properties;
+pub mod transfers;
 pub mod workshop;
 
 use super::video::is_video;
@@ -28,6 +31,8 @@ pub struct Project {
 pub enum ProjectKind {
     Image,
     Video,
+    Scene,
+    Web,
     ScenePreview,
     WebPreview,
 }
@@ -37,6 +42,8 @@ impl ProjectKind {
         match self {
             Self::Image => "Изображение",
             Self::Video => "Видео",
+            Self::Web => "Веб-проект",
+            Self::Scene => "Сцена",
             Self::ScenePreview => "Эскиз сцены",
             Self::WebPreview => "Эскиз веб-проекта",
         }
@@ -55,6 +62,9 @@ struct Manifest {
 }
 
 pub fn load_project(manifest: &Path) -> io::Result<Project> {
+    inspect_project(manifest).map(|p| p.0)
+}
+fn inspect_project(manifest: &Path) -> io::Result<(Project, Option<String>)> {
     let manifest = manifest.canonicalize()?;
     let directory = manifest.parent().ok_or_else(invalid_path)?;
     let bytes = read_regular(&manifest, MANIFEST_LIMIT)?;
@@ -67,17 +77,34 @@ pub fn load_project(manifest: &Path) -> io::Result<Project> {
         Some(kind) if kind.eq_ignore_ascii_case("web") => ProjectKind::WebPreview,
         _ => {
             return Err(io::Error::other(
-                "Поддерживаются видео и эскизы сцен и веб-проектов",
+                "Неизвестный тип проекта или недоверенное исполняемое приложение",
             ));
         }
     };
-    let source = if kind == ProjectKind::Video {
+    let mut kind = kind;
+    let live = if matches!(kind, ProjectKind::WebPreview | ProjectKind::ScenePreview) {
+        Some(super::live::classify(&manifest))
+    } else {
+        None
+    };
+    if let Some(Ok(actual @ (ProjectKind::Web | ProjectKind::Scene))) = live.as_ref() {
+        kind = *actual
+    }
+    let source = if matches!(kind, ProjectKind::Web | ProjectKind::Scene) {
+        manifest.clone()
+    } else if kind == ProjectKind::Video {
         resolve_source(directory, parsed.file.as_deref(), is_video).map_err(|_| {
             io::Error::other("В проекте нет доступного видео поддерживаемого формата")
         })?
     } else {
         resolve_source(directory, parsed.preview.as_deref(), is_preview).map_err(|_| {
-            io::Error::other("В проекте нет доступного эскиза GIF, PNG, JPEG или WebP")
+            io::Error::other(format!(
+                "{}; в проекте нет доступного эскиза",
+                live.as_ref()
+                    .and_then(|r| r.as_ref().err())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "Проект не поддерживается".into())
+            ))
         })?
     };
     let title: String = parsed
@@ -101,11 +128,14 @@ pub fn load_project(manifest: &Path) -> io::Result<Project> {
     } else {
         title.to_owned()
     };
-    Ok(Project {
-        title,
-        source,
-        kind,
-    })
+    Ok((
+        Project {
+            title,
+            source,
+            kind,
+        },
+        live.and_then(Result::err).map(|e| e.to_string()),
+    ))
 }
 
 fn resolve_source(
@@ -136,7 +166,7 @@ fn is_preview(path: &Path) -> bool {
         .is_some_and(|extension| {
             matches!(
                 extension.to_ascii_lowercase().as_str(),
-                "gif" | "jpg" | "jpeg" | "png" | "apng" | "webp"
+                "gif" | "jpg" | "jpeg" | "png" | "apng" | "webp" | "avif"
             )
         })
 }
@@ -145,6 +175,10 @@ fn invalid_path() -> io::Error {
     io::Error::other("Файл обоев должен находиться внутри папки проекта")
 }
 
+pub(super) fn read_preset_text(path: &Path) -> io::Result<String> {
+    let bytes = read_regular(path, 256 * 1024)?;
+    String::from_utf8(bytes).map_err(io::Error::other)
+}
 fn read_regular(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let descriptor = open(
         path,

@@ -19,9 +19,22 @@ pub struct Usage {
     pub peak: u64,
     pub bytes: u64,
     pub io_valid: bool,
+    pub tcp_bytes: Option<(u64, u64)>,
     pub cpu_valid: bool,
     pub gpu_sum: f64,
     pub gpu_weight: f64,
+}
+#[derive(Clone, Copy)]
+struct Counters {
+    ticks: u64,
+    io: Option<(u64, u64)>,
+    tcp: Option<(u64, u64)>,
+}
+fn net_add(lhs: Option<(u64, u64)>, rhs: Option<(u64, u64)>) -> Option<(u64, u64)> {
+    match (lhs, rhs) {
+        (Some((a, b)), Some((c, d))) => Some((a.saturating_add(c), b.saturating_add(d))),
+        (v, None) | (None, v) => v,
+    }
 }
 #[derive(Default)]
 pub struct Recorder {
@@ -30,7 +43,7 @@ pub struct Recorder {
     saved: Option<Instant>,
     ready: bool,
     epoch: u64,
-    previous: HashMap<Identity, (u64, Option<(u64, u64)>)>,
+    previous: HashMap<Identity, Counters>,
 }
 fn path() -> PathBuf {
     std::env::var_os("XDG_STATE_HOME")
@@ -89,7 +102,16 @@ impl Recorder {
             &mut self.previous,
             rows.iter()
                 .filter(|p| p.own)
-                .map(|p| (p.identity, (p.ticks, p.io)))
+                .map(|p| {
+                    (
+                        p.identity,
+                        Counters {
+                            ticks: p.ticks,
+                            io: p.io,
+                            tcp: p.tcp_observed_bytes,
+                        },
+                    )
+                })
                 .collect(),
         );
         if dt == 0. || dt > 12. {
@@ -101,10 +123,16 @@ impl Recorder {
             ram: Option<u64>,
             io: Option<u64>,
             gpu: Option<u32>,
+            tcp: Option<(u64, u64)>,
         }
         let mut current: BTreeMap<&str, Sample> = BTreeMap::new();
         for p in rows.iter().filter(|p| p.own) {
-            let Some(&(was, was_io)) = previous.get(&p.identity) else {
+            let Some(&Counters {
+                ticks: was,
+                io: was_io,
+                tcp: was_tcp,
+            }) = previous.get(&p.identity)
+            else {
                 continue;
             };
             let x = current.entry(p.name.as_str()).or_default();
@@ -122,6 +150,9 @@ impl Recorder {
             {
                 x.io = Some(x.io.unwrap_or(0).saturating_add(n));
             }
+            if let Some(((rx, tx), (a, b))) = p.tcp_observed_bytes.zip(was_tcp) {
+                x.tcp = net_add(x.tcp, rx.checked_sub(a).zip(tx.checked_sub(b)));
+            }
             if let Some(g) = p.gpu_busy_pct {
                 x.gpu = Some(x.gpu.unwrap_or(0).max(g));
             }
@@ -134,6 +165,7 @@ impl Recorder {
                 ram,
                 io,
                 gpu,
+                tcp,
             },
         ) in current
         {
@@ -144,6 +176,7 @@ impl Recorder {
             }
             let v = self.rows.entry((today, name.to_owned())).or_default();
             v.seconds += dt;
+            v.tcp_bytes = net_add(v.tcp_bytes, tcp);
             if let Some((ticks, hz)) = ticks.zip(hz) {
                 v.cpu_seconds += ticks as f64 / hz as f64;
                 v.cpu_valid = true;
@@ -180,6 +213,7 @@ impl Recorder {
             }
             let x = map.entry(name).or_default();
             x.seconds += u.seconds;
+            x.tcp_bytes = net_add(x.tcp_bytes, u.tcp_bytes);
             x.cpu_seconds += u.cpu_seconds;
             x.rss_sum += u.rss_sum;
             x.rss_weight += u.rss_weight;
@@ -200,7 +234,7 @@ impl Recorder {
             .take(500)
             .map(|(name, v)| {
                 format!(
-                    "{name}  ·  {:.0} {}  ·  CPU {}  ·  {} {}  ·  {} {}  ·  I/O {}  ·  GPU {}",
+                    "{name}  ·  {:.0} {}  ·  CPU {}  ·  {} {}  ·  {} {}  ·  I/O {}  ·  GPU {}  ·  TCP {}",
                     v.seconds,
                     t("с", "s"),
                     if v.cpu_valid {
@@ -229,7 +263,7 @@ impl Recorder {
                         format!("{:.1}%", v.gpu_sum / v.gpu_weight)
                     } else {
                         "—".into()
-                    }
+                    }, v.tcp_bytes.map_or_else(|| "—".into(), |(rx,tx)|format!("↓ {} ↑ {}",super::quick::fmt(rx as f64,"B"),super::quick::fmt(tx as f64,"B")))
                 )
             })
             .collect::<Vec<_>>()
@@ -257,7 +291,7 @@ fn persist(path: &Path, rows: &BTreeMap<(u64, String), Usage>) -> std::io::Resul
             let name = n.replace(['\n', '\r', '\t'], " ");
             writeln!(
                 out,
-                "{d}\t{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{d}\t{name}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                 v.seconds,
                 v.cpu_seconds,
                 v.rss_sum,
@@ -267,7 +301,9 @@ fn persist(path: &Path, rows: &BTreeMap<(u64, String), Usage>) -> std::io::Resul
                 v.io_valid,
                 v.cpu_valid,
                 v.gpu_sum,
-                v.gpu_weight
+                v.gpu_weight,
+                v.tcp_bytes.map(|v| v.0.to_string()).unwrap_or_default(),
+                v.tcp_bytes.map(|v| v.1.to_string()).unwrap_or_default()
             )?;
         }
         out.sync_all()?;
@@ -286,7 +322,7 @@ fn load(path: &Path) -> std::io::Result<BTreeMap<(u64, String), Usage>> {
     let mut result = BTreeMap::new();
     for line in text.lines().take(16_384) {
         let p = line.split('\t').collect::<Vec<_>>();
-        if p.len() != 12 || p[1].len() > 180 {
+        if !matches!(p.len(), 12 | 14) || p[1].len() > 180 {
             continue;
         }
         if let (
@@ -316,6 +352,10 @@ fn load(path: &Path) -> std::io::Result<BTreeMap<(u64, String), Usage>> {
                     peak,
                     bytes,
                     io_valid: p[8] == "true",
+                    tcp_bytes: p
+                        .get(12)
+                        .and_then(|v| v.parse().ok())
+                        .zip(p.get(13).and_then(|v| v.parse().ok())),
                     cpu_valid: p[9] == "true",
                     gpu_sum: p[10].parse().unwrap_or_default(),
                     gpu_weight: p[11].parse().unwrap_or_default(),

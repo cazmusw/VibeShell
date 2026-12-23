@@ -4,7 +4,7 @@ impl Dock {
     pub fn info(&self) -> crate::ipc::DockInfo {
         let m = self.0.model.borrow();
         crate::ipc::DockInfo {
-            visible: m.visible && self.0.available.get(),
+            visible: self.0.config.borrow().enabled && m.visible && self.0.available.get(),
             auto_hide: m.enabled,
             icon_size: self.0.actual_size.get(),
             reduced_motion: self.0.reduced.get(),

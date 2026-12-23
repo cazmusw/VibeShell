@@ -1,5 +1,7 @@
 #[path = "window/header.rs"]
 mod header;
+#[path = "window/related.rs"]
+mod related;
 #[path = "window/toolbar.rs"]
 mod toolbar;
 use crate::{
@@ -14,6 +16,18 @@ use crate::{
     },
 };
 use gtk::{glib, prelude::*};
+pub(super) fn install_style() {
+    let Some(display) = gtk::gdk::Display::default() else {
+        return;
+    };
+    let provider = gtk::CssProvider::new();
+    provider.load_from_string(include_str!("style.css"));
+    gtk::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+    );
+}
 pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
@@ -23,13 +37,7 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
         .build();
     window.add_css_class("tasks");
     window.add_css_class("mosaic-surface");
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(include_str!("style.css"));
-    gtk::style_context_add_provider_for_display(
-        &gtk::prelude::WidgetExt::display(&window),
-        &provider,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-    );
+
     let search = header::install(&window);
     let layout = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let nav = Nav::new();
@@ -52,6 +60,7 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
         t("RAM ≥ 512 МиБ", "RAM ≥ 512 MiB"),
         t("Активность диска", "Active disk I/O"),
         t("Активность GPU", "GPU activity"),
+        t("Активность TCP", "Active TCP traffic"),
     ]);
     filter.update_property(&[gtk::accessible::Property::Label(t(
         "Фильтр процессов",
@@ -59,6 +68,15 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     ))]);
     opts.append(&filter);
     let table = Table::new(&mine, &search, &filter);
+    if let Some(sorter) = table.view.sorter() {
+        let tab = table.clone();
+        let id = std::cell::RefCell::new(Some(sorter.connect_changed(move |_, _| tab.rebuild())));
+        window.connect_destroy(move |_| {
+            if let Some(id) = id.take() {
+                sorter.disconnect(id);
+            }
+        });
+    }
     opts.append(&table.columns_menu());
     let extra = gtk::CheckButton::with_label(t("Аргументы и пути", "Arguments and paths"));
     extra.set_tooltip_text(Some(t("Индексировать аргументы, службу и путь своих процессов для поиска в памяти. Не сохраняется.","Index own processes’ arguments, unit and executable path in memory. Never saved.")));
@@ -76,6 +94,20 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
         pause,
         refresh,
     } = toolbar::Toolbar::append_to(&global, &window);
+    let paused = gtk::gio::SimpleAction::new_stateful("paused", None, &false.to_variant());
+    let p = pause.downgrade();
+    paused.connect_activate(move |_, _| {
+        if let Some(b) = p.upgrade() {
+            b.set_active(!b.is_active());
+        }
+    });
+    let a = paused.downgrade();
+    pause.connect_toggled(move |b| {
+        if let Some(a) = a.upgrade() {
+            a.set_state(&b.is_active().to_variant());
+        }
+    });
+    window.add_action(&paused);
     speed.set_selected(prefs.interval);
     nav.compact.set_active(prefs.compact);
     let work = Workspace::new(&window, &process, prefs, &speed, &nav.compact, &refresh);
@@ -96,6 +128,7 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
         let workspace = work.clone();
         let table = table.clone();
         let weak = search.downgrade();
+        let refresh = refresh.downgrade();
         b.connect_toggled(move |b| {
             if b.is_active() {
                 if let Some(s) = weak.upgrade() {
@@ -103,6 +136,11 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
                 }
                 table.set_grouped(p != Page::Details);
                 workspace.navigate(p);
+                if matches!(p, Page::History | Page::Users)
+                    && let Some(b) = refresh.upgrade()
+                {
+                    b.emit_clicked();
+                }
                 if matches!(p, Page::Processes | Page::Details) {
                     table.rebuild();
                 }
@@ -130,10 +168,14 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
         }
     });
     window.add_action(&action);
+    related::install(&window, &work, &search, &table);
     let weak = window.downgrade();
     let speed2 = speed.downgrade();
     let compact = nav.compact.downgrade();
     let record = work.record.downgrade();
+    let tcp = work.tcp.downgrade();
+    let drm = work.drm.downgrade();
+    let repaint = work.repaint.downgrade();
     let persist = move || {
         if let (Some(s), Some(c), Some(r)) = (speed2.upgrade(), compact.upgrade(), record.upgrade())
         {
@@ -141,6 +183,9 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
                 interval: s.selected(),
                 compact: c.is_active(),
                 remember: r.is_active(),
+                tcp: tcp.upgrade().is_some_and(|b| b.is_active()),
+                drm: drm.upgrade().is_some_and(|b| b.is_active()),
+                repaint: repaint.upgrade().map_or(1, |b| b.selected()),
             };
             if let Err(err) = p.save()
                 && let Some(win) = weak.upgrade()
@@ -158,6 +203,24 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     let save = persist.clone();
     nav.compact.connect_toggled(move |_| save());
     let wake = refresh.downgrade();
+    let save = persist.clone();
+    let w = refresh.downgrade();
+    work.tcp.connect_toggled(move |_| {
+        save();
+        if let Some(b) = w.upgrade() {
+            b.emit_clicked();
+        }
+    });
+    let save = persist.clone();
+    let w = refresh.downgrade();
+    work.drm.connect_toggled(move |_| {
+        save();
+        if let Some(b) = w.upgrade() {
+            b.emit_clicked();
+        }
+    });
+    let save = persist.clone();
+    work.repaint.connect_selected_notify(move |_| save());
     work.record.connect_toggled(move |_| {
         persist();
         if let Some(w) = wake.upgrade() {
@@ -171,13 +234,47 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
         }
     });
     let workspace = work.clone();
-    search.connect_search_changed(move |s| workspace.search(&s.text()));
+    let tab = table.clone();
+    search.connect_search_changed(move |s| {
+        workspace.search(&s.text());
+        if matches!(workspace.page.get(), Page::Processes | Page::Details) {
+            tab.rebuild();
+        }
+    });
     let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = refresh.downgrade();
     let q = search.downgrade();
     let n = nav.compact.downgrade();
+    let pause_key = pause.downgrade();
+    let navigation = window.downgrade();
+    let current = work.page.clone();
     keys.connect_key_pressed(move |_, k, _, state| {
-        if k == gtk::gdk::Key::F5 {
+        if k == gtk::gdk::Key::F8 {
+            if let Some(b) = pause_key.upgrade() {
+                b.set_active(!b.is_active());
+            }
+        } else if state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+            && matches!(k, gtk::gdk::Key::Page_Up | gtk::gdk::Key::Page_Down)
+        {
+            if let (Some(w), Some(at)) = (
+                navigation.upgrade(),
+                Page::ALL.iter().position(|p| *p == current.get()),
+            ) {
+                let count = Page::ALL.len();
+                let delta = if k == gtk::gdk::Key::Page_Up {
+                    count - 1
+                } else {
+                    1
+                };
+                let key = Page::ALL[(at + delta) % count].meta().0;
+                gtk::gio::prelude::ActionGroupExt::activate_action(
+                    &w,
+                    "page",
+                    Some(&key.to_variant()),
+                );
+            }
+        } else if k == gtk::gdk::Key::F5 {
             if let Some(r) = weak.upgrade() {
                 r.emit_clicked();
             }

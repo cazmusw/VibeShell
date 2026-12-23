@@ -8,13 +8,14 @@ use gtk::{gio, glib, prelude::*};
 use std::cmp::Ordering;
 type CellText = fn(&Row) -> String;
 type Compare = fn(&Row, &Row) -> Ordering;
-pub(super) fn install(view: &gtk::ColumnView) {
-    let cols: [(&str, i32, CellText, Compare, bool); 15] = [
+type Column = (&'static str, i32, CellText, Compare, bool);
+fn specs() -> [Column; 19] {
+    [
         (
             t("Процесс", "Process"),
             0,
             |r| r.name.clone(),
-            |a, b| a.name.cmp(&b.name),
+            |a, b| a.process.name.cmp(&b.process.name),
             true,
         ),
         (
@@ -62,24 +63,24 @@ pub(super) fn install(view: &gtk::ColumnView) {
         (
             t("Вирт. память", "Virtual memory"),
             120,
-            |r| mem(r.process.vm_kib),
-            |a, b| a.process.vm_kib.cmp(&b.process.vm_kib),
+            |r| mem(r.resources.vm),
+            |a, b| a.resources.vm.cmp(&b.resources.vm),
             false,
         ),
         (
             t("Чтение", "Disk read"),
             105,
             |r| {
-                r.process
-                    .read_write_bps
+                r.resources
+                    .io
                     .map(|n| rate(n.0))
                     .unwrap_or_else(|| "—".into())
             },
             |a, b| {
-                a.process
-                    .read_write_bps
+                a.resources
+                    .io
                     .map(|v| v.0)
-                    .cmp(&b.process.read_write_bps.map(|v| v.0))
+                    .cmp(&b.resources.io.map(|v| v.0))
             },
             true,
         ),
@@ -87,24 +88,24 @@ pub(super) fn install(view: &gtk::ColumnView) {
             t("Запись", "Disk write"),
             105,
             |r| {
-                r.process
-                    .read_write_bps
+                r.resources
+                    .io
                     .map(|n| rate(n.1))
                     .unwrap_or_else(|| "—".into())
             },
             |a, b| {
-                a.process
-                    .read_write_bps
+                a.resources
+                    .io
                     .map(|v| v.1)
-                    .cmp(&b.process.read_write_bps.map(|v| v.1))
+                    .cmp(&b.resources.io.map(|v| v.1))
             },
             false,
         ),
         (
             t("Потоки", "Threads"),
             80,
-            |r| r.process.threads.to_string(),
-            |a, b| a.process.threads.cmp(&b.process.threads),
+            |r| r.resources.threads.to_string(),
+            |a, b| a.resources.threads.cmp(&b.resources.threads),
             true,
         ),
         (
@@ -118,18 +119,18 @@ pub(super) fn install(view: &gtk::ColumnView) {
             "GPU",
             80,
             |r| {
-                r.process
-                    .gpu_busy_pct
+                r.resources
+                    .gpu
                     .map_or_else(|| "—".into(), |x| format!("{x}%"))
             },
-            |a, b| a.process.gpu_busy_pct.cmp(&b.process.gpu_busy_pct),
+            |a, b| a.resources.gpu.cmp(&b.resources.gpu),
             false,
         ),
         (
             "VRAM",
             110,
-            |r| mem(r.process.gpu_vram_bytes.map(|n| n / 1024)),
-            |a, b| a.process.gpu_vram_bytes.cmp(&b.process.gpu_vram_bytes),
+            |r| mem(r.resources.vram.map(|n| n / 1024)),
+            |a, b| a.resources.vram.cmp(&b.resources.vram),
             false,
         ),
         (
@@ -139,8 +140,61 @@ pub(super) fn install(view: &gtk::ColumnView) {
             |a, b| a.process.nice.cmp(&b.process.nice),
             false,
         ),
-    ];
-    for (idx, (title, width, text, compare, visible)) in cols.into_iter().enumerate() {
+        (
+            t("Дескрипторы", "File descriptors"),
+            114,
+            |r| {
+                r.resources
+                    .fds
+                    .map_or_else(|| "—".into(), |v| v.to_string())
+            },
+            |a, b| a.resources.fds.cmp(&b.resources.fds),
+            false,
+        ),
+        (
+            t("Время работы", "Elapsed time"),
+            120,
+            |r| crate::display_values::elapsed(r.process.elapsed_seconds),
+            |a, b| a.process.elapsed_seconds.cmp(&b.process.elapsed_seconds),
+            false,
+        ),
+        (
+            t("TCP приём", "TCP receive"),
+            120,
+            |r| r.resources.tcp.map_or_else(|| "—".into(), |(v, _)| rate(v)),
+            |a, b| {
+                a.resources
+                    .tcp
+                    .map(|v| v.0)
+                    .cmp(&b.resources.tcp.map(|v| v.0))
+            },
+            false,
+        ),
+        (
+            t("TCP отправка", "TCP send"),
+            120,
+            |r| r.resources.tcp.map_or_else(|| "—".into(), |(_, v)| rate(v)),
+            |a, b| {
+                a.resources
+                    .tcp
+                    .map(|v| v.1)
+                    .cmp(&b.resources.tcp.map(|v| v.1))
+            },
+            false,
+        ),
+    ]
+}
+pub(super) fn grouped_sort(view: &gtk::ColumnView) -> Option<(Compare, bool)> {
+    let sorter = view.sorter().and_downcast::<gtk::ColumnViewSorter>()?;
+    let id = sorter.primary_sort_column()?.id()?;
+    let i = super::layout::KEYS.iter().position(|k| *k == id.as_str())?;
+    Some((
+        specs()[i].3,
+        sorter.primary_sort_order() == gtk::SortType::Descending,
+    ))
+}
+pub(super) fn install(view: &gtk::ColumnView) {
+    for (idx, (title, width, text, compare, visible)) in specs().into_iter().enumerate() {
         let f = gtk::SignalListItemFactory::new();
         f.connect_setup(move |_, item| {
             let i = item.downcast_ref::<gtk::ListItem>().unwrap();
@@ -169,7 +223,10 @@ pub(super) fn install(view: &gtk::ColumnView) {
             };
             let r = o.borrow::<Row>();
             let l = box_.last_child().and_downcast::<gtk::Label>().unwrap();
-            let val = text(&r);
+            let mut val = text(&r);
+            if r.members > 1 && matches!(idx, 12 | 13) && val != "—" {
+                val = format!("{} {val}", t("макс.", "max"));
+            }
             l.set_text(&val);
             l.set_tooltip_text(Some(&val));
             if idx == 0
@@ -191,8 +248,12 @@ pub(super) fn install(view: &gtk::ColumnView) {
             let value = match idx {
                 5 => r.aggregate_cpu.unwrap_or(0) as u64,
                 6 => r.aggregate_ram.unwrap_or(0) / 2048,
-                8 => r.process.read_write_bps.map_or(0, |(a, _)| a / 100_000),
-                9 => r.process.read_write_bps.map_or(0, |(_, b)| b / 100_000),
+                8 => r.resources.io.map_or(0, |(a, _)| a / 100_000),
+                9 => r.resources.io.map_or(0, |(_, b)| b / 100_000),
+                12 => u64::from(r.resources.gpu.unwrap_or(0)) * 3,
+                13 => r.resources.vram.unwrap_or(0) / (2 * 1024 * 1024),
+                17 => r.resources.tcp.map_or(0, |(r, _)| r / 100_000),
+                18 => r.resources.tcp.map_or(0, |(_, w)| w / 100_000),
                 _ => 0,
             };
             if value > 0 {
@@ -206,6 +267,7 @@ pub(super) fn install(view: &gtk::ColumnView) {
             }
         });
         let col = gtk::ColumnViewColumn::new(Some(title), Some(f));
+        col.set_id(Some(super::layout::KEYS[idx]));
         col.set_expand(idx == 0);
         if width > 0 {
             col.set_fixed_width(width);
@@ -222,28 +284,4 @@ pub(super) fn install(view: &gtk::ColumnView) {
             view.sort_by_column(Some(&col), gtk::SortType::Descending);
         }
     }
-}
-pub(super) fn chooser(view: &gtk::ColumnView) -> gtk::MenuButton {
-    let b = gtk::MenuButton::builder()
-        .icon_name("view-list-symbolic")
-        .build();
-    let name = t("Показать столбцы", "Visible columns");
-    b.set_tooltip_text(Some(name));
-    b.update_property(&[gtk::accessible::Property::Label(name)]);
-    let pop = gtk::Popover::new();
-    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let columns = view.columns();
-    for i in 0..columns.n_items() {
-        let Some(col) = columns.item(i).and_downcast::<gtk::ColumnViewColumn>() else {
-            continue;
-        };
-        let c = gtk::CheckButton::with_label(col.title().as_deref().unwrap_or(""));
-        c.set_active(col.is_visible());
-        c.set_sensitive(i != 0);
-        c.connect_toggled(move |b| col.set_visible(b.is_active()));
-        box_.append(&c);
-    }
-    pop.set_child(Some(&box_));
-    b.set_popover(Some(&pop));
-    b
 }

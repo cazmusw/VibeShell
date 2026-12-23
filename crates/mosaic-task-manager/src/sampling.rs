@@ -20,7 +20,11 @@ pub(super) fn start(
         let _ = w.try_send(());
     });
     let w = wake.clone();
+    let charts = work.charts.clone();
     pause.connect_toggled(move |b| {
+        if b.is_active() {
+            charts.break_history();
+        }
         b.set_icon_name(if b.is_active() {
             "media-playback-start-symbolic"
         } else {
@@ -50,6 +54,7 @@ pub(super) fn start(
         let mut recorder = Recorder::default();
         let mut first = true;
         let mut manual_request = true;
+        let mut last_paint: Option<std::time::Instant> = None;
         while owner.upgrade().is_some() {
             let minimized = owner
                 .upgrade()
@@ -58,15 +63,27 @@ pub(super) fn start(
                 .is_some_and(|s| s.state().contains(gtk::gdk::ToplevelState::MINIMIZED));
             let history_page = work.page.get() == Page::History;
             let hist = work.record.is_active();
+            let tcp = work.tcp.is_active();
+            let drm = work.drm.is_active();
+            let paint_interval = [250, 500, 1000, 2000]
+                .get(work.repaint.selected() as usize)
+                .copied()
+                .unwrap_or(500);
+            let paint = manual_request
+                || last_paint.is_none_or(|t| {
+                    t.elapsed() >= std::time::Duration::from_millis(paint_interval)
+                });
             let epoch = work.epoch.get();
             let days = if work.days.selected() == 0 { 1 } else { 7 };
-            let q = work.query.borrow().clone();
+
             if manual_request || !minimized {
                 let result = gio::spawn_blocking(move || {
+                    sampler.set_tcp_accounting(tcp);
+                    sampler.set_drm_accounting(drm);
                     let load = sampler.sample();
                     let icons = first.then(table::icons);
                     let h = recorder.observe(hist, epoch, &sampler.rows);
-                    let summary = history_page.then(|| recorder.summary(days, &q));
+                    let summary = (paint && history_page).then(|| recorder.summary(days, ""));
                     (sampler, recorder, load, icons, h, summary)
                 })
                 .await;
@@ -81,42 +98,46 @@ pub(super) fn start(
                 recorder = rec;
                 first = false;
                 if let Ok((load, _previous)) = load {
-                    work.charts.update_memory(load.memory);
-                    let mem = load
-                        .memory
-                        .map(|(used, total)| {
-                            crate::display_values::capacity(
-                                used.saturating_mul(1024),
-                                total.saturating_mul(1024),
+                    work.charts.update(&load.telemetry, paint);
+                    if paint {
+                        last_paint = Some(std::time::Instant::now());
+                        work.charts.update_memory(load.memory);
+                        let mem = load
+                            .memory
+                            .map(|(used, total)| {
+                                crate::display_values::capacity(
+                                    used.saturating_mul(1024),
+                                    total.saturating_mul(1024),
+                                )
+                            })
+                            .unwrap_or_else(|| "—".into());
+                        let gpu = load
+                            .gpu
+                            .as_ref()
+                            .map(|(n, b, _)| format!("{n}: {b}%"))
+                            .unwrap_or_else(|| "—".into());
+                        status.set_tooltip_text(Some(&format!("RAM {mem} · GPU {gpu}")));
+                        table.update(&sampler.rows, icons);
+                        work.update(&load.telemetry, &sampler.rows, summary.as_deref());
+                        let text = if let Err(e) = history_status {
+                            format!("{}: {e}", t("История не сохранена", "History not saved"))
+                        } else {
+                            format!(
+                                "{}: {}   ·   {}",
+                                t("Процессов", "Processes"),
+                                sampler.rows.len(),
+                                if pause.is_active() {
+                                    t("Пауза", "Paused")
+                                } else if interval(speed.selected()).is_none() {
+                                    t("Вручную", "Manual")
+                                } else {
+                                    t("Мониторинг", "Monitoring")
+                                }
                             )
-                        })
-                        .unwrap_or_else(|| "—".into());
-                    let gpu = load
-                        .gpu
-                        .as_ref()
-                        .map(|(n, b, _)| format!("{n}: {b}%"))
-                        .unwrap_or_else(|| "—".into());
-                    status.set_tooltip_text(Some(&format!("RAM {mem} · GPU {gpu}")));
-                    table.update(&sampler.rows, icons);
-                    work.update(&load.telemetry, &sampler.rows, summary.as_deref());
-                    let text = if let Err(e) = history_status {
-                        format!("{}: {e}", t("История не сохранена", "History not saved"))
-                    } else {
-                        format!(
-                            "{}: {}   ·   {}",
-                            t("Процессов", "Processes"),
-                            sampler.rows.len(),
-                            if pause.is_active() {
-                                t("Пауза", "Paused")
-                            } else if interval(speed.selected()).is_none() {
-                                t("Вручную", "Manual")
-                            } else {
-                                t("Мониторинг", "Monitoring")
-                            }
-                        )
-                    };
-                    if status.text().as_str() != text {
-                        status.set_text(&text);
+                        };
+                        if status.text().as_str() != text {
+                            status.set_text(&text);
+                        }
                     }
                 } else {
                     status.set_text(t(

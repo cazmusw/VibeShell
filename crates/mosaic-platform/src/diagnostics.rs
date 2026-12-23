@@ -116,11 +116,11 @@ impl Journal {
             ));
         }
         let lock = private_file(&self.directory.join("events.lock"), true)?;
-        lock.try_lock().map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "journal lock is busy or unavailable",
-            )
+        lock.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => {
+                io::Error::new(io::ErrorKind::WouldBlock, "journal lock is busy")
+            }
+            fs::TryLockError::Error(e) => e,
         })?;
         Ok(lock)
     }

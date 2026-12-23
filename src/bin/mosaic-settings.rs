@@ -4,6 +4,8 @@ mod backend;
 mod backup;
 #[path = "settings_app/catalog.rs"]
 mod catalog;
+#[path = "settings_app/desktop.rs"]
+mod desktop;
 #[path = "settings_app/display.rs"]
 mod display;
 #[path = "settings_app/fields.rs"]
@@ -12,6 +14,8 @@ mod fields;
 mod pages;
 #[path = "settings_app/system.rs"]
 mod system;
+#[path = "settings_app/wallpaper_stats.rs"]
+mod wallpaper_stats;
 #[path = "settings_app/widgets.rs"]
 mod widgets;
 use backend::Snapshot;
@@ -28,8 +32,11 @@ struct Center {
     nav: Vec<(&'static str, gtk::Button, gtk::Label)>,
     search: gtk::SearchEntry,
     back: gtk::Button,
-    crumb: gtk::Label,
+    compact_button: gtk::Button,
+    window_title: gtk::Label,
+    crumb: gtk::Button,
     heading: gtk::Label,
+    heading_focus: gtk::Box,
     subheading: gtk::Label,
     items: gtk::Box,
     scroll: gtk::ScrolledWindow,
@@ -140,7 +147,9 @@ impl Center {
             "Search settings",
         ))]);
         column.append(&search);
-        let crumb = widgets::text("", "mosaic-muted");
+        let crumb = widgets::button("");
+        crumb.add_css_class("flat");
+        crumb.add_css_class("mosaic-muted");
         column.append(&crumb);
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
@@ -149,10 +158,12 @@ impl Center {
             .build();
         let main = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let heading = widgets::text("", "mosaic-page-title");
-        heading.set_focusable(true);
-        heading.set_accessible_role(gtk::AccessibleRole::Heading);
+        let heading_focus = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        heading_focus.set_focusable(true);
+        heading_focus.set_accessible_role(gtk::AccessibleRole::Heading);
+        heading_focus.append(&heading);
         let subheading = widgets::text("", "mosaic-muted");
-        main.append(&heading);
+        main.append(&heading_focus);
         main.append(&subheading);
         let items = gtk::Box::new(gtk::Orientation::Vertical, 8);
         main.append(&items);
@@ -170,8 +181,11 @@ impl Center {
             nav,
             search,
             back,
+            compact_button: compact.clone(),
+            window_title: title,
             crumb,
             heading,
+            heading_focus,
             subheading,
             items,
             scroll,
@@ -211,6 +225,20 @@ impl Center {
                 }
             });
         }
+        let weak = Rc::downgrade(&s);
+        s.crumb.connect_clicked(move |_| {
+            if let Some(s) = weak.upgrade() {
+                let dest = {
+                    let id = s.route.borrow();
+                    if !s.search.text().is_empty() {
+                        "home"
+                    } else {
+                        catalog::page(&id).map_or("home", |p| p.category)
+                    }
+                };
+                s.go(dest, true, None);
+            }
+        });
         let weak = Rc::downgrade(&s);
         s.back.connect_clicked(move |_| {
             if let Some(s) = weak.upgrade() {
@@ -255,8 +283,101 @@ impl Center {
             glib::Propagation::Proceed
         });
         s.window.add_controller(keys);
+        let weak = Rc::downgrade(&s);
+        mosaic_design::on_language_changed(move || {
+            if let Some(s) = weak.upgrade() {
+                s.retranslate();
+            }
+        });
         s.connect();
         s
+    }
+    /// Rebuild only the page contents; the window, route, history and search entry stay alive.
+    fn retranslate(self: &Rc<Self>) {
+        let en = system::english();
+        if self.en.replace(en) == en {
+            return;
+        }
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window);
+        let mut path = Vec::new();
+        let in_page = focus.as_ref().is_some_and(|w| w.is_ancestor(&self.items));
+        if in_page && let Some(mut w) = focus {
+            while let Some(p) = w.parent() {
+                let mut i = 0;
+                let mut c = p.first_child();
+                while let Some(v) = c {
+                    if v == w {
+                        break;
+                    }
+                    i += 1;
+                    c = v.next_sibling();
+                }
+                path.push(i);
+                if p == self.items {
+                    break;
+                }
+                w = p;
+            }
+        }
+        let offset = self.scroll.vadjustment().value();
+        let title = self.t("Настройки Mosaic", "Mosaic Settings");
+        self.window.set_title(Some(title));
+        self.window_title.set_text(title);
+        for (btn, name) in [
+            (&self.back, self.t("Назад (Alt+←)", "Back (Alt+Left)")),
+            (
+                &self.compact_button,
+                self.t(
+                    "Свернуть или развернуть меню",
+                    "Collapse or expand navigation",
+                ),
+            ),
+        ] {
+            btn.set_tooltip_text(Some(name));
+            btn.update_property(&[gtk::accessible::Property::Label(name)]);
+        }
+        for (id, btn, label) in &self.nav {
+            if let Some(c) = catalog::category(id) {
+                let name = self.tr(c.name);
+                label.set_text(name);
+                btn.set_tooltip_text(Some(name));
+                btn.update_property(&[gtk::accessible::Property::Label(name)]);
+            }
+        }
+        self.search.set_placeholder_text(Some(
+            self.t("Найти параметр (Ctrl+F)", "Find a setting (Ctrl+F)"),
+        ));
+        self.search
+            .update_property(&[gtk::accessible::Property::Label(
+                self.t("Поиск по настройкам", "Search settings"),
+            )]);
+        self.status("");
+        self.paint(None);
+        let route = self.route.borrow().clone();
+        let query = self.search.text();
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(s) = weak.upgrade() else { return };
+            if *s.route.borrow() != route || s.search.text() != query {
+                return;
+            }
+            if in_page {
+                let mut item = Some(s.items.clone().upcast::<gtk::Widget>());
+                for i in path.into_iter().rev() {
+                    item = item.and_then(|w| {
+                        let mut ch = w.first_child();
+                        for _ in 0..i {
+                            ch = ch.and_then(|v| v.next_sibling());
+                        }
+                        ch
+                    });
+                }
+                if let Some(w) = item {
+                    w.grab_focus();
+                }
+            }
+            s.scroll.vadjustment().set_value(offset);
+        });
     }
     fn resize(&self) {
         let width = self.window.width();
@@ -310,10 +431,16 @@ impl Center {
         }
         self.paint(focus);
         if remember && focus.is_none() {
-            self.heading.grab_focus();
+            self.heading_focus.grab_focus();
         }
     }
     fn paint(self: &Rc<Self>, focus: Option<&'static str>) {
+        // Move keyboard focus out of the departing widget subtree before unparenting it.
+        if gtk::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|w| w.is_ancestor(&self.items))
+        {
+            self.heading_focus.grab_focus();
+        }
         self.bindings.borrow_mut().clear();
         while let Some(w) = self.items.first_child() {
             self.items.remove(&w);
@@ -339,18 +466,28 @@ impl Center {
         self.scroll.vadjustment().set_value(0.);
         if searching {
             self.crumb
-                .set_text(self.t("Настройки › Поиск", "Settings › Search"));
+                .set_label(self.t("Настройки › Поиск", "Settings › Search"));
+            self.crumb.set_sensitive(true);
             self.heading
                 .set_text(self.t("Результаты поиска", "Search results"));
+            self.heading_focus
+                .update_property(&[gtk::accessible::Property::Label(
+                    self.heading.text().as_str(),
+                )]);
             self.subheading.set_text(q.trim());
             self.search_results(&q);
             return;
         }
         self.heading
             .set_text(self.tr(pg.map_or(cat.name, |p| p.name)));
+        self.heading_focus
+            .update_property(&[gtk::accessible::Property::Label(
+                self.heading.text().as_str(),
+            )]);
         self.subheading
             .set_text(self.tr(pg.map_or(cat.desc, |p| p.desc)));
-        self.crumb.set_text(&format!(
+        self.crumb.set_sensitive(id != "home");
+        self.crumb.set_label(&format!(
             "{} › {}",
             self.t("Настройки", "Settings"),
             self.tr(cat.name)
@@ -358,7 +495,30 @@ impl Center {
         if id == "home" {
             self.home();
         } else if let Some(pg) = pg {
-            self.build_page(pg, focus)
+            self.build_page(pg, focus);
+            if let Some(key) = focus.filter(|k| k.starts_with("system:")) {
+                fn locate(node: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+                    if node.widget_name() == name {
+                        return Some(node.clone());
+                    }
+                    let mut child = node.first_child();
+                    while let Some(w) = child {
+                        if let Some(found) = locate(&w, name) {
+                            return Some(found);
+                        }
+                        child = w.next_sibling();
+                    }
+                    None
+                }
+                let root = self.items.clone().upcast::<gtk::Widget>();
+                if let Some(w) =
+                    locate(&root, key).or_else(|| locate(&root, &format!("{key}:fallback")))
+                {
+                    glib::idle_add_local_once(move || {
+                        w.grab_focus();
+                    });
+                }
+            }
         } else {
             for p in catalog::PAGES.iter().filter(|p| p.category == cat.id) {
                 self.link(p.id, self.tr(p.name), self.tr(p.desc), None);
@@ -388,6 +548,32 @@ impl Center {
                         self.tr(f.desc)
                     ),
                     Some(f.key),
+                );
+                n += 1;
+            }
+        }
+        for f in catalog::DESKTOP_FIELDS {
+            let Some(p) = catalog::page(f.page) else {
+                continue;
+            };
+            if catalog::matches(
+                q,
+                &[
+                    f.name.0, f.name.1, f.key, f.desc.0, f.desc.1, p.name.0, p.name.1,
+                ],
+            ) && catalog::available_schema(f.schema, f.key).is_some()
+            {
+                let cat = catalog::category(p.category).unwrap();
+                self.link(
+                    f.page,
+                    self.tr(f.name),
+                    &format!(
+                        "{} › {} · {}",
+                        self.tr(cat.name),
+                        self.tr(p.name),
+                        self.tr(f.desc)
+                    ),
+                    Some(f.widget),
                 );
                 n += 1;
             }

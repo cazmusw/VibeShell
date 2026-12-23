@@ -7,7 +7,6 @@ use decoding::{DecodeError, decode};
 pub use thumbnail::{preview, thumbnail};
 
 use crate::locale::tr;
-use crate::tab::icon_button;
 use gtk::{gdk, gio, glib, graphene, prelude::*};
 use image::{ImageDecoder, ImageFormat, ImageReader};
 use mosaic_platform::diagnostics;
@@ -60,8 +59,8 @@ pub fn show(parent: &gtk::Window, mut photos: Vec<Photo>, selected: Photo) {
         .build();
     window.set_application(parent.application().as_ref());
 
-    let previous = icon_button("go-previous-symbolic", tr("Предыдущее фото (←)"));
-    let next = icon_button("go-next-symbolic", tr("Следующее фото (→)"));
+    let previous = crate::live_labels::icon_button("go-previous-symbolic", "Предыдущее фото (←)");
+    let next = crate::live_labels::icon_button("go-next-symbolic", "Следующее фото (→)");
     let zoom = gtk::DropDown::from_strings(&[
         tr("По окну"),
         "25 %",

@@ -42,6 +42,24 @@ pub(super) fn factory() -> gtk::SignalListItemFactory {
         col.append(&pic);
         col.append(&title);
         col.append(&sub);
+        let menu = gtk::GestureClick::new();
+        menu.set_button(3);
+        let cell = item.downgrade();
+        let row = col.downgrade();
+        menu.connect_pressed(move |_, _, x, y| {
+            if let (Some(cell), Some(row)) = (cell.upgrade(), row.upgrade())
+                && let Some(grid) = row
+                    .ancestor(gtk::GridView::static_type())
+                    .and_downcast::<gtk::GridView>()
+                && let Some(model) = grid.model()
+            {
+                if !model.is_selected(cell.position()) {
+                    model.select_item(cell.position(), true);
+                }
+                super::catalog_actions::context(&row.upcast(), x, y);
+            }
+        });
+        col.add_controller(menu);
         item.set_child(Some(&col));
     });
     factory.connect_bind(move |_, obj| {

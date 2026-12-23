@@ -4,8 +4,10 @@ use crate::{
     table::{self, Row},
 };
 use gtk::{glib, prelude::*};
-const OPS: [Op; 13] = [
+const OPS: [Op; 15] = [
     Op::Details,
+    Op::Service,
+    Op::Gpu,
     Op::CopyPid,
     Op::CopyCommand,
     Op::Folder,

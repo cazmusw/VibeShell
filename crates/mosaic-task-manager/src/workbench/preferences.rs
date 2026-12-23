@@ -9,6 +9,9 @@ pub struct Prefs {
     pub interval: u32,
     pub compact: bool,
     pub remember: bool,
+    pub tcp: bool,
+    pub drm: bool,
+    pub repaint: u32,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -16,6 +19,9 @@ impl Default for Prefs {
             interval: 2,
             compact: false,
             remember: false,
+            tcp: false,
+            drm: false,
+            repaint: 1,
         }
     }
 }
@@ -41,6 +47,15 @@ impl Prefs {
                         }
                         "compact" => p.compact = v == "true",
                         "record" => p.remember = v == "true",
+                        "tcp" => p.tcp = v == "true",
+                        "drm" => p.drm = v == "true",
+                        "repaint" => {
+                            p.repaint = v
+                                .parse::<u32>()
+                                .ok()
+                                .filter(|v| *v <= 3)
+                                .unwrap_or(p.repaint)
+                        }
                         _ => {}
                     }
                 }
@@ -68,8 +83,8 @@ impl Prefs {
         let result = (|| {
             writeln!(
                 f,
-                "interval={}\ncompact={}\nrecord={}",
-                self.interval, self.compact, self.remember
+                "interval={}\ncompact={}\nrecord={}\ntcp={}\ndrm={}\nrepaint={}",
+                self.interval, self.compact, self.remember, self.tcp, self.drm, self.repaint
             )?;
             f.sync_all()?;
             fs::rename(&tmp, path)

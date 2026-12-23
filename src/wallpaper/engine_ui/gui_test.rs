@@ -125,6 +125,82 @@ fn actual_editor_selector_discovers_filters_and_selects() {
         std::fs::write(root.join("gui-ready"), b"ready").unwrap();
         wait(|| root.join("captured").is_file());
     }
+    if option_env!("MOSAIC_WALLPAPER_LIVE").is_some() {
+        // Real selector -> live-project metadata -> GTK controls -> persistent per-output values.
+        let web = data.parent().unwrap().join("81002");
+        std::fs::create_dir_all(&web).unwrap();
+        let m = web.join("project.json");
+        std::fs::write(&m,r#"{"title":"Local Clock","type":"web","file":"clock.html","general":{"properties":{"enabled":{"type":"bool","text":"Display seconds","value":false}}}}"#).unwrap();
+        std::fs::write(web.join("clock.html"), "<html><body>Fixture</body></html>").unwrap();
+        let refresh = child::<gtk::Button>(&w, &|b| {
+            b.label().as_deref() == Some(t("Обновить", "Refresh"))
+        })
+        .unwrap();
+        refresh.emit_clicked();
+        search.set_text("Local Clock");
+        wait(|| {
+            sel.n_items() == 1
+                && sel
+                    .item(0)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|o| o.borrow::<Entry>().title == "Local Clock")
+        });
+        sel.select_item(0, true);
+        let props = child::<gtk::Button>(&w, &|b| {
+            b.label().as_deref() == Some(t("Свойства проекта…", "Project properties…"))
+        })
+        .unwrap();
+        assert!(props.is_sensitive());
+        props.emit_clicked();
+        let form = gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|obj| obj.downcast::<gtk::Window>().ok())
+            .find(|win| win.title().as_deref() == Some(t("Свойства проекта", "Project properties")))
+            .expect("properties opens from actual selector");
+        let fw = form.clone().upcast::<gtk::Widget>();
+        let enabled =
+            child::<gtk::CheckButton>(&fw, &|b| b.label().as_deref() == Some("Display seconds"))
+                .unwrap();
+        assert!(!enabled.is_active());
+        enabled.set_active(true);
+        let apply = child::<gtk::Button>(&fw, &|b| {
+            b.label().as_deref() == Some(t("Применить свойства", "Apply properties"))
+        })
+        .unwrap();
+        apply.emit_clicked();
+        assert_eq!(
+            super::super::engine::properties::effective_for(&m, Some("Synthetic output")).unwrap()
+                ["enabled"],
+            true
+        );
+        assert_eq!(
+            super::super::engine::properties::effective(&m).unwrap()["enabled"],
+            false
+        );
+        assert!(
+            !super::super::live::web_trusted(&m),
+            "inspecting/editing metadata must not grant script execution"
+        );
+        let copy = child::<gtk::Button>(&fw, &|b| {
+            b.label().as_deref() == Some(t("Скопировать значения в", "Copy values to"))
+        })
+        .unwrap();
+        copy.emit_clicked();
+        assert_eq!(
+            super::super::engine::properties::effective(&m).unwrap()["enabled"],
+            true
+        );
+        form.close();
+        search.set_text("sky");
+        wait(|| {
+            sel.n_items() == 1
+                && sel
+                    .item(0)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|o| o.borrow::<Entry>().title == "Synthetic Sky")
+        });
+        sel.select_item(0, true);
+    }
     let choose = child::<gtk::Button>(&w, &|b| {
         b.label().as_deref() == Some(t("Выбрать только эскиз", "Select still preview only"))
     })

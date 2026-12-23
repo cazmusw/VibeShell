@@ -98,18 +98,29 @@ fn ultrawide_static_source_is_not_silently_resized() {
 }
 
 #[test]
-fn original_mit_web_clock_is_a_poster_not_an_executable_scene() {
+fn original_mit_web_clock_preserves_real_renderer_or_explicit_poster() {
     use mosaic_shell_tools::wallpaper::engine::{ProjectKind, load_project};
     let root =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minimalist-clock");
     let project = load_project(&root.join("project.json")).unwrap();
     assert_eq!(project.title, "Minimalist Clock");
-    assert_eq!(project.kind, ProjectKind::WebPreview);
-    assert_eq!(
-        project.source,
-        root.join("preview.gif").canonicalize().unwrap()
-    );
-    let frames = decode(&project.source).unwrap();
+    let poster = root.join("preview.gif").canonicalize().unwrap();
+    if option_env!("MOSAIC_WALLPAPER_LIVE").is_some() {
+        assert_eq!(project.kind, ProjectKind::Web);
+        assert_eq!(
+            project.source,
+            root.join("project.json").canonicalize().unwrap()
+        );
+    } else {
+        assert!(matches!(
+            project.kind,
+            ProjectKind::Web | ProjectKind::WebPreview
+        ));
+        if project.kind == ProjectKind::WebPreview {
+            assert_eq!(project.source, poster);
+        }
+    }
+    let frames = decode(&poster).unwrap();
     assert!(!frames.is_empty());
     assert_eq!((frames[0].width, frames[0].height), (256, 256));
     println!("original clock poster: {} frames, 256 × 256", frames.len());

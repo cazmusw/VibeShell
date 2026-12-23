@@ -32,7 +32,7 @@ def png():
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR",struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(b"\x00\x18\x72\x42")) + chunk(b"IEND", b""))
 
-def run(package, root, atspi=None, shell_only=False):
+def run(package, root, atspi=None, shell_only=False, fixture_python=None, ffmpeg=None):
     root = root.resolve()
     if os.getuid()==0:
         raise RuntimeError("Run as a regular user, never as root.")
@@ -92,6 +92,12 @@ def run(package, root, atspi=None, shell_only=False):
                            "--object-path","/org/freedesktop/DBus","--method","org.freedesktop.DBus.NameHasOwner",
                            "org.a11y.atspi.Registry",check=False).stdout.strip() == "(true,)"
             wait(registry_ready,"private accessibility registry")
+        if fixture_python:
+            if not ffmpeg: raise RuntimeError("session policy test requires an FFmpeg executable")
+            # Permit just the test-provided decoder and its ffprobe sibling in development builds.
+            env["PATH"] = str(ffmpeg.resolve().parent)+os.pathsep+env["PATH"]
+            launch([fixture_python.resolve(),Path(__file__).with_name("session_policy_fixture.py").resolve(),root],"private-session-fixture")
+            wait(lambda:owner("org.freedesktop.login1"),"private mock logind (never the host bus)")
         launch([b/"mosaic-session"],"session")
         wait(lambda:owner("org.mosaic.Shell1") and owner("org.mosaic.Services1"),"both private services")
         wait(lambda:cli("config","get",check=False).returncode==0,"working shell")
@@ -114,6 +120,9 @@ def run(package, root, atspi=None, shell_only=False):
         cli("config","recover");assert config()["pins"]!=["fixture.desktop"]
         assert list(active.parent.glob("config.toml.damaged-*"))
         cli("config","reset","all")
+        import completion_common
+        completion_common.run(root,cli,db,wait,png)
+        if fixture_python: completion_common.verify_policy(root,cli,db,wait,ffmpeg.resolve())
         if not shell_only:
             bwrap = shutil.which("bwrap")
             if not bwrap: raise RuntimeError("Full test requires bwrap for process-list privacy")
@@ -158,6 +167,20 @@ def run(package, root, atspi=None, shell_only=False):
                 for bus,path in wait(centers, "accessible Settings and Task Manager roots"):
                     reply = accessible(bus, "org.a11y.atspi.Accessible.GetChildren", path=path)
                     assert reply.returncode == 0 and "/org/" in reply.stdout
+            def current_files_title():
+                roots=app_roots()
+                app=next((v for k,v in roots.items() if "files" in k or "файл" in k),None)
+                if app is None: return ""
+                kids=accessible(app[0],"org.a11y.atspi.Accessible.GetChildren",path=app[1])
+                for child,path in re.findall(r"\('([^']+)', (?:objectpath )?'([^']+)'\)",kids.stdout):
+                    a=accessible(child,"org.freedesktop.DBus.Properties.Get","org.a11y.atspi.Accessible","Name",path=path)
+                    if "Mosaic" in a.stdout:return a.stdout
+                return ""
+            for lang,title in [("en","Files · Mosaic"),("ru","Файлы · Mosaic")]:
+                cli("config","set",f"general.language='{lang}'")
+                wait(lambda:title in current_files_title(),f"already-open Files title in {lang}")
+            cli("config","set","general.language='system'")
+            print("PASS: live RU/EN change of the active Files window verified via AT-SPI (without reopening tabs)")
             print(f"PASS: private AT-SPI registry exports accessible application tree ({len(roots)} roots)")
         cli("quit");wait(lambda:not owner("org.mosaic.Shell1") and not owner("org.mosaic.Services1"),"stop only this private session")
         print("PASS: Shell1, Services1, Files; settings signal, revision conflict, scoped reset, import, corruption recovery and wallpaper preview without apply")
@@ -171,9 +194,9 @@ def run(package, root, atspi=None, shell_only=False):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("package",type=Path);p.add_argument("--output",type=Path);p.add_argument("--at-spi",type=Path)
-    p.add_argument("--shell-only",action="store_true")
+    p.add_argument("--shell-only",action="store_true"); p.add_argument("--session-fixture-python",type=Path);p.add_argument("--ffmpeg",type=Path)
     a=p.parse_args()
     if a.output:
-        a.output.mkdir(mode=0o700,parents=False,exist_ok=False);run(a.package,a.output,a.at_spi,a.shell_only)
+        a.output.mkdir(mode=0o700,parents=False,exist_ok=False);run(a.package,a.output,a.at_spi,a.shell_only,a.session_fixture_python,a.ffmpeg)
     else:
-        with tempfile.TemporaryDirectory(prefix="mosaic-private-smoke-") as tmp:run(a.package,Path(tmp),a.at_spi,a.shell_only)
+        with tempfile.TemporaryDirectory(prefix="mosaic-private-smoke-") as tmp:run(a.package,Path(tmp),a.at_spi,a.shell_only,a.session_fixture_python,a.ffmpeg)

@@ -112,15 +112,25 @@ pub fn terminate_tree(root: Identity, confirmed: &[Identity]) -> io::Result<Tree
     Ok(report)
 }
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    fn row(pid: i32, parent: i32, stamp: u64, can_terminate: bool) -> Process {
+    pub(in crate::processes) fn row(
+        pid: i32,
+        parent: i32,
+        stamp: u64,
+        can_terminate: bool,
+    ) -> Process {
         Process {
             identity: Identity {
                 pid,
                 start_time: stamp,
             },
             name: "fixture".into(),
+            fd_count: None,
+            tcp_bps: None,
+            tcp_observed_bytes: None,
+            elapsed_seconds: None,
+            service: None,
             rss_kib: Some(1),
             vm_kib: Some(3),
             gpu_vram_bytes: None,

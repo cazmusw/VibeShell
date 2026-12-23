@@ -1,8 +1,15 @@
 use super::*;
 
-pub(super) fn update_clock(clock: &gtk::Label) {
+pub(super) fn paint_clock(clock: &gtk::Label, format: settings::ClockFormat) {
+    if let Ok(now) = glib::DateTime::now_local()
+        && let Ok(text) = now.format(format.pattern())
+    {
+        clock.set_text(&text);
+    }
+}
+fn update_clock(clock: &gtk::Label, format: Rc<std::cell::Cell<settings::ClockFormat>>) {
     let delay = if let Ok(now) = glib::DateTime::now_local() {
-        if let Ok(text) = now.format("%a %H:%M") {
+        if let Ok(text) = now.format(format.get().pattern()) {
             clock.set_text(&text);
         }
         (60 - now.second()) as u64
@@ -12,14 +19,17 @@ pub(super) fn update_clock(clock: &gtk::Label) {
     let weak = clock.downgrade();
     glib::timeout_add_local_once(std::time::Duration::from_secs(delay), move || {
         if let Some(clock) = weak.upgrade() {
-            update_clock(&clock);
+            update_clock(&clock, format);
         }
     });
 }
 
-pub(super) fn calendar_button(window: &gtk::ApplicationWindow) -> gtk::MenuButton {
+pub(super) fn calendar_button(
+    window: &gtk::ApplicationWindow,
+    format: Rc<std::cell::Cell<settings::ClockFormat>>,
+) -> gtk::MenuButton {
     let clock = gtk::Label::new(None);
-    update_clock(&clock);
+    update_clock(&clock, format);
 
     let button = gtk::MenuButton::new();
     button.add_css_class("panel-clock");

@@ -6,6 +6,24 @@ use crate::wallpaper::tr;
 impl Wallpapers {
     pub(crate) fn page(self: &Rc<Self>, initial: &gdk::Monitor) -> gtk::Box {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        let stats =
+            gtk::Button::with_label(tr("Производительность рендерера", "Renderer performance"));
+        stats.set_halign(gtk::Align::Start);
+        stats.connect_clicked(|_| {
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(base) = exe.parent()
+            {
+                let _ = gio::Subprocess::newv(
+                    &[
+                        base.join("mosaic-settings").as_os_str(),
+                        std::ffi::OsStr::new("--page"),
+                        std::ffi::OsStr::new("wallpaper-performance"),
+                    ],
+                    gio::SubprocessFlags::NONE,
+                );
+            }
+        });
+        root.append(&stats);
         let columns = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         columns.set_vexpand(true);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -76,7 +94,16 @@ impl Wallpapers {
         ]);
         let hardware = gtk::Switch::new();
         let tone = gtk::Switch::new();
+        let hdr = gtk::Switch::new();
+        let audio = gtk::CheckButton::with_label(tr(
+            "Разрешить спектр системного звука для этого Web-проекта (без микрофона)",
+            "Allow desktop audio spectrum for this Web project (no microphone)",
+        ));
         let independent = gtk::Switch::new();
+        let span = gtk::CheckButton::with_label(tr(
+            "Панорама всех мониторов (общий холст и свойства)",
+            "Span all displays (shared canvas and properties)",
+        ));
         let battery = gtk::Switch::new();
         let saver = gtk::Switch::new();
         let metrics = gtk::Switch::new();
@@ -141,12 +168,18 @@ impl Wallpapers {
         card.append(&selected);
         let source = gtk::Box::new(gtk::Orientation::Vertical, 6);
         source.append(&choose);
+        let spectrum_ui = audio.clone();
         let engine = crate::wallpaper::engine_ui::button(&monitor, &status, {
             let source_file = source_file.clone();
             let selected = selected.clone();
             let status = status.clone();
             let preview = preview.clone();
             move |project| {
+                spectrum_ui.set_active(false);
+                spectrum_ui.set_sensitive(matches!(
+                    project.kind,
+                    crate::wallpaper::engine::ProjectKind::Web
+                ));
                 selected.set_text(&format!("{} · {}", project.title, project.kind.label()));
                 preview.set_source(Some(&project.source));
                 source_file.replace(Some(project.source));
@@ -238,11 +271,16 @@ impl Wallpapers {
                 "Tone-map HDR video to SDR",
             ),
             Some(tr(
-                "Видеовыход GTK — SDR. Для PQ и HLG требуется явное согласие на преобразование.",
-                "GTK video output is SDR. PQ and HLG conversion requires your opt-in.",
+                "Явно преобразовать HLG и PQ в SDR. Передача PQ без преобразования имеет приоритет, если включена.",
+                "Explicitly convert HLG and PQ to SDR. Tagged PQ takes priority when enabled.",
             )),
             &tone,
         ));
+        playback.append(&row(tr("Цветоуправляемый HDR10 (PQ)","Color-managed HDR10 (PQ)"),
+            Some(tr("Передаёт GTK цвет BT.2020 PQ без тонального сжатия. Физический HDR требует поддержки дисплея и композитора; иначе GTK преобразует цвета.",
+            "Delivers full-range tagged BT.2020 PQ to GTK. The compositor/display determines HDR scanout; GTK may convert on SDR displays.")),&hdr));
+        playback.append(&span);
+        playback.append(&audio);
         body.append(&playback);
         let playlist = super::playlist_editor::Editor::new(source_file.clone(), &status);
         let queue = section(tr("Плейлист монитора", "Display playlist"));
@@ -255,6 +293,7 @@ impl Wallpapers {
             let loop_video = loop_video.downgrade();
             let hardware = hardware.downgrade();
             let tone = tone.downgrade();
+            let hdr = hdr.downgrade();
             let follow = follow.downgrade();
             let monitor = monitor.downgrade();
             let names = names.downgrade();
@@ -288,6 +327,7 @@ impl Wallpapers {
                         q.selected() == 2,
                         crate::wallpaper::DecoderOptions {
                             allow_hardware: hardware.upgrade().is_some_and(|s| s.is_active()),
+                            color_managed_pq: hdr.upgrade().is_some_and(|s| s.is_active()),
                             tone_map_hdr: tone.upgrade().is_some_and(|s| s.is_active()),
                         },
                     );
@@ -317,6 +357,10 @@ impl Wallpapers {
             move |_| update()
         });
         hardware.connect_active_notify({
+            let update = update.clone();
+            move |_| update()
+        });
+        hdr.connect_active_notify({
             let update = update.clone();
             move |_| update()
         });
@@ -359,6 +403,9 @@ impl Wallpapers {
             let playlist = playlist.clone();
             let follow = follow.clone();
             let (hardware, tone) = (hardware.clone(), tone.clone());
+            let hdr = hdr.clone();
+            let audio = audio.clone();
+            let span = span.clone();
             let (independent, battery, saver, metrics) = (
                 independent.clone(),
                 battery.clone(),
@@ -385,6 +432,7 @@ impl Wallpapers {
                     reset.set_sensitive(preference.is_some() && !wallpapers.path.is_symlink());
                 }
                 let value = preference.cloned().unwrap_or_default();
+                preview.set_connector(names.string(index).map(|s| s.to_string()));
                 let [r, g, b] = value.color;
                 color.set_text(&format!("#{r:02x}{g:02x}{b:02x}"));
                 fit.set_selected(match value.fit {
@@ -403,10 +451,19 @@ impl Wallpapers {
                 playlist.set(&value.playlist);
                 hardware.set_active(value.decoder.allow_hardware);
                 tone.set_active(value.decoder.tone_map_hdr);
+                hdr.set_active(value.decoder.color_managed_pq);
                 independent.set_active(value.independent_video);
+                span.set_active(value.span_displays);
                 battery.set_active(value.pause_on_battery);
                 saver.set_active(value.pause_on_power_saver);
                 metrics.set_active(value.show_metrics);
+                audio.set_active(
+                    value.spectrum_project.is_some()
+                        && value.spectrum_project.as_ref() == selected_path(&value),
+                );
+                audio.set_sensitive(
+                    selected_path(&value).is_some_and(|p| crate::wallpaper::live::manifest(p)),
+                );
                 pause.set_active(value.pause_for_fullscreen_elsewhere);
                 loop_video.set_active(value.loop_video);
                 show_source(&selected, selected_path(&value));
@@ -485,6 +542,9 @@ impl Wallpapers {
             let playlist = playlist.clone();
             let follow = follow.clone();
             let (hardware, tone) = (hardware.clone(), tone.clone());
+            let hdr = hdr.clone();
+            let audio = audio.clone();
+            let span = span.clone();
             let (independent, battery, saver, metrics) = (
                 independent.clone(),
                 battery.clone(),
@@ -521,6 +581,12 @@ impl Wallpapers {
                     let video = file.as_deref().is_some_and(is_video);
                     let (image, video) = if video { (None, file) } else { (file, None) };
                     Some(Preference {
+                        spectrum_project: image
+                            .as_ref()
+                            .filter(|p| audio.is_active() && crate::wallpaper::live::manifest(p))
+                            .cloned(),
+                        live_viewport: None,
+                        live_connector: None,
                         color: rgb,
                         image,
                         video,
@@ -535,8 +601,10 @@ impl Wallpapers {
                         decoder: crate::wallpaper::DecoderOptions {
                             allow_hardware: hardware.is_active(),
                             tone_map_hdr: tone.is_active(),
+                            color_managed_pq: hdr.is_active(),
                         },
-                        independent_video: independent.is_active(),
+                        span_displays: span.is_active(),
+                        independent_video: independent.is_active() && !span.is_active(),
                         pause_on_battery: battery.is_active(),
                         pause_on_power_saver: saver.is_active(),
                         show_metrics: metrics.is_active(),

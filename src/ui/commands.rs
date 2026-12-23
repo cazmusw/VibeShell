@@ -14,6 +14,15 @@ impl View {
             Command::Temperatures(hint) => self.show_temperatures(None, &hint),
             Command::Power(hint) => self.show_power(None, &hint),
             Command::Notifications(hint) => self.show_notifications(None, &hint),
+            Command::WallpaperAccent(reply) => {
+                let _ = reply.try_send(Ok(self.wallpapers.current_accent()));
+            }
+            Command::WallpaperRuntime(reply) => {
+                let wallpapers = self.wallpapers.clone();
+                glib::spawn_future_local(async move {
+                    let _ = reply.try_send(wallpapers.runtime_snapshot().await);
+                });
+            }
             Command::PreviewWallpaper(hint, path, reply) => {
                 let monitor = self
                     .dialog_monitor(None, &hint)

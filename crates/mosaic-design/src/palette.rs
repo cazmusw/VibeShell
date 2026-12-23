@@ -69,12 +69,46 @@ const LIGHT: [&str; 18] = [
     "#17202F", "#384557", "#16603A", "#724C09", "#872C2E", "#0047A5", "#536072", "#13584C",
     "#59416E", "#81551A",
 ];
-pub(super) fn css(light: bool, accent: &str) -> String {
+fn blend(a: [u8; 3], b: [u8; 3], percent_b: u32) -> [u8; 3] {
+    std::array::from_fn(|i| {
+        ((u32::from(a[i]) * (100 - percent_b) + u32::from(b[i]) * percent_b + 50) / 100) as u8
+    })
+}
+/// Only backgrounds are translucent. Foreground colors stay fully opaque and meet
+/// the text contrast target on both an all-white and an all-black desktop backdrop.
+pub(super) fn css(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity: u32) -> String {
     let mut css = String::from(":root {\n");
     let values = if light { LIGHT } else { DARK };
-    for (key, value) in KEYS.iter().zip(values) {
-        css.push_str(&format!("--mosaic-{key}: {value};\n"));
+    let mut resolved = values.map(|hex| rgb(hex).expect("constant palette"));
+    if let Some(tint) = tint {
+        for color in &mut resolved[..=4] {
+            *color = blend(*color, tint, 8);
+        }
     }
+    let opacity = opacity.clamp(88, 100);
+    let backdrop_extreme = [if light { 0 } else { 255 }; 3];
+    let canvas_extreme = blend(resolved[0], backdrop_extreme, 100 - opacity);
+    let mut worst = canvas_extreme;
+    for background in &resolved[1..=6] {
+        if if light {
+            luminance(*background) < luminance(worst)
+        } else {
+            luminance(*background) > luminance(worst)
+        } {
+            worst = *background;
+        }
+    }
+    for i in [8, 9, 10, 11, 12, 13, 15, 16, 17] {
+        resolved[i] = readable_tone(resolved[i], worst, if light { 0 } else { 255 });
+    }
+    for (key, value) in KEYS.iter().zip(resolved) {
+        css.push_str(&format!("--mosaic-{key}: {};\n", hex(value)));
+    }
+    let [r, g, b] = resolved[0];
+    css.push_str(&format!(
+        "--mosaic-window-material: rgba({r},{g},{b},{:.2});\n",
+        f64::from(opacity) / 100.0
+    ));
     let accent = if rgb(accent).is_some() {
         accent
     } else if light {
@@ -88,11 +122,7 @@ pub(super) fn css(light: bool, accent: &str) -> String {
         "#FFFFFF"
     };
     let raw = rgb(accent).unwrap();
-    let ink = hex(readable_tone(
-        raw,
-        rgb(values[6]).unwrap(),
-        if light { 0 } else { 255 },
-    ));
+    let ink = hex(readable_tone(raw, worst, if light { 0 } else { 255 }));
     let fill = hex(readable_tone(
         raw,
         rgb(on).unwrap(),
@@ -111,9 +141,9 @@ mod tests {
     use super::*;
     #[test]
     fn arbitrary_accent_cannot_inject_css() {
-        assert!(!css(false, "red; } * {").contains("* {"));
-        assert!(css(false, "#010203").contains("--mosaic-on-accent: #FFFFFF"));
-        assert!(css(true, "#FAF4FF").contains("--mosaic-on-accent: #000000"));
+        assert!(!css(false, "red; } * {", None, 100).contains("* {"));
+        assert!(css(false, "#010203", None, 100).contains("--mosaic-on-accent: #FFFFFF"));
+        assert!(css(true, "#FAF4FF", None, 100).contains("--mosaic-on-accent: #000000"));
     }
     #[test]
     fn midtone_actions_retain_text_contrast_in_both_modes() {
@@ -127,6 +157,32 @@ mod tests {
             for (palette, toward) in [(DARK, 255), (LIGHT, 0)] {
                 let bg = rgb(palette[6]).unwrap();
                 assert!(contrast(readable_tone(raw, bg, toward), bg) >= 7.);
+            }
+        }
+    }
+    #[test]
+    fn material_preserves_text_with_adversarial_backdrops() {
+        for light in [false, true] {
+            for tint in [[255, 255, 255], [0, 0, 0], [1, 35, 255]] {
+                for opacity in [88, 100] {
+                    let colors = css(light, "#577A8B", Some(tint), opacity);
+                    let get = |key: &str| {
+                        let prefix = format!("--mosaic-{key}: ");
+                        rgb(colors
+                            .lines()
+                            .find(|line| line.starts_with(&prefix))
+                            .unwrap()
+                            .trim_start_matches(&prefix)
+                            .trim_end_matches(';'))
+                        .unwrap()
+                    };
+                    for backdrop in [[255; 3], [0; 3]] {
+                        let canvas = blend(get("canvas"), backdrop, 100 - opacity);
+                        for ink in ["text", "secondary", "success", "error", "focus"] {
+                            assert!(contrast(get(ink), canvas) >= 7.);
+                        }
+                    }
+                }
             }
         }
     }

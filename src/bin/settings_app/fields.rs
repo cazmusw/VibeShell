@@ -40,7 +40,228 @@ const EASING: Options = &[
     ("ease_out", Text("Замедление", "Ease out")),
     ("ease_in_out", Text("Плавная", "Ease in/out")),
 ];
+const PANEL_EDGES: Options = &[
+    ("top", Text("Сверху", "Top")),
+    ("bottom", Text("Снизу", "Bottom")),
+];
+const CLOCK: Options = &[
+    (
+        "weekday_time",
+        Text("День недели и время", "Weekday and time"),
+    ),
+    ("time24", Text("24 часа", "24 hours")),
+    ("time12", Text("12 часов", "12 hours")),
+    ("date_time", Text("Дата и время", "Date and time")),
+];
+const DENSITIES: Options = &[
+    ("compact", Text("Компактная", "Compact")),
+    ("comfortable", Text("Обычная", "Comfortable")),
+    ("spacious", Text("Свободная", "Spacious")),
+];
+const ACCENT_SOURCES: Options = &[
+    ("system", Text("Системный", "System")),
+    ("wallpaper", Text("Из обоев", "From wallpaper")),
+];
+const MATERIALS: Options = &[
+    ("solid", Text("Сплошной фон", "Solid")),
+    ("wallpaper_tint", Text("Оттенок обоев", "Wallpaper tint")),
+];
+const LANGUAGES: Options = &[
+    ("system", Text("Системный", "System")),
+    ("ru", Text("Русский", "Русский")),
+    ("en", Text("English", "English")),
+];
 pub const FIELDS: &[Field] = &[
+    Field {
+        page: "language",
+        key: "general.language",
+        name: Text("Язык интерфейса Mosaic", "Mosaic display language"),
+        desc: Text(
+            "Меняет язык приложений Mosaic без изменения локали операционной системы.",
+            "Changes the language of Mosaic applications without changing the operating-system locale.",
+        ),
+        kind: Kind::Choice(LANGUAGES),
+    },
+    Field {
+        page: "theme",
+        key: "theme.material",
+        name: Text("Материал поверхностей", "Surface material"),
+        desc: Text(
+            "Сплошной фон или матовый оттенок обоев. Не размывает окна позади.",
+            "Solid background or a matte tint derived from the wallpaper. Does not blur windows behind it.",
+        ),
+        kind: Kind::Choice(MATERIALS),
+    },
+    Field {
+        page: "theme",
+        key: "theme.surface_opacity",
+        name: Text("Непрозрачность поверхностей", "Surface opacity"),
+        desc: Text(
+            "Непрозрачность собственной поверхности Mosaic в процентах. Для уменьшения прозрачности выберите 100.",
+            "Opacity of Mosaic’s own surfaces. Use 100 percent to reduce transparency.",
+        ),
+        kind: Kind::Number(88, 100, 1),
+    },
+    Field {
+        page: "theme",
+        key: "theme.accent_source",
+        name: Text(
+            "Источник автоматического акцента",
+            "Automatic accent source",
+        ),
+        desc: Text(
+            "При выборе источника ручной цвет сбрасывается. Можно снова задать свой цвет ниже.",
+            "Selecting a source clears the manual override. You can choose a custom color below.",
+        ),
+        kind: Kind::Choice(ACCENT_SOURCES),
+    },
+    Field {
+        page: "dock",
+        key: "dock.enabled",
+        name: Text("Показывать Dock", "Show Dock"),
+        desc: Text(
+            "Показывать панель запуска приложений",
+            "Display the application dock",
+        ),
+        kind: Kind::Toggle,
+    },
+    Field {
+        page: "dock",
+        key: "dock.spacing",
+        name: Text("Расстояние между значками", "Icon spacing"),
+        desc: Text(
+            "Промежуток между приложениями в пикселях",
+            "Gap between applications in pixels",
+        ),
+        kind: Kind::Number(0, 24, 1),
+    },
+    Field {
+        page: "dock",
+        key: "dock.padding",
+        name: Text("Внутренние отступы Dock", "Dock padding"),
+        desc: Text(
+            "Свободное пространство вокруг значков в пикселях",
+            "Space around icons in pixels",
+        ),
+        kind: Kind::Number(0, 24, 1),
+    },
+    Field {
+        page: "dock",
+        key: "dock.corner_radius",
+        name: Text("Скругление Dock", "Dock corner radius"),
+        desc: Text(
+            "Радиус углов панели в пикселях",
+            "Dock corner radius in pixels",
+        ),
+        kind: Kind::Number(0, 32, 1),
+    },
+    Field {
+        page: "dock",
+        key: "dock.show_running_indicators",
+        name: Text("Индикаторы приложений", "Running app indicators"),
+        desc: Text(
+            "Отмечать приложения с открытыми окнами",
+            "Mark applications that have open windows",
+        ),
+        kind: Kind::Toggle,
+    },
+    Field {
+        page: "dock",
+        key: "dock.show_pins",
+        name: Text("Закреплённые приложения", "Show pinned apps"),
+        desc: Text(
+            "Отображать закреплённые приложения даже без открытых окон",
+            "Show pinned applications even without an open window",
+        ),
+        kind: Kind::Toggle,
+    },
+    Field {
+        page: "panel",
+        key: "panel.edge",
+        name: Text("Расположение панели", "Panel position"),
+        desc: Text(
+            "Край монитора для панели задач",
+            "Screen edge for the taskbar",
+        ),
+        kind: Kind::Choice(PANEL_EDGES),
+    },
+    Field {
+        page: "panel",
+        key: "panel.height",
+        name: Text("Высота панели", "Panel height"),
+        desc: Text(
+            "Высота строки панели в пикселях",
+            "Panel row height in pixels",
+        ),
+        kind: Kind::Number(24, 72, 1),
+    },
+    Field {
+        page: "panel",
+        key: "panel.icon_size",
+        name: Text("Размер значков панели", "Panel icon size"),
+        desc: Text("Размер значков в пикселях", "Panel icon size in pixels"),
+        kind: Kind::Number(12, 36, 1),
+    },
+    Field {
+        page: "panel",
+        key: "panel.background_color",
+        name: Text("Фон панели", "Panel background"),
+        desc: Text(
+            "Выбрать цвет или использовать цвет темы",
+            "Choose a background or use the theme color",
+        ),
+        kind: Kind::Color,
+    },
+    Field {
+        page: "panel",
+        key: "panel.clock_format",
+        name: Text("Формат часов", "Clock format"),
+        desc: Text(
+            "Формат времени и даты верхней панели",
+            "Taskbar time and date format",
+        ),
+        kind: Kind::Choice(CLOCK),
+    },
+    Field {
+        page: "panel",
+        key: "panel.all_outputs",
+        name: Text("Панель на всех экранах", "Panel on every display"),
+        desc: Text(
+            "Показывать панель на дополнительных мониторах",
+            "Show a taskbar on additional monitors",
+        ),
+        kind: Kind::Toggle,
+    },
+    Field {
+        page: "theme",
+        key: "theme.density",
+        name: Text("Плотность интерфейса", "Interface density"),
+        desc: Text(
+            "Расстояние между элементами системных приложений",
+            "Spacing between controls in Mosaic applications",
+        ),
+        kind: Kind::Choice(DENSITIES),
+    },
+    Field {
+        page: "theme",
+        key: "theme.radius",
+        name: Text("Скругление элементов", "Surface corner radius"),
+        desc: Text(
+            "Радиус углов элементов Mosaic в пикселях",
+            "Corner radius of Mosaic surfaces in pixels",
+        ),
+        kind: Kind::Number(0, 24, 1),
+    },
+    Field {
+        page: "theme",
+        key: "theme.animation_percent",
+        name: Text("Длительность анимации", "Animation duration"),
+        desc: Text(
+            "Длительность переходов в процентах от стандартной",
+            "Transition duration as a percentage of the default",
+        ),
+        kind: Kind::Number(50, 200, 5),
+    },
     Field {
         page: "theme",
         key: "theme.mode",
@@ -360,6 +581,7 @@ pub fn value<'a>(cfg: &'a toml::Value, key: &str) -> Option<&'a toml::Value> {
         let parent = match key {
             "theme.accent" => "theme",
             "dock.background_color" => "dock",
+            "panel.background_color" => "panel",
             _ => return None,
         };
         cfg.get(parent)?.as_table()?;

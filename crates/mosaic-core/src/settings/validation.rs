@@ -51,11 +51,26 @@ pub fn validate(s: &Settings) -> io::Result<()> {
     {
         return Err(io::Error::other("theme accent must be empty or #RRGGBB"));
     }
-    let color = s.dock.background_color.as_bytes();
-    let valid_color = color.is_empty()
-        || (color.len() == 7 && color[0] == b'#' && color[1..].iter().all(u8::is_ascii_hexdigit));
-    if !valid_color {
-        return Err(io::Error::other("Dock color must be empty or #RRGGBB"));
+    for color in [&s.dock.background_color, &s.panel.background_color] {
+        let color = color.as_bytes();
+        let valid_color = color.is_empty()
+            || (color.len() == 7
+                && color[0] == b'#'
+                && color[1..].iter().all(u8::is_ascii_hexdigit));
+        if !valid_color {
+            return Err(io::Error::other("surface color must be empty or #RRGGBB"));
+        }
+    }
+    if s.dock.spacing > 24
+        || s.dock.padding > 24
+        || s.dock.corner_radius > 32
+        || !(24..=72).contains(&s.panel.height)
+        || !(12..=36).contains(&s.panel.icon_size)
+        || !(88..=100).contains(&s.theme.surface_opacity)
+        || s.theme.radius > 24
+        || !(50..=200).contains(&s.theme.animation_percent)
+    {
+        return Err(io::Error::other("layout geometry or motion range"));
     }
     if !(32..=80).contains(&s.dock.icon_size)
         || !(50..=100).contains(&s.dock.icon_visual_percent)

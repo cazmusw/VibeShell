@@ -1,9 +1,13 @@
 mod editor_widgets;
 mod external;
+mod panorama;
 mod playback;
 mod playlist_editor;
 mod preferences;
 mod rotation;
+mod runtime_stats;
+mod schedule;
+mod session_events;
 mod watches;
 
 pub(in crate::wallpaper) use playback::{Playback, Prepared, prepare};
@@ -33,10 +37,16 @@ pub(crate) struct Wallpapers {
     settings: RefCell<Settings>,
     monitors: RefCell<Vec<gdk::Monitor>>,
     layers: RefCell<BTreeMap<String, Output>>,
+    geometry_watches: RefCell<Vec<(gdk::Monitor, glib::SignalHandlerId)>>,
     videos: Players,
     covered: RefCell<BTreeSet<String>>,
     fullscreen: Cell<bool>,
     reduced: Cell<bool>,
+    locked: Cell<bool>,
+    sleeping: Cell<bool>,
+    session_subs: RefCell<Vec<gio::SignalSubscription>>,
+    accent_bus: zbus::Connection,
+    published_accent: RefCell<String>,
     battery: Cell<Option<bool>>,
     saver: Cell<bool>,
     power_pending: Cell<bool>,
@@ -47,6 +57,7 @@ pub(crate) struct Wallpapers {
 
 struct Output {
     monitor: gdk::Monitor,
+    region: Option<panorama::Region>,
     rotation: Option<glib::SourceId>,
     preference: Preference,
     window: gtk::ApplicationWindow,
@@ -67,8 +78,17 @@ fn selected_path(value: &Preference) -> Option<&PathBuf> {
     value.video.as_ref().or(value.image.as_ref())
 }
 
+fn viewport(monitor: &gdk::Monitor) -> Option<(u32, u32)> {
+    let g = monitor.geometry();
+    let s = monitor.scale().max(1.);
+    Some((
+        (f64::from(g.width()) * s).ceil() as u32,
+        (f64::from(g.height()) * s).ceil() as u32,
+    ))
+}
+
 impl Wallpapers {
-    pub(crate) fn new(app: &gtk::Application) -> Rc<Self> {
+    pub(crate) fn new(app: &gtk::Application, accent_bus: zbus::Connection) -> Rc<Self> {
         let path = glib::user_config_dir().join("mosaic-shell/wallpapers.toml");
         let settings = Settings::load(&path).unwrap_or_else(|_| {
             diagnostics::event("shell", "wallpaper_settings_load_failed", 1);
@@ -76,14 +96,20 @@ impl Wallpapers {
         });
         let state = Rc::new(Self {
             app: app.clone(),
+            accent_bus,
+            published_accent: RefCell::new(String::new()),
             path,
             settings: RefCell::new(settings),
             monitors: RefCell::default(),
             layers: RefCell::default(),
+            geometry_watches: RefCell::default(),
             videos: Players::default(),
             covered: RefCell::default(),
             fullscreen: Cell::new(false),
             reduced: Cell::new(false),
+            locked: Cell::new(false),
+            sleeping: Cell::new(false),
+            session_subs: RefCell::default(),
             battery: Cell::new(None),
             saver: Cell::new(false),
             power_pending: Cell::new(false),
@@ -92,14 +118,38 @@ impl Wallpapers {
             delayed_reload: RefCell::default(),
         });
         state.watch_config();
+        state.watch_session();
         state.sync_power_watch();
         state
     }
 
     pub(crate) fn sync(self: &Rc<Self>, monitors: &[gdk::Monitor]) {
-        self.monitors.replace(monitors.to_vec());
+        if *self.monitors.borrow() != monitors {
+            for (m, id) in self.geometry_watches.borrow_mut().drain(..) {
+                m.disconnect(id);
+            }
+            self.monitors.replace(monitors.to_vec());
+            for m in monitors {
+                let weak = Rc::downgrade(self);
+                let notify = move |_: &gdk::Monitor| {
+                    let weak = weak.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(s) = weak.upgrade() {
+                            let list = s.monitors.borrow().clone();
+                            s.sync(&list);
+                        }
+                    });
+                };
+                self.geometry_watches.borrow_mut().extend([
+                    (m.clone(), m.connect_geometry_notify(notify.clone())),
+                    (m.clone(), m.connect_scale_notify(notify)),
+                ]);
+            }
+        }
         self.layers.borrow_mut().retain(|connector, output| {
-            monitors.contains(&output.monitor)
+            (!output.preference.span_displays
+                || output.region == panorama::region(monitors, &output.monitor))
+                && monitors.contains(&output.monitor)
                 && self.settings.borrow().outputs.get(connector) == Some(&output.preference)
         });
         for monitor in monitors {
@@ -114,8 +164,41 @@ impl Wallpapers {
                 self.mount(name.to_string(), monitor, preference, None);
             }
         }
+        self.publish_accent();
     }
 
+    pub(crate) fn current_accent(&self) -> String {
+        let layers = self.layers.borrow();
+        self.monitors
+            .borrow()
+            .iter()
+            .filter_map(|m| m.connector())
+            .find_map(|name| layers.get(name.as_str()))
+            .map(|o| {
+                let [r, g, b] = o.playback.accent.get().unwrap_or(o.preference.color);
+                format!("#{r:02X}{g:02X}{b:02X}")
+            })
+            .unwrap_or_default()
+    }
+    fn publish_accent(&self) {
+        let color = self.current_accent();
+        if *self.published_accent.borrow() == color {
+            return;
+        }
+        self.published_accent.replace(color.clone());
+        let bus = self.accent_bus.clone();
+        glib::spawn_future_local(async move {
+            let _ = bus
+                .emit_signal(
+                    None::<&str>,
+                    mosaic_ipc::SHELL_PATH,
+                    mosaic_ipc::SHELL_BUS,
+                    "WallpaperAccentChanged",
+                    &(color,),
+                )
+                .await;
+        });
+    }
     pub(crate) fn set_visibility(
         &self,
         reduced: bool,
@@ -144,14 +227,36 @@ impl Wallpapers {
     }
 
     fn can_animate(&self, name: &str, preference: &Preference) -> bool {
-        let pause_all = preference.pause_for_fullscreen_elsewhere && self.fullscreen.get();
-        let power = super::render_policy::power_pause(
-            preference.pause_on_battery,
-            preference.pause_on_power_saver,
+        self.pause_reason(name, preference).is_empty()
+    }
+    fn pause_reason(&self, name: &str, p: &Preference) -> &'static str {
+        if self.sleeping.get() {
+            "sleeping"
+        } else if self.locked.get() {
+            "session_locked"
+        } else if self.reduced.get() {
+            "reduced_motion"
+        } else if self.covered.borrow().contains(name) {
+            "covered"
+        } else if p.pause_for_fullscreen_elsewhere && self.fullscreen.get() {
+            "fullscreen"
+        } else if super::render_policy::power_pause(
+            p.pause_on_battery,
+            false,
             self.battery.get(),
+            false,
+        ) {
+            "battery"
+        } else if super::render_policy::power_pause(
+            false,
+            p.pause_on_power_saver,
+            None,
             self.saver.get(),
-        );
-        !(self.reduced.get() || self.covered.borrow().contains(name) || pause_all || power)
+        ) {
+            "power_saver"
+        } else {
+            ""
+        }
     }
 
     fn mount(
@@ -159,7 +264,7 @@ impl Wallpapers {
         name: String,
         monitor: &gdk::Monitor,
         preference: Preference,
-        media: Option<Prepared>,
+        media: Option<(Prepared, Option<usize>)>,
     ) {
         let picture = gtk::Picture::builder()
             .can_shrink(true)
@@ -173,7 +278,15 @@ impl Wallpapers {
         });
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&background));
-        overlay.add_overlay(&picture);
+        let region = preference
+            .span_displays
+            .then(|| panorama::region(&self.monitors.borrow(), monitor))
+            .flatten();
+        if let Some(r) = region {
+            overlay.add_overlay(&panorama::Canvas::new(&picture, r));
+        } else {
+            overlay.add_overlay(&picture);
+        }
         overlay.add_overlay(&dimmer(preference.dim));
         if preference.show_metrics {
             overlay.add_overlay(&super::metrics::label(&picture));
@@ -200,13 +313,27 @@ impl Wallpapers {
             }
         });
         let mut pending = preference.clone();
+        pending.live_viewport = viewport(monitor);
+        pending.live_connector = Some(name.clone());
+        if let Some(r) = region {
+            pending.live_viewport = Some((r.pixel_w, r.pixel_h));
+            pending.live_connector = None;
+            pending.independent_video = false;
+        }
         pending.fps = super::render_policy::Rate::display_cap(
             pending.fps,
             pending.match_monitor_rate,
             monitor.refresh_rate(),
         );
         let playback = Playback::new(picture, pending.fps);
+        let owner = Rc::downgrade(self);
+        *playback.changed.borrow_mut() = Some(Box::new(move || {
+            if let Some(w) = owner.upgrade() {
+                w.publish_accent();
+            }
+        }));
         let output = Output {
+            region,
             monitor: monitor.clone(),
             rotation: None,
             preference,
@@ -215,11 +342,27 @@ impl Wallpapers {
         };
         output.window.present();
         self.layers.borrow_mut().insert(name.clone(), output);
-        self.start_rotation(&name, &pending, &playback);
-        if let Some(media) = media {
+        self.publish_accent();
+        let scheduled = matches!(
+            pending.playlist.timing,
+            super::playlist::Timing::Daily { .. }
+        );
+        let present = media.filter(|(_, slot)| {
+            !scheduled
+                || *slot
+                    == super::playlist::local_minute()
+                        .and_then(|m| pending.playlist.timing.daily_slot(m))
+        });
+        self.start_rotation(
+            &name,
+            &pending,
+            &playback,
+            present.as_ref().and_then(|(_, slot)| *slot),
+        );
+        if let Some((media, _)) = present {
             playback.set_media(media, &self.videos, pending.independent_video);
             playback.animate(self.can_animate(&name, &pending));
-        } else if selected_path(&pending).is_some() {
+        } else if !scheduled && selected_path(&pending).is_some() {
             let weak = Rc::downgrade(self);
             let playback = Rc::downgrade(&playback);
             glib::spawn_future_local(async move {
@@ -261,6 +404,24 @@ impl Wallpapers {
         // Decode before committing; a bad file must never replace a working background.
         let mut media = match value.clone() {
             Some(mut preference) => {
+                preference.live_connector = Some(names[0].clone());
+                preference.live_viewport = self
+                    .monitors
+                    .borrow()
+                    .iter()
+                    .find(|m| m.connector().as_deref() == Some(&names[0]))
+                    .and_then(viewport);
+                if preference.span_displays {
+                    let list = self.monitors.borrow();
+                    if let Some(r) = list
+                        .iter()
+                        .find(|m| m.connector().as_deref() == Some(&names[0]))
+                        .and_then(|m| panorama::region(&list, m))
+                    {
+                        preference.live_viewport = Some((r.pixel_w, r.pixel_h));
+                        preference.live_connector = None;
+                    }
+                }
                 let refresh = self
                     .monitors
                     .borrow()
@@ -272,7 +433,24 @@ impl Wallpapers {
                     preference.match_monitor_rate,
                     refresh,
                 );
-                prepare(preference).await?
+                preference.playlist.validate()?;
+                let slot = if matches!(
+                    preference.playlist.timing,
+                    super::playlist::Timing::Daily { .. }
+                ) {
+                    let now = super::playlist::local_minute()
+                        .ok_or_else(|| std::io::Error::other("Local time unavailable"))?;
+                    let slot = preference
+                        .playlist
+                        .timing
+                        .daily_slot(now)
+                        .ok_or_else(|| std::io::Error::other("Invalid local schedule"))?;
+                    rotation::use_entry(&mut preference, slot);
+                    Some(slot)
+                } else {
+                    None
+                };
+                prepare(preference).await?.map(|media| (media, slot))
             }
             None => None,
         };
@@ -331,6 +509,20 @@ pub(super) fn dimmer(percent: u8) -> gtk::DrawingArea {
         let _ = context.paint();
     });
     shade
+}
+
+pub(super) fn media_texture(frame: Frame) -> gdk::Texture {
+    if !frame.rec2100_pq {
+        return texture(frame).upcast();
+    }
+    gdk::MemoryTextureBuilder::new()
+        .set_width(frame.width as i32)
+        .set_height(frame.height as i32)
+        .set_stride(frame.width as usize * 8)
+        .set_format(gdk::MemoryFormat::R16g16b16a16)
+        .set_color_state(&gdk::ColorState::rec2100_pq())
+        .set_bytes(Some(&glib::Bytes::from_owned(frame.rgba)))
+        .build()
 }
 
 pub(super) fn texture(frame: Frame) -> gdk::MemoryTexture {

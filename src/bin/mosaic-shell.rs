@@ -38,7 +38,16 @@ fn main() -> glib::ExitCode {
     };
     let failed = std::rc::Rc::new(std::cell::Cell::new(false));
     let failure = failed.clone();
-    app.connect_startup(mosaic_design::install);
+    app.connect_startup(|app| {
+        mosaic_design::install(app);
+        let sync = || {
+            mosaic_shell_tools::files_locale::set_language_override(
+                mosaic_design::language_override(),
+            )
+        };
+        sync();
+        mosaic_design::on_language_changed(sync);
+    });
     app.connect_activate(move |app| {
         if let Err(e) = mosaic_shell_tools::ui::run(
             app,

@@ -23,8 +23,11 @@ impl Inner {
             let m = self.model.borrow();
             (m.visible, m.enabled && !m.fullscreen, m.deadline)
         };
-        self.window.set_visible(visible && self.available.get());
-        self.trigger.set_visible(trigger && self.available.get());
+        let enabled = self.config.borrow().enabled;
+        self.window
+            .set_visible(enabled && visible && self.available.get());
+        self.trigger
+            .set_visible(enabled && trigger && self.available.get());
         if self.timer_deadline.replace(deadline) != deadline {
             if let Some(timer) = self.timer.borrow_mut().take() {
                 timer.remove();
@@ -44,7 +47,7 @@ impl Inner {
                 *self.timer.borrow_mut() = Some(timer);
             }
         }
-        if visible {
+        if visible && enabled {
             self.kick();
         }
     }

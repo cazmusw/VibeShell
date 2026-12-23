@@ -1,4 +1,4 @@
-use crate::{address::AddressBar, locale::tr, tab::icon_button};
+use crate::{address::AddressBar, locale::tr};
 use gtk::prelude::*;
 
 use crate::tab::widgets::{compact_toolbar, on_viewport_width};
@@ -26,10 +26,10 @@ impl NavigationBar {
             .visible(false)
             .build();
         places_toggle.update_property(&[gtk::accessible::Property::Label(tr("Панель навигации"))]);
-        let back = icon_button("go-previous-symbolic", tr("Назад (Alt+←)"));
-        let forward = icon_button("go-next-symbolic", tr("Вперёд (Alt+→)"));
-        let up = icon_button("go-up-symbolic", tr("На уровень выше (Alt+↑)"));
-        let refresh = icon_button("view-refresh-symbolic", tr("Обновить (F5)"));
+        let back = crate::live_labels::icon_button("go-previous-symbolic", "Назад (Alt+←)");
+        let forward = crate::live_labels::icon_button("go-next-symbolic", "Вперёд (Alt+→)");
+        let up = crate::live_labels::icon_button("go-up-symbolic", "На уровень выше (Alt+↑)");
+        let refresh = crate::live_labels::icon_button("view-refresh-symbolic", "Обновить (F5)");
         let empty_trash = gtk::Button::with_label(tr("Очистить корзину"));
         empty_trash.set_visible(false);
         let address = AddressBar::new();

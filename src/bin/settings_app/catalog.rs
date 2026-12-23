@@ -445,6 +445,379 @@ pub const PAGES: &[Page] = &[
         ),
         words: "toml config backup reset восстановить сброс резервная копия",
     },
+    Page {
+        category: "system",
+        id: "multitasking",
+        name: Text("Многозадачность", "Multitasking"),
+        desc: Text("Окна и обзор процессов", "Windows and process overview"),
+        words: "переключение task switch processes",
+    },
+    Page {
+        category: "devices",
+        id: "pointer",
+        name: Text("Мышь и тачпад", "Mouse & touchpad"),
+        desc: Text(
+            "Параметры указателя и жестов рабочего стола",
+            "Desktop pointer and gesture preferences",
+        ),
+        words: "natural scroll scrolling click sensitivity gestures",
+    },
+    Page {
+        category: "devices",
+        id: "keyboard",
+        name: Text("Клавиатура", "Keyboard"),
+        desc: Text(
+            "Повтор клавиш и системные сочетания",
+            "Key repeat and desktop shortcuts",
+        ),
+        words: "раскладки shortcuts layout",
+    },
+    Page {
+        category: "network",
+        id: "proxy",
+        name: Text("Прокси", "Proxy"),
+        desc: Text(
+            "Прокси приложений GLib и сетевые параметры сеанса",
+            "Proxy for GLib apps and session network settings",
+        ),
+        words: "PAC HTTP HTTPS SOCKS",
+    },
+    Page {
+        category: "network",
+        id: "dns",
+        name: Text("DNS и маршруты", "DNS & routes"),
+        desc: Text(
+            "Диагностика разрешения имён и IP-маршрутизации",
+            "Name resolution and IP routing diagnostics",
+        ),
+        words: "resolvectl IP DNS gateway",
+    },
+    Page {
+        category: "personalization",
+        id: "wallpaper-performance",
+        name: Text("Производительность обоев", "Wallpaper performance"),
+        desc: Text(
+            "Доставка кадров и нагрузка декодера по мониторам",
+            "Frame delivery and decoder load per monitor",
+        ),
+        words: "FPS CPU RSS FFmpeg wallpaper engine обои нагрузка",
+    },
+    Page {
+        category: "personalization",
+        id: "effects",
+        name: Text("Эффекты интерфейса", "Interface effects"),
+        desc: Text(
+            "Движение и возможности композитора",
+            "Motion and compositor capabilities",
+        ),
+        words: "blur mica transparency animation скорость анимация размытие",
+    },
+    Page {
+        category: "desktop",
+        id: "launcher",
+        name: Text("Меню приложений", "Application menu"),
+        desc: Text(
+            "Каталог запуска и закреплённые приложения",
+            "Application launcher and pinned apps",
+        ),
+        words: "пуск launcher pins",
+    },
+    Page {
+        category: "desktop",
+        id: "shortcuts",
+        name: Text("Клавиши и жесты", "Shortcuts & gestures"),
+        desc: Text(
+            "Сочетания клавиш и жесты композитора",
+            "Compositor key bindings and gestures",
+        ),
+        words: "клавиша touchpad keyboard",
+    },
+    Page {
+        category: "desktop",
+        id: "context-menus",
+        name: Text("Контекстные меню", "Context menus"),
+        desc: Text(
+            "Команды окон и поведение рабочего стола",
+            "Window actions and desktop behavior",
+        ),
+        words: "right click menu окно",
+    },
+    Page {
+        category: "apps",
+        id: "file-types",
+        name: Text("Ассоциации файлов", "File associations"),
+        desc: Text(
+            "Обработчики типов файлов и интернет-ссылок",
+            "Programs for documents and web links",
+        ),
+        words: "mime pdf html png web browser mail",
+    },
+    Page {
+        category: "accounts",
+        id: "users",
+        name: Text("Пользователи и вход", "Users & sign-in"),
+        desc: Text(
+            "Локальные учётные записи и аватар",
+            "Local accounts and profile picture",
+        ),
+        words: "avatar user account",
+    },
+    Page {
+        category: "time",
+        id: "region",
+        name: Text("Регион и форматы", "Region & formats"),
+        desc: Text(
+            "Региональные настройки и формат времени",
+            "Regional settings and clock format",
+        ),
+        words: "locale date clock keyboard layout",
+    },
+    Page {
+        category: "accessibility",
+        id: "reading",
+        name: Text("Текст и указатель", "Text & pointer"),
+        desc: Text(
+            "Размер текста и курсора в совместимых приложениях",
+            "Text size and cursor size for supported applications",
+        ),
+        words: "масштаб курсор font size text contrast accessibility",
+    },
+    Page {
+        category: "accessibility",
+        id: "visual-alerts",
+        name: Text("Визуальные уведомления", "Visual alerts"),
+        desc: Text(
+            "Визуальные сигналы и история уведомлений",
+            "Visual bell and notification history",
+        ),
+        words: "вспышка flash bell",
+    },
+    Page {
+        category: "privacy",
+        id: "activity",
+        name: Text("История активности", "Activity history"),
+        desc: Text(
+            "Хранение списка недавних файлов и использования приложений",
+            "Recent files and application usage preferences",
+        ),
+        words: "приватность privacy recents",
+    },
+    Page {
+        category: "privacy",
+        id: "sensors",
+        name: Text("Камера и микрофон", "Camera & microphone"),
+        desc: Text(
+            "Доступ к устройствам и геолокации",
+            "Device and location permissions",
+        ),
+        words: "камера микрофон геолокация location privacy",
+    },
+    Page {
+        category: "privacy",
+        id: "security",
+        name: Text("Безопасность системы", "System security"),
+        desc: Text(
+            "Состояние защиты и блокировки сеанса",
+            "System security and session lock",
+        ),
+        words: "безопасность security confinement",
+    },
+    Page {
+        category: "updates",
+        id: "update-check",
+        name: Text("Проверка обновлений", "Check for updates"),
+        desc: Text(
+            "Проверка доступных обновлений без установки",
+            "Inspect available updates without installing them",
+        ),
+        words: "update available package flatpak",
+    },
+    Page {
+        category: "developer",
+        id: "components",
+        name: Text("Компоненты сеанса", "Session components"),
+        desc: Text(
+            "Статус и перезапуск управляемых служб Mosaic",
+            "Inspect and restart managed Mosaic services",
+        ),
+        words: "restart renderer debugging перезапуск",
+    },
+    Page {
+        category: "developer",
+        id: "rendering",
+        name: Text("Параметры рендеринга", "Renderer information"),
+        desc: Text(
+            "Активный бэкенд графики и параметры сеанса",
+            "Graphics backend and session settings",
+        ),
+        words: "wayland renderer gtk experimental debug",
+    },
+];
+pub fn available_schema(sch: &str, key: &str) -> Option<gtk::gio::SettingsSchema> {
+    use gtk::gio;
+    thread_local! { static SOURCES:Vec<gio::SettingsSchemaSource>={
+        let mut sources=gio::SettingsSchemaSource::default().into_iter().collect::<Vec<_>>();
+        if let Some(path)=option_env!("MOSAIC_DESKTOP_SCHEMA_DIR") && let Ok(fallback)=gio::SettingsSchemaSource::from_directory(path,sources.first(),true){sources.push(fallback);}
+        sources
+    }; }
+    SOURCES.with(|sources| {
+        sources
+            .iter()
+            .find_map(|s| s.lookup(sch, true).filter(|s| s.has_key(key)))
+    })
+}
+pub struct DesktopField {
+    pub page: &'static str,
+    pub schema: &'static str,
+    pub key: &'static str,
+    pub widget: &'static str,
+    pub name: Text,
+    pub desc: Text,
+}
+pub const DESKTOP_FIELDS: &[DesktopField] = &[
+    DesktopField {
+        page: "reading",
+        schema: "org.gnome.desktop.interface",
+        key: "text-scaling-factor",
+        widget: "system:org.gnome.desktop.interface:text-scaling-factor",
+        name: Text("Масштаб текста GTK", "GTK text scale"),
+        desc: Text(
+            "Увеличение и уменьшение размера текста",
+            "Enlarge or reduce text",
+        ),
+    },
+    DesktopField {
+        page: "reading",
+        schema: "org.gnome.desktop.interface",
+        key: "cursor-size",
+        widget: "system:org.gnome.desktop.interface:cursor-size",
+        name: Text("Размер курсора", "Cursor size"),
+        desc: Text("Указатель мыши", "Mouse pointer size"),
+    },
+    DesktopField {
+        page: "fonts",
+        schema: "org.gnome.desktop.interface",
+        key: "font-name",
+        widget: "system:org.gnome.desktop.interface:font-name",
+        name: Text("Системный шрифт GTK", "GTK system font"),
+        desc: Text("Гарнитура и кегль", "Typeface and point size"),
+    },
+    DesktopField {
+        page: "fonts",
+        schema: "org.gnome.desktop.interface",
+        key: "icon-theme",
+        widget: "system:org.gnome.desktop.interface:icon-theme",
+        name: Text("Тема значков GTK", "GTK icon theme"),
+        desc: Text("Набор значков рабочего стола", "Desktop icon pack"),
+    },
+    DesktopField {
+        page: "fonts",
+        schema: "org.gnome.desktop.interface",
+        key: "cursor-theme",
+        widget: "system:org.gnome.desktop.interface:cursor-theme",
+        name: Text("Тема курсора GTK", "GTK cursor theme"),
+        desc: Text("Набор указателей", "Pointer theme"),
+    },
+    DesktopField {
+        page: "motion",
+        schema: "org.gnome.desktop.a11y.interface",
+        key: "high-contrast",
+        widget: "system:org.gnome.desktop.a11y.interface:high-contrast",
+        name: Text("Высокая контрастность GTK", "GTK high contrast"),
+        desc: Text("Контрастность темы GTK", "GTK theme contrast"),
+    },
+    DesktopField {
+        page: "activity",
+        schema: "org.gnome.desktop.privacy",
+        key: "remember-recent-files",
+        widget: "system:org.gnome.desktop.privacy:remember-recent-files",
+        name: Text("Запоминать недавние файлы", "Remember recent files"),
+        desc: Text("История файлов", "Document history"),
+    },
+    DesktopField {
+        page: "activity",
+        schema: "org.gnome.desktop.privacy",
+        key: "remember-app-usage",
+        widget: "system:org.gnome.desktop.privacy:remember-app-usage",
+        name: Text(
+            "История использования приложений",
+            "Application usage history",
+        ),
+        desc: Text(
+            "Запоминать использование приложений",
+            "Remember application usage",
+        ),
+    },
+    DesktopField {
+        page: "proxy",
+        schema: "org.gnome.system.proxy",
+        key: "mode",
+        widget: "system:org.gnome.system.proxy:mode",
+        name: Text("Режим прокси", "Proxy mode"),
+        desc: Text(
+            "Автоматическое или ручное подключение",
+            "Automatic or manual proxy",
+        ),
+    },
+    DesktopField {
+        page: "proxy",
+        schema: "org.gnome.system.proxy",
+        key: "autoconfig-url",
+        widget: "system:org.gnome.system.proxy:autoconfig-url",
+        name: Text("Адрес файла PAC", "PAC file URL"),
+        desc: Text(
+            "Автоматическая конфигурация прокси",
+            "Automatic proxy settings",
+        ),
+    },
+    DesktopField {
+        page: "proxy",
+        schema: "org.gnome.system.proxy.http",
+        key: "host",
+        widget: "system:org.gnome.system.proxy.http:host",
+        name: Text("Хост HTTP", "HTTP host"),
+        desc: Text("Параметры прокси", "Proxy settings"),
+    },
+    DesktopField {
+        page: "proxy",
+        schema: "org.gnome.system.proxy.http",
+        key: "port",
+        widget: "system:org.gnome.system.proxy.http:port",
+        name: Text("Порт HTTP", "HTTP port"),
+        desc: Text("Параметры прокси", "Proxy settings"),
+    },
+    DesktopField {
+        page: "proxy",
+        schema: "org.gnome.system.proxy.https",
+        key: "host",
+        widget: "system:org.gnome.system.proxy.https:host",
+        name: Text("Хост HTTPS", "HTTPS host"),
+        desc: Text("Параметры прокси", "Proxy settings"),
+    },
+    DesktopField {
+        page: "proxy",
+        schema: "org.gnome.system.proxy.https",
+        key: "port",
+        widget: "system:org.gnome.system.proxy.https:port",
+        name: Text("Порт HTTPS", "HTTPS port"),
+        desc: Text("Параметры прокси", "Proxy settings"),
+    },
+    DesktopField {
+        page: "proxy",
+        schema: "org.gnome.system.proxy.socks",
+        key: "host",
+        widget: "system:org.gnome.system.proxy.socks:host",
+        name: Text("Хост SOCKS", "SOCKS host"),
+        desc: Text("Параметры прокси", "Proxy settings"),
+    },
+    DesktopField {
+        page: "proxy",
+        schema: "org.gnome.system.proxy.socks",
+        key: "port",
+        widget: "system:org.gnome.system.proxy.socks:port",
+        name: Text("Порт SOCKS", "SOCKS port"),
+        desc: Text("Параметры прокси", "Proxy settings"),
+    },
 ];
 pub fn category(id: &str) -> Option<&'static Category> {
     CATEGORIES.iter().find(|c| c.id == id)

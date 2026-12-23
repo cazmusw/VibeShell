@@ -8,7 +8,7 @@ use super::{
     render_policy::{Rate, frame_dimensions},
 };
 use crate::{diagnostics, process};
-use gtk::{gdk, gio, glib, prelude::*};
+use gtk::{gio, glib, prelude::*};
 use serde::Deserialize;
 use std::{
     cell::{Cell, RefCell},
@@ -57,6 +57,7 @@ struct Stream {
     duration: Option<String>,
     codec_name: Option<String>,
     color_transfer: Option<String>,
+    color_primaries: Option<String>,
     avg_frame_rate: Option<String>,
     nb_frames: Option<String>,
     #[serde(default)]
@@ -96,6 +97,7 @@ pub(super) struct Clip {
     quality: Quality,
     hardware: bool,
     tone_map: bool,
+    pq: bool,
 }
 
 impl Quality {
@@ -142,7 +144,7 @@ impl Clip {
                     "-select_streams",
                     "V:0",
                     "-show_entries",
-                    "stream=codec_name,color_transfer,avg_frame_rate,nb_frames,width,height,duration:stream_side_data=rotation:format=duration",
+                    "stream=codec_name,color_transfer,color_primaries,avg_frame_rate,nb_frames,width,height,duration:stream_side_data=rotation:format=duration",
                     "-of",
                     "json",
                 ])
@@ -154,14 +156,18 @@ impl Clip {
             .streams
             .first()
             .ok_or_else(|| io::Error::other("No video track"))?;
-        let tone_map = matches!(
-            stream.color_transfer.as_deref(),
-            Some("smpte2084" | "arib-std-b67")
-        );
+        let pq = opts.color_managed_pq
+            && stream.color_transfer.as_deref() == Some("smpte2084")
+            && stream.color_primaries.as_deref() == Some("bt2020");
+        let tone_map = !pq
+            && matches!(
+                stream.color_transfer.as_deref(),
+                Some("smpte2084" | "arib-std-b67")
+            );
         if tone_map && !opts.tone_map_hdr {
             return Err(io::Error::other(super::tr(
-                "Источник HDR, а выход GTK работает в SDR. Включите преобразование HDR в SDR.",
-                "This source is HDR; the GTK output is SDR. Enable HDR-to-SDR tone mapping.",
+                "Источник HDR. Включите передачу Rec.2100 PQ или явное преобразование в SDR.",
+                "HDR source: enable tagged BT.2020 PQ or explicitly select SDR tone mapping.",
             )));
         }
         let (mut width, mut height) = (stream.width, stream.height);
@@ -221,6 +227,7 @@ impl Clip {
             quality,
             hardware: opts.allow_hardware,
             tone_map,
+            pq,
         };
         let rgba = process::capture_bytes(
             Command::new(FFMPEG).args(clip.arguments(false, 0)),
@@ -233,6 +240,7 @@ impl Clip {
         Ok((
             clip,
             Frame {
+                rec2100_pq: pq,
                 width,
                 height,
                 rgba,
@@ -242,7 +250,7 @@ impl Clip {
     }
 
     fn frame_size(&self) -> usize {
-        self.width as usize * self.height as usize * 4
+        self.width as usize * self.height as usize * (if self.pq { 8 } else { 4 })
     }
 
     fn next_frame(&self, position: u64) -> u64 {
@@ -288,7 +296,11 @@ impl Clip {
             self.height,
             self.quality.scale_filter()
         );
-        let scale = if self.tone_map {
+        let scale = if self.pq {
+            format!(
+                "zscale=p=bt2020:t=smpte2084:m=gbr:r=full,format=gbrp16le,{scale},format=rgba64le"
+            )
+        } else if self.tone_map {
             format!(
                 "zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=mobius:desat=2,zscale=t=bt709:m=bt709:r=tv,format=yuv444p,{scale}"
             )
@@ -311,7 +323,13 @@ impl Clip {
         }
         args.extend(
             [
-                "-threads", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1",
+                "-threads",
+                "1",
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                if self.pq { "rgba64le" } else { "rgba" },
+                "pipe:1",
             ]
             .map(Into::into),
         );
@@ -337,6 +355,23 @@ mod tests {
         assert!(frame.rgba[0] > 180 && frame.rgba[1] < 40 && frame.rgba[2] < 40);
     }
     #[test]
+    fn pq_preserves_bt2020_and_outputs_a_16bit_texture_buffer() {
+        let (clip, frame) = Clip::prepare_with(
+            file("hdr-pq.mp4"),
+            24,
+            false,
+            Quality::Native,
+            crate::wallpaper::DecoderOptions {
+                color_managed_pq: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(frame.rec2100_pq && clip.pq && !clip.tone_map);
+        assert_eq!(frame.rgba.len(), 64 * 64 * 8);
+        assert!(frame.rgba.chunks_exact(8).all(|p| p[6..8] == [255, 255]));
+    }
+    #[test]
     fn hdr_requires_explicit_tone_mapping() {
         let file = file("hdr-pq.mp4");
         let err = Clip::prepare(file.clone(), 24, false, Quality::Native)
@@ -351,6 +386,7 @@ mod tests {
             crate::wallpaper::DecoderOptions {
                 allow_hardware: false,
                 tone_map_hdr: true,
+                color_managed_pq: false,
             },
         )
         .unwrap();

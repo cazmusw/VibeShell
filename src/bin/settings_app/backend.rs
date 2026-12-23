@@ -192,7 +192,7 @@ impl Center {
         self.syncing.set(false);
     }
 }
-async fn call(
+pub async fn call(
     bus: &gio::DBusConnection,
     method: &str,
     params: Option<&glib::Variant>,

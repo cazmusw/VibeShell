@@ -1,7 +1,4 @@
-use crate::{
-    locale::tr,
-    tab::{icon_button, widgets::compact_toolbar},
-};
+use crate::{locale::tr, tab::widgets::compact_toolbar};
 use gtk::prelude::*;
 
 use super::navigation_bar::NavigationBar;
@@ -45,14 +42,15 @@ impl ActionBar {
         let divider = overflow::separator();
         actions.append(&divider);
 
-        let cut = icon_button("edit-cut-symbolic", tr("Вырезать (Ctrl+X)"));
-        let copy = icon_button("edit-copy-symbolic", tr("Копировать (Ctrl+C)"));
-        let paste = icon_button("edit-paste-symbolic", tr("Вставить (Ctrl+V)"));
-        let rename = icon_button("document-edit-symbolic", tr("Переименовать (F2)"));
-        let share = icon_button("send-to-symbolic", tr("Поделиться"));
+        let cut = crate::live_labels::icon_button("edit-cut-symbolic", "Вырезать (Ctrl+X)");
+        let copy = crate::live_labels::icon_button("edit-copy-symbolic", "Копировать (Ctrl+C)");
+        let paste = crate::live_labels::icon_button("edit-paste-symbolic", "Вставить (Ctrl+V)");
+        let rename =
+            crate::live_labels::icon_button("document-edit-symbolic", "Переименовать (F2)");
+        let share = crate::live_labels::icon_button("send-to-symbolic", "Поделиться");
         overflow::tooltip(&share, tr("Поделиться"), "Ctrl+Shift+S");
         share.set_action_name(Some("files-share.open"));
-        let trash = icon_button("user-trash-symbolic", tr("Переместить в корзину"));
+        let trash = crate::live_labels::icon_button("user-trash-symbolic", "Переместить в корзину");
         overflow::tooltip(&trash, tr("Переместить в корзину"), "Delete");
         for button in [&cut, &copy, &paste, &rename, &share, &trash] {
             actions.append(button);

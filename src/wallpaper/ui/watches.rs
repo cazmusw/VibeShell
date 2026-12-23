@@ -2,6 +2,19 @@ use super::*;
 impl Wallpapers {
     pub(super) fn watch_config(self: &Rc<Self>) {
         use gio::FileMonitorFlags;
+        // GIO cannot reliably follow a later-created ancestor on a first login.
+        // Create only the application's own XDG directory, with a private mode.
+        use std::os::unix::fs::DirBuilderExt;
+        if let Some(dir) = self.path.parent()
+            && !dir.exists()
+            && std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .is_err()
+        {
+            return;
+        }
         let file = gio::File::for_path(&self.path);
         let watched = file
             .parent()
@@ -80,6 +93,11 @@ impl Wallpapers {
         }));
     }
 
+    pub(super) fn refresh_after_wake(self: &Rc<Self>) {
+        if self.power_watch.borrow().is_some() {
+            self.refresh_power();
+        }
+    }
     fn refresh_power(self: &Rc<Self>) {
         if self.power_pending.replace(true) {
             return;

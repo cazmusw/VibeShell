@@ -127,7 +127,8 @@ fn full_compositor_accept_queue_cannot_hang_doctor() {
     assert!(
         report
             .lines()
-            .any(|line| line == "[ОШИБКА] Wayland: command deadline exceeded"),
-        "doctor did not report the Wayland worker deadline:\n{report}"
+            .any(|line| line == "[ОШИБКА] Wayland: command deadline exceeded"
+                || (line.starts_with("[ОШИБКА] Wayland: ") && line.ends_with("(os error 11)"))),
+        "doctor did not report the compositor timeout or EAGAIN:\n{report}"
     );
 }

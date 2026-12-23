@@ -55,7 +55,9 @@ p.add_argument('--dock-edges',action='store_true')
 p.add_argument('--drop-fixture')
 p.add_argument('--desktop-icons', action='store_true')
 p.add_argument('--wallpaper', action='store_true')
+p.add_argument('--wallpaper-test-pulse-bin',type=Path,help='Private null-sink spectrum fixture only')
 p.add_argument('--wallpaper-video')
+p.add_argument('--wallpaper-live',help='Path to packaged isolated Web renderer')
 p.add_argument('--wallpaper-shared-video', action='store_true')
 p.add_argument('--wl-copy')
 p.add_argument('--gvfsd')
@@ -251,6 +253,9 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
                 wallpaper_check.run_shared(a, env, ctl, wait, ui, fixture)
             else:
                 wallpaper_check.run(a, env, ctl, wait, ui)
+            if a.wallpaper_live:
+                import wallpaper_live_outputs
+                wallpaper_live_outputs.run(a,env,wait,ui)
         if a.notifications:
             notifications.run(a, env, children, wait)
         if a.notification_history:
@@ -447,6 +452,9 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         result={'passed':True,'real_gio_launch':True,'minimize_activate_confirmed':True,'closed_and_old_epoch_rejected':True,'pins_persisted':True,'ui_restart_backend_survived':True,'duplicate_ui_rejected':True,'isolated_bus_and_compositor':True,'manual_runner_cleanup':bool(a.session)}
         if a.wallpaper:
             result['per_monitor_wallpaper_and_reduced_motion'] = True
+            if a.wallpaper_live: result['live_web_properties_on_two_displays_and_revocation'] = True
+            if a.wallpaper_live and a.randr: result['panoramic_web_pixels_and_single_browser'] = True
+            if a.wallpaper_live and a.wallpaper_test_pulse_bin: result['opt_in_synthetic_audio_spectrum_changes_pixels'] = True
         if a.wallpaper_shared_video:
             result['shared_video_decoder'] = True
         elif a.wallpaper_video:

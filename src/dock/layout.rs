@@ -103,23 +103,25 @@ impl Inner {
         let strength = f64::from(self.config.borrow().hover.zoom_percent) / 100.;
         let x = ((f64::from(size) * strength / 2.).ceil() as i32) + 4;
         let zoom = (f64::from(size) * strength).ceil() as i32 + 4;
-        let padding = x + 8;
+        let extra = self.config.borrow().padding as i32;
+        let padding = x + 8 + extra;
         let (left, top, right, bottom) = match edge {
-            DockEdge::Bottom => (padding, zoom, padding, 8),
-            DockEdge::Left => (8, padding, zoom, padding),
-            DockEdge::Right => (zoom, padding, 8, padding),
+            DockEdge::Bottom => (padding, zoom + extra, padding, 8 + extra),
+            DockEdge::Left => (8 + extra, padding, zoom + extra, padding),
+            DockEdge::Right => (zoom + extra, padding, 8 + extra, padding),
         };
         self.items.set_margin_start(left);
         self.items.set_margin_top(top);
         self.items.set_margin_end(right);
         self.items.set_margin_bottom(bottom);
-        self.items
-            .set_spacing(3 + (size as i32 / 4 + 2 - 14).max(0));
+        self.items.set_spacing(
+            self.config.borrow().spacing as i32 + 3 + (size as i32 / 4 + 2 - 14).max(0),
+        );
         self.body.set_margin_start(if side { 0 } else { x });
         self.body.set_margin_end(if side { 0 } else { x });
         self.body.set_margin_top(if side { x } else { 0 });
         self.body.set_margin_bottom(if side { x } else { 0 });
-        let thickness = size as i32 + 28;
+        let thickness = size as i32 + 28 + 2 * extra;
         let backdrop_percent = self.config.borrow().hover.background_percent;
         let backdrop_room = (thickness * backdrop_percent as i32 + 99) / 100;
         self.spacer.set_size_request(

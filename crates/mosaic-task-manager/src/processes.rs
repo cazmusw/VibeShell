@@ -20,6 +20,15 @@ pub use tree::{terminate_tree, tree_targets};
 #[path = "processes/handles.rs"]
 mod handles;
 pub use handles::{connections, open_files};
+#[path = "processes/service.rs"]
+mod service;
+pub use service::{ServiceRef, confirmed_service, service_main};
+#[path = "processes/launch.rs"]
+mod launch;
+pub use launch::{allowed_cpus, launch_task};
+#[path = "processes/drm.rs"]
+pub(crate) mod drm;
+pub use drm::gpu_details;
 pub use procfs::executable;
 use procfs::{ProcessFiles, disk_bytes, status_field};
 
@@ -37,6 +46,12 @@ pub struct Identity {
 pub struct Process {
     pub identity: Identity,
     pub name: String,
+    pub fd_count: Option<usize>,
+    /// Visible TCP sockets with two comparable, exclusive observations; excludes UDP.
+    pub tcp_bps: Option<(u64, u64)>,
+    pub tcp_observed_bytes: Option<(u64, u64)>,
+    pub elapsed_seconds: Option<u64>,
+    pub service: Option<ServiceRef>,
     pub rss_kib: Option<u64>,
     pub vm_kib: Option<u64>,
     pub gpu_vram_bytes: Option<u64>,
@@ -59,6 +74,17 @@ pub struct Process {
     pub can_terminate: bool,
 }
 
+pub(crate) fn same_identity(id: Identity) -> bool {
+    ProcessFiles::open(id.pid)
+        .and_then(|f| f.stat())
+        .is_ok_and(|s| Identity::from(&s) == id)
+}
+#[cfg(test)]
+impl Identity {
+    pub(crate) fn fixture(pid: i32, start_time: u64) -> Self {
+        Self { pid, start_time }
+    }
+}
 impl From<&Stat> for Identity {
     fn from(stat: &Stat) -> Self {
         Self {
@@ -84,6 +110,10 @@ fn state(code: u8) -> &'static str {
 pub fn snapshot() -> io::Result<Vec<Process>> {
     let scope = ProcessScope::current();
     let mut processes = Vec::new();
+    let uptime = fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| s.split_ascii_whitespace().next()?.parse::<f64>().ok());
+    let hz = ticks_per_second();
     let users: HashMap<u32, String> = fs::read_to_string("/etc/passwd")
         .unwrap_or_default()
         .lines()
@@ -138,9 +168,22 @@ pub fn snapshot() -> io::Result<Vec<Process>> {
                 }
             })
             .collect::<String>();
+        let cgroup = files
+            .read("cgroup")
+            .ok()
+            .and_then(|s| String::from_utf8(s).ok());
         processes.push(Process {
             identity: Identity::from(&stat),
             name,
+            fd_count: files.fd_count(),
+            tcp_bps: None,
+            tcp_observed_bytes: None,
+            elapsed_seconds: uptime
+                .zip(hz)
+                .and_then(|(up, hz)| detail::age(up, stat.start_time, hz)),
+            service: cgroup
+                .as_deref()
+                .and_then(|s| service::from_cgroup(s, scope.uid)),
             rss_kib,
             gpu_vram_bytes: None,
             gpu_busy_pct: None,
@@ -148,10 +191,7 @@ pub fn snapshot() -> io::Result<Vec<Process>> {
                 .and_then(|v| v.split_whitespace().next()?.parse().ok()),
             uid,
             read_write_bps: None,
-            app_scope: files
-                .read("cgroup")
-                .ok()
-                .and_then(|b| groups::scope_key(&String::from_utf8_lossy(&b))),
+            app_scope: cgroup.as_deref().and_then(groups::scope_key),
             own,
             user: users.get(&uid).cloned().unwrap_or_else(|| uid.to_string()),
             state: state(stat.state),

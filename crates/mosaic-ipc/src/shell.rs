@@ -77,6 +77,17 @@ impl ShellApi {
             .map_err(|_| ApiError::InvalidArgument("invalid output connector".into()))?;
         self.request(|reply, _| Command::Dock(output_hint.into(), reply))
     }
+    fn get_wallpaper_accent(&self) -> Result<String, ApiError> {
+        self.request(|reply, _| Command::WallpaperAccent(reply))
+    }
+    #[zbus(signal)]
+    async fn wallpaper_accent_changed(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        color: &str,
+    ) -> zbus::Result<()>;
+    fn get_wallpaper_runtime(&self) -> Result<String, ApiError> {
+        self.request(|reply, _| Command::WallpaperRuntime(reply))
+    }
     fn preview_wallpaper(&self, output_hint: &str, path: &str) -> Result<(), ApiError> {
         Self::validate_output_hint(output_hint)
             .map_err(|_| ApiError::InvalidArgument("invalid output connector".into()))?;

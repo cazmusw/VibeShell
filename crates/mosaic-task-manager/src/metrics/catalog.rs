@@ -31,7 +31,14 @@ pub struct Session {
     pub user: String,
     pub seat: String,
 }
+#[path = "disk_health.rs"]
+mod disk_health;
+pub use disk_health::disk_health;
+#[path = "startup_add.rs"]
+mod startup_add;
+pub use startup_add::add_startup_program;
 pub struct Autostart {
+    pub icon: Option<String>,
     pub id: String,
     pub name: String,
     pub command: String,
@@ -42,7 +49,7 @@ pub struct Autostart {
 fn invalid(m: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, m)
 }
-fn valid_service(s: &str) -> bool {
+pub(crate) fn valid_service(s: &str) -> bool {
     s.len() <= 255
         && !s.starts_with('-')
         && !s.ends_with("@.service")
@@ -207,6 +214,86 @@ pub fn services(system: bool) -> io::Result<Vec<Service>> {
     }
     Ok(loaded.into_values().collect())
 }
+#[path = "activation_time.rs"]
+mod activation_time;
+pub struct UnitFile {
+    pub activation_ms: Option<u64>,
+    pub unit: String,
+    pub state: String,
+    pub preset: Option<String>,
+}
+pub fn unit_files(system: bool) -> io::Result<Vec<UnitFile>> {
+    let txt = command(
+        "systemctl",
+        &[
+            manager(system),
+            "--no-pager",
+            "--no-legend",
+            "--full",
+            "--type=service",
+            "list-unit-files",
+        ],
+        Duration::from_secs(8),
+    )?;
+    let times = command(
+        "systemd-analyze",
+        &[manager(system), "--no-pager", "blame"],
+        Duration::from_secs(3),
+    )
+    .map(|txt| activation_time::measured(&txt))
+    .unwrap_or_default();
+    Ok(txt
+        .lines()
+        .filter_map(|line| {
+            let mut f = line.split_whitespace();
+            let unit = f.next()?;
+            let state = f.next()?;
+            if !valid_service(unit) {
+                return None;
+            }
+            Some(UnitFile {
+                activation_ms: times.get(unit).copied(),
+                unit: unit.into(),
+                state: state.into(),
+                preset: f.next().filter(|v| *v != "-").map(str::to_owned),
+            })
+        })
+        .collect())
+}
+pub(crate) fn service_identity(system: bool, unit: &str) -> io::Result<(i32, String)> {
+    if !valid_service(unit) {
+        return Err(invalid("Invalid service name"));
+    }
+    let out = command(
+        "systemctl",
+        &[
+            manager(system),
+            "--no-pager",
+            "--property=Id,ControlGroup,MainPID",
+            "show",
+            "--",
+            unit,
+        ],
+        Duration::from_secs(5),
+    )?;
+    let field = |k: &str| {
+        out.lines().find_map(|l| {
+            l.split_once('=')
+                .filter(|(key, _)| *key == k)
+                .map(|(_, v)| v)
+        })
+    };
+    if field("Id") != Some(unit) {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Service was renamed or removed",
+        ));
+    }
+    Ok((
+        field("MainPID").and_then(|s| s.parse().ok()).unwrap_or(0),
+        field("ControlGroup").unwrap_or("").into(),
+    ))
+}
 pub fn service_action(system: bool, unit: &str, action: ServiceAction) -> io::Result<()> {
     require_user()?;
     if !valid_service(unit) {
@@ -233,7 +320,7 @@ pub fn service_detail(system: bool, unit: &str) -> io::Result<String> {
     if !valid_service(unit) {
         return Err(invalid("Invalid service name"));
     }
-    let fields = "--property=Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,FragmentPath,Requires,Wants,After";
+    let fields = "--property=Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,FragmentPath,User,Group,Requires,Wants,After";
     let mut detail = command(
         "systemctl",
         &[manager(system), "--no-pager", fields, "show", "--", unit],
@@ -376,6 +463,10 @@ fn desktops(dirs: &[PathBuf]) -> io::Result<Vec<Autostart>> {
         entries.push(Autostart {
             id,
             name: n,
+            icon: entry_value(&top, "Icon")
+                .or_else(|| entry_value(lower, "Icon"))
+                .filter(|v| !v.is_empty())
+                .map(str::to_owned),
             command: cmd,
             enabled: !disabled,
             source: first.clone(),

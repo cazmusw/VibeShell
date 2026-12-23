@@ -1,7 +1,7 @@
 //! Local catalogue. Steam directories are read-only; user imports are references.
 use super::{
-    MANIFEST_LIMIT, MAX_ENTRIES, MAX_PROJECTS, Project, ProjectKind, is_preview, is_video,
-    libraries, load_project, read_regular, resolve_source,
+    MANIFEST_LIMIT, MAX_ENTRIES, MAX_PROJECTS, Project, ProjectKind, inspect_project, is_preview,
+    is_video, libraries, read_regular, resolve_source,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -16,6 +16,8 @@ const MAX_INDEX: u64 = 512 * 1024;
 #[serde(default, deny_unknown_fields)]
 pub struct Index {
     pub imports: BTreeSet<PathBuf>,
+    pub managed: BTreeSet<PathBuf>,
+    pub collections: BTreeMap<String, BTreeSet<PathBuf>>,
     pub favorites: BTreeSet<PathBuf>,
     pub recent: Vec<PathBuf>,
     pub watched: BTreeMap<u64, String>,
@@ -34,6 +36,16 @@ impl Index {
     }
     fn validate(&self) -> io::Result<()> {
         if self.imports.len() > 512
+            || self.managed.len() > 512
+            || !self.managed.is_subset(&self.imports)
+            || self.collections.len() > 64
+            || self.collections.iter().any(|(name, items)| {
+                name.trim().is_empty()
+                    || name.len() > 96
+                    || name.chars().any(|c| c.is_control())
+                    || items.len() > 512
+                    || items.iter().any(|p| !p.is_absolute())
+            })
             || self.favorites.len() > 2048
             || self.recent.len() > 64
             || self.observed.len() > 100
@@ -55,37 +67,12 @@ impl Index {
     }
     /// Serialize read-modify-write across windows. Never overwrite an unreadable index.
     pub fn update(path: &Path, op: impl FnOnce(&mut Index) -> io::Result<()>) -> io::Result<Self> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("Missing library directory"))?;
-        fs::create_dir_all(parent)?;
-        let lock_path = path.with_extension("lock");
-        let fd = rustix::fs::open(
-            &lock_path,
-            rustix::fs::OFlags::RDWR
-                | rustix::fs::OFlags::CREATE
-                | rustix::fs::OFlags::NOFOLLOW
-                | rustix::fs::OFlags::NONBLOCK
-                | rustix::fs::OFlags::CLOEXEC,
-            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        )?;
-        let lock = fs::File::from(fd);
-        if !lock.metadata()?.is_file() || path.is_symlink() {
-            return Err(io::Error::other("Library settings are externally managed"));
-        }
-        lock.lock()?;
-        let mut idx = Self::load(path)?;
-        op(&mut idx)?;
-        idx.validate()?;
-        let data = serde_json::to_vec_pretty(&idx).map_err(io::Error::other)?;
-        if data.len() as u64 > MAX_INDEX {
-            return Err(io::Error::other("Library index is too large"));
-        }
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        file.write_all(&data)?;
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|e| e.error)?;
-        Ok(idx)
+        update_json(path, MAX_INDEX, || {
+            let mut idx = Self::load(path)?;
+            op(&mut idx)?;
+            idx.validate()?;
+            Ok(idx)
+        })
     }
     pub fn record_selection(&mut self, path: PathBuf) {
         self.recent.retain(|p| p != &path);
@@ -98,6 +85,9 @@ pub struct Entry {
     pub path: PathBuf,
     pub workshop: Option<u64>,
     pub title: String,
+    pub description: String,
+    pub creator: String,
+    pub diagnostic: Option<String>,
     pub kind: String,
     pub preview: Option<PathBuf>,
     pub project: Result<Project, String>,
@@ -112,6 +102,7 @@ pub struct ScanInfo {
     pub installation: bool,
     pub capped: bool,
     pub installed: BTreeSet<u64>,
+    pub records: BTreeMap<u64, super::inventory::Item>,
 }
 fn text(v: Option<&str>, limit: usize) -> String {
     v.unwrap_or("")
@@ -142,6 +133,9 @@ pub fn inspect(path: &Path, workshop: Option<u64>) -> io::Result<Entry> {
         let title = text(Some(&base), 128);
         return Ok(Entry {
             title: title.clone(),
+            description: String::new(),
+            creator: String::new(),
+            diagnostic: None,
             kind: if kind == ProjectKind::Video {
                 "video"
             } else {
@@ -183,10 +177,14 @@ pub fn inspect(path: &Path, workshop: Option<u64>) -> io::Result<Entry> {
         .and_then(|v| v.as_object())
         .map_or(0, |p| p.len());
     let preview = resolve_source(dir, v["preview"].as_str(), is_preview).ok();
-    let project = load_project(&path).map_err(|e| e.to_string());
+    let (project, diagnostic) = match inspect_project(&path) {
+        Ok((project, msg)) => (Ok(project), msg),
+        Err(e) => (Err(e.to_string()), None),
+    };
     let bytes = project
         .as_ref()
         .ok()
+        .filter(|p| !matches!(p.kind, ProjectKind::Scene | ProjectKind::Web))
         .and_then(|p| fs::metadata(&p.source).ok())
         .map(|m| m.len());
     let title = if title.trim().is_empty() {
@@ -197,6 +195,9 @@ pub fn inspect(path: &Path, workshop: Option<u64>) -> io::Result<Entry> {
     Ok(Entry {
         path,
         title,
+        description: text(v["description"].as_str(), 700),
+        creator: text(v["author"].as_str().or_else(|| v["creator"].as_str()), 128),
+        diagnostic,
         kind,
         workshop,
         project,
@@ -216,6 +217,9 @@ pub fn scan(roots: &[PathBuf], idx: &Index) -> (Vec<Entry>, ScanInfo) {
     let mut entries = Vec::new();
     let mut seen = BTreeSet::new();
     for lib in roots {
+        for (id, record) in super::inventory::read(&lib) {
+            info.records.entry(id).or_insert(record);
+        }
         info.installation |= lib.join("appmanifest_431960.acf").is_file();
         for (dir, ugc) in [
             ("workshop/content/431960", true),
@@ -269,6 +273,9 @@ pub fn scan(roots: &[PathBuf], idx: &Index) -> (Vec<Entry>, ScanInfo) {
                     path: path.clone(),
                     title: text(path.file_name().and_then(|v| v.to_str()), 128),
                     kind: "unavailable".into(),
+                    description: String::new(),
+                    creator: String::new(),
+                    diagnostic: None,
                     workshop: None,
                     project: Err(e.to_string()),
                     bytes: None,
@@ -281,4 +288,40 @@ pub fn scan(roots: &[PathBuf], idx: &Index) -> (Vec<Entry>, ScanInfo) {
     }
     entries.sort_by_cached_key(|e| (e.title.to_lowercase(), e.path.clone()));
     (entries, info)
+}
+
+pub(super) fn update_json<T: Serialize>(
+    path: &Path,
+    limit: u64,
+    change: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("Missing library directory"))?;
+    fs::create_dir_all(parent)?;
+    let lock_path = path.with_extension("lock");
+    let fd = rustix::fs::open(
+        &lock_path,
+        rustix::fs::OFlags::RDWR
+            | rustix::fs::OFlags::CREATE
+            | rustix::fs::OFlags::NOFOLLOW
+            | rustix::fs::OFlags::NONBLOCK
+            | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+    )?;
+    let lock = fs::File::from(fd);
+    if !lock.metadata()?.is_file() || path.is_symlink() {
+        return Err(io::Error::other("Library settings are externally managed"));
+    }
+    lock.lock()?;
+    let idx = change()?;
+    let data = serde_json::to_vec_pretty(&idx).map_err(io::Error::other)?;
+    if data.len() as u64 > limit {
+        return Err(io::Error::other("Library index is too large"));
+    }
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(&data)?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|e| e.error)?;
+    Ok(idx)
 }
