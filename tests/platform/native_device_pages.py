@@ -39,7 +39,7 @@ def tool(name, store=None):
     raise SystemExit("Missing test prerequisite: " + name)
 
 
-def main(binary, locale):
+def main(binary, locale, design_out=None):
     assert os.getuid() and binary.is_file() and locale in ("en", "ru")
     with tempfile.TemporaryDirectory(prefix="mosaic-device-test-") as work:
         root = Path(work)
@@ -47,6 +47,8 @@ def main(binary, locale):
             (root / key).mkdir(mode=0o700)
         for f, txt in {"rc.xml": "<labwc_config/>", "environment": "", "autostart": ""}.items():
             (root / "labwc" / f).write_text(txt)
+        if design_out is not None:
+            (root/"labwc/rc.xml").write_text('<labwc_config><windowRules><windowRule identifier="org.mosaic.Settings"><action name="Maximize"/></windowRule></windowRules></labwc_config>')
         addr = "unix:path=" + str(root / "run/session-bus")
         conf = root / "private.conf"
         conf.write_text("<busconfig><type>session</type><auth>EXTERNAL</auth><listen>"
@@ -62,6 +64,13 @@ def main(binary, locale):
             WLR_BACKENDS="headless", WLR_HEADLESS_OUTPUTS="1", WLR_RENDERER="pixman",
             WLR_LIBINPUT_NO_DEVICES="1", GTK_A11Y="atspi", AT_SPI_BUS_ADDRESS=addr,
             GSETTINGS_BACKEND="memory", GTK_USE_PORTAL="0")
+        # Nix may expose PyGObject to the script via the caller's store environment,
+        # not sys.executable. Pass only immutable store directories to fixture children.
+        for key in ("PYTHONPATH", "GI_TYPELIB_PATH"):
+            paths = [v for v in os.environ.get(key, "").split(os.pathsep)
+                     if v and Path(v).resolve().is_relative_to("/nix/store") and Path(v).is_dir()]
+            if paths:
+                env[key] = os.pathsep.join(paths)
         sandbox = [tool("bwrap", "*-bubblewrap-*/bin/bwrap"), "--die-with-parent",
             "--unshare-pid", "--unshare-net", "--ro-bind", "/nix/store", "/nix/store",
             "--ro-bind", str(BASE), str(BASE), "--proc", "/proc", "--dev", "/dev",
@@ -106,6 +115,8 @@ def main(binary, locale):
                    root / "mpris-events"], "player")
             wait(lambda: owner("org.mosaic.Services1"))
             wait(lambda: (root / "mpris-events").exists())
+            if design_out is not None:
+                design_out.mkdir(parents=True, exist_ok=True)
             app = start([*sandbox, "--page", "wifi"], "settings")
             app_owner = wait(lambda: owner(NAME))
             accessible = wait(lambda: next(iter(call("org.a11y.atspi.Registry", ROOT,
@@ -126,6 +137,12 @@ def main(binary, locale):
                     (root / "expected.log").write_text(str(missing) + "\n" + str(
                         [m for m in DATA.values() if m in v]))
                 return not missing
+            if design_out is not None:
+                from settings_visual import check_open_page
+                wait(lambda: records(DATA["wifi"]))
+                def open_page(route):
+                    subprocess.run([*sandbox, "--page", route], env=env, check=True, timeout=6)
+                check_open_page(env, ui, design_out, locale, tool, wait, open_page)
             for page, loc in LANG.items():
                 if page != "wifi":
                     subprocess.run([*sandbox, "--page", page], env=env, check=True,
@@ -160,4 +177,10 @@ def main(binary, locale):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve(), sys.argv[2])
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("locale", choices=("ru", "en"))
+    parser.add_argument("--design-out", type=Path, help="Record wide and compact Settings screenshots")
+    args = parser.parse_args()
+    main(args.binary.resolve(), args.locale, args.design_out)

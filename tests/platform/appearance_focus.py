@@ -28,9 +28,9 @@ def verify(b, root, launch, wait, walk, find, owner):
         assert header == b"P6" and depth == b"255"
         w, h = map(int, dim.split())
         roles = (
-            ("#F5F7FB", "#EDF0F5", "#F0F3F8", "#FFFFFF")
+            ("#FFFFFF", "#F7F8FA", "#F1F2F4", "#FAFAFB")
             if mode == "light"
-            else ("#1C1F28", "#191C24", "#232630", "#282B33")
+            else ("#101114", "#151619", "#1C1D21", "#202126")
         )
         palette = {bytes.fromhex(c[1:]) for c in roles}
         return sum(
@@ -246,7 +246,7 @@ def verify(b, root, launch, wait, walk, find, owner):
             w, h = map(int, dim.split())
             lo, hi = 75 * w * 3, (h - 100) * w * 3
             selected = bytes(
-                (a * 80 + b * 20 + 50) // 100 for a, b in zip((53, 58, 70), rgb)
+                (a * 88 + b * 12 + 50) // 100 for a, b in zip((54, 56, 62), rgb)
             )
             colors = {rgb, selected}
             return sum(raw[i : i + 3] in colors for i in range(lo, hi, 3))

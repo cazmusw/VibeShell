@@ -27,10 +27,13 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 fn readable_tone(source: [u8; 3], against: [u8; 3], toward: u8) -> [u8; 3] {
+    tone_for_ratio(source, against, toward, 7.0)
+}
+fn tone_for_ratio(source: [u8; 3], against: [u8; 3], toward: u8, ratio: f64) -> [u8; 3] {
     for i in 0..=255u32 {
         let c =
             source.map(|v| ((u32::from(v) * (255 - i) + u32::from(toward) * i + 127) / 255) as u8);
-        if contrast(c, against) >= 7.0 {
+        if contrast(c, against) >= ratio {
             return c;
         }
     }
@@ -39,7 +42,7 @@ fn readable_tone(source: [u8; 3], against: [u8; 3], toward: u8) -> [u8; 3] {
 fn hex(c: [u8; 3]) -> String {
     format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
-const KEYS: [&str; 18] = [
+const KEYS: [&str; 20] = [
     "canvas",
     "sidebar",
     "title",
@@ -58,16 +61,20 @@ const KEYS: [&str; 18] = [
     "teal",
     "lilac",
     "folder",
+    "divider",
+    "control-line",
 ];
-const DARK: [&str; 18] = [
-    "#1C1F28", "#191C24", "#171A21", "#232630", "#282B33", "#30343E", "#353A46", "#2D303A",
-    "#F0F1F4", "#CCD1DB", "#6BCB91", "#E5B567", "#E57373", "#D5E4FF", "#A5A9B4", "#82CFBC",
-    "#C6ABEF", "#E8BF73",
+// Keep work surfaces neutral. Dividers organize content; control-line is
+// separately contrast-corrected where the edge identifies an input.
+const DARK: [&str; 20] = [
+    "#101114", "#151619", "#191A1E", "#1C1D21", "#202126", "#26272D", "#36383E", "#3B3D45",
+    "#EEEFF1", "#CCCED4", "#75CC9C", "#E5B567", "#F28F93", "#D5DFEF", "#92959F", "#8BCFC5",
+    "#C7B6DC", "#D8BC89", "#2B2D33", "#878A95",
 ];
-const LIGHT: [&str; 18] = [
-    "#F5F7FB", "#EDF0F5", "#E8EDF4", "#F0F3F8", "#FFFFFF", "#E1E7EF", "#D4DFEF", "#CAD2DE",
-    "#17202F", "#384557", "#16603A", "#724C09", "#872C2E", "#0047A5", "#536072", "#13584C",
-    "#59416E", "#81551A",
+const LIGHT: [&str; 20] = [
+    "#FFFFFF", "#F7F8FA", "#FAFAFB", "#F1F2F4", "#FAFAFB", "#EBEDF0", "#DDE0E5", "#CBCDD4",
+    "#17181C", "#40434D", "#165E3D", "#6F4A08", "#922833", "#314763", "#666873", "#17564E",
+    "#58446C", "#695023", "#E3E4E8", "#767984",
 ];
 fn blend(a: [u8; 3], b: [u8; 3], percent_b: u32) -> [u8; 3] {
     std::array::from_fn(|i| {
@@ -91,16 +98,12 @@ pub(super) fn resolve(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity:
             *color = blend(*color, tint, 8);
         }
     }
-    let accent = rgb(accent).unwrap_or(if light {
-        [40, 92, 166]
-    } else {
-        [145, 181, 255]
-    });
+    let accent = rgb(accent).unwrap_or([94, 90, 180]);
     // Neutral foundations preserve the chosen mode. All applications use the same
     // accent-tinted selection, hover, outlines and actionable foreground.
-    resolved[5] = blend(resolved[5], accent, 10);
-    resolved[6] = blend(resolved[6], accent, 20);
-    resolved[13] = blend(resolved[13], accent, 50);
+    resolved[5] = blend(resolved[5], accent, 4);
+    resolved[6] = blend(resolved[6], accent, 12);
+    resolved[13] = blend(resolved[13], accent, 18);
     // A very bright accent on a dark selection (or the reverse) can make a
     // 7:1 foreground mathematically impossible. Adjust only that background
     // before resolving its ink; manual accents retain their raw brand value.
@@ -124,6 +127,7 @@ pub(super) fn resolve(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity:
     for i in [8, 9, 10, 11, 12, 13, 15, 16, 17] {
         resolved[i] = readable_tone(resolved[i], worst, if light { 0 } else { 255 });
     }
+    resolved[19] = tone_for_ratio(resolved[19], worst, if light { 0 } else { 255 }, 3.0);
     for (key, value) in KEYS.iter().zip(resolved) {
         css.push_str(&format!("--mosaic-{key}: {};\n", hex(value)));
     }
@@ -239,6 +243,31 @@ mod tests {
                 css(light, "#AA0022", None, 100),
                 css(light, "#22AA00", None, 100)
             );
+        }
+    }
+    #[test]
+    fn essential_control_boundaries_are_not_dividers() {
+        for light in [false, true] {
+            for accent in ["#FFFFFF", "#000000", "#FF00FF", "#17C280"] {
+                let out = css(light, accent, None, 100);
+                let read = |key| {
+                    rgb(out
+                        .split_once(&format!("--mosaic-{key}: "))
+                        .unwrap()
+                        .1
+                        .split(';')
+                        .next()
+                        .unwrap())
+                    .unwrap()
+                };
+                for bg in ["canvas", "surface", "card", "selected", "hover"] {
+                    assert!(
+                        contrast(read("control-line"), read(bg)) >= 3.0,
+                        "{light} {accent} {bg}"
+                    );
+                }
+                assert_ne!(read("control-line"), read("divider"));
+            }
         }
     }
     #[test]

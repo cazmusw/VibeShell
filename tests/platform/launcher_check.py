@@ -27,7 +27,7 @@ def prepare(apps, root, python, probe):
     )
 
 
-def run(ctl, wait, fixture, root, wtype, env):
+def run(ctl, wait, fixture, root, wtype, env, *, native=None):
     def logs():
         return ctl("logs").stdout
 
@@ -60,7 +60,11 @@ def run(ctl, wait, fixture, root, wtype, env):
         "[Desktop Entry]\nType=Application\nName=Wine App\n"
         f'Exec="{sys.executable}" "{script}"\n'
     )
-    ctl("launcher")
-    wait(lambda: "launcher" in ctl("dialog", "state").stdout)
-    subprocess.run([wtype, "Wine App", "-k", "Return"], env=env, check=True, timeout=5)
-    wait(marker.is_file)
+    if native is not None:
+        from launcher_catalog import exercise
+        exercise(native, env, ctl, wait, marker)
+    else:
+        ctl("launcher")
+        wait(lambda: "launcher" in ctl("dialog", "state").stdout)
+        subprocess.run([wtype, "Wine App", "-k", "Return"], env=env, check=True, timeout=5)
+        wait(marker.is_file)

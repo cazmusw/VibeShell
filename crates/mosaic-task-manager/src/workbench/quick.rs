@@ -157,6 +157,16 @@ impl Quick {
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .child(&strip)
             .build();
+        root.add_css_class("task-resource-rail");
+        for card in &entries {
+            let weak = card.button.downgrade();
+            let index = card.index.clone();
+            picker.connect_selected_notify(move |s| {
+                if let Some(b) = weak.upgrade() {
+                    mark_current(&b, index.get() == Some(s.selected()));
+                }
+            });
+        }
         Self { root, entries }
     }
     pub fn break_history(&self) {
@@ -168,7 +178,7 @@ impl Quick {
             h.push_back(None);
         }
     }
-    pub fn update(&self, tel: &Telemetry) {
+    pub fn update(&self, tel: &Telemetry, selected: u32) {
         for c in &self.entries {
             if let Some((idx, s)) = tel
                 .series
@@ -178,6 +188,7 @@ impl Quick {
                 .find(|(_, s)| match_series(c.kind, &s.id, s.unit))
             {
                 c.index.set(Some(idx as u32));
+                mark_current(&c.button, selected == idx as u32);
                 c.button.set_visible(true);
                 let val = s
                     .value
@@ -203,6 +214,13 @@ impl Quick {
                 c.samples.borrow_mut().clear();
             }
         }
+    }
+}
+fn mark_current(button: &gtk::Button, selected: bool) {
+    if selected {
+        button.add_css_class("current-resource");
+    } else {
+        button.remove_css_class("current-resource");
     }
 }
 impl Card {

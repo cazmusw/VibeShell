@@ -1,9 +1,9 @@
 """Find notification backgrounds in a fixture frame instead of hard-coding button positions."""
 import subprocess
 
-DARK_CARD = (40, 43, 51)
-LIGHT_CARD = (255, 255, 255)
-LIGHT_FOCUS = (13, 51, 104)
+DARK_CARD = (32, 33, 38)
+LIGHT_CARD = (250, 250, 251)
+LIGHT_FOCUS = (47, 61, 94)
 
 
 def ppm(args, env, geometry):
@@ -27,7 +27,13 @@ def cards(args, env, geometry, color):
     for row in range(height + 1):
         start = row * width * 3
         line = pixels[start:start + width * 3]
-        if line.count(rgb) >= 48:
+        # A now-filled action can occupy nearly all of a wide card. Keep its
+        # row if both previously observed side gutters still have card pixels;
+        # never include blank desktop or the gap between two distinct cards.
+        side_gutters = (top is not None and right - left >= 48 and row < height
+                        and line[(left + 2)*3:(left + 3)*3] == rgb
+                        and line[(right - 3)*3:(right - 2)*3] == rgb)
+        if side_gutters or line.count(rgb) >= 48:
             # Take only pixel-aligned matches.
             indices = [i // 3 for i in range(0, len(line), 3) if line[i:i + 3] == rgb]
             if indices:

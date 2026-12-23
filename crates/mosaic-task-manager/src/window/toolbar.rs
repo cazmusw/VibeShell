@@ -9,12 +9,13 @@ pub(super) struct Toolbar {
 impl Toolbar {
     pub(super) fn append_to(content: &gtk::Box, window: &gtk::ApplicationWindow) -> Self {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        row.add_css_class("actions");
+        row.add_css_class("task-instruments");
         let count = gtk::Label::builder()
             .xalign(0.)
             .hexpand(true)
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
+        count.add_css_class("task-readout");
         row.append(&count);
         let speed = gtk::DropDown::from_strings(&[
             t("250 мс", "250 ms"),
@@ -66,6 +67,7 @@ fn launch_dialog(win: &gtk::ApplicationWindow) {
         .title(t("Новая задача", "Run new task"))
         .default_width(430)
         .build();
+    dialog.add_css_class("mosaic-surface");
     let area = gtk::Box::new(gtk::Orientation::Vertical, 8);
     dialog.set_child(Some(&area));
     area.set_spacing(8);

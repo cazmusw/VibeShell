@@ -215,7 +215,7 @@ impl Default for Theme {
             surface_opacity: 100,
             accent_source: AccentSource::System,
             density: Density::Comfortable,
-            radius: 12,
+            radius: 8,
             animation_percent: 100,
             accent: String::new(),
             mode: ThemeMode::default(),

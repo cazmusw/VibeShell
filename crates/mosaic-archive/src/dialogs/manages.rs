@@ -47,6 +47,7 @@ impl Dialogs {
             .default_width(620)
             .default_height(440)
             .build();
+        w.add_css_class("mosaic-surface");
         if p.application().is_some() && self.app.windows().len() < 2 {
             w.set_transient_for(Some(p));
         }

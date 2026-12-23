@@ -300,7 +300,7 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         ctl('window','close',*settings_key)
         wait(lambda:not settings_window())
         if a.launcher_check:
-            launcher_check.run(ctl, wait, fixture, root, a.wtype, env)
+            launcher_check.run(ctl, wait, fixture, root, a.wtype, env, native=a if a.atspi_registry else None)
             w = wait(fixture)
         else:
             ctl('launch','mosaic-stage-0-probe.desktop');w=wait(fixture)

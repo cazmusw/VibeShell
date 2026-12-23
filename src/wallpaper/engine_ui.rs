@@ -290,6 +290,7 @@ fn open(parent: &gtk::Window, output: Option<String>, outputs: Vec<String>, sele
         .title(t("Библиотека обоев", "Wallpaper library"))
         .build();
     window.add_css_class("mosaic-surface");
+    window.add_css_class("mosaic-settings");
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 8);
     pad(&outer, 12);
     window.set_child(Some(&outer));

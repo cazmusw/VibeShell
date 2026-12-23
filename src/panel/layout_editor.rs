@@ -71,7 +71,10 @@ impl LayoutEditor {
                 let shortcut = PanelItem::SHORTCUTS.contains(&item);
                 let name = item_name(item);
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                row.add_css_class("settings-order-row");
                 let title = gtk::Label::new(Some(name));
+                title.set_wrap(true);
+                title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
                 title.set_xalign(0.);
                 title.set_hexpand(true);
                 row.append(&title);

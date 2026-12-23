@@ -34,6 +34,8 @@ struct Center {
     output_hint: RefCell<String>,
     page_state: gio::SimpleAction,
     sidebar: gtk::Box,
+    nav_search: gtk::Box,
+    compact_search: gtk::Box,
     nav: Vec<(&'static str, gtk::Button, gtk::Label)>,
     search: gtk::SearchEntry,
     back: gtk::Button,
@@ -107,30 +109,40 @@ impl Center {
         header.pack_start(&compact);
         let title = gtk::Label::new(Some(t("Настройки Mosaic", "Mosaic Settings")));
         title.add_css_class("heading");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        title.set_max_width_chars(24);
         header.set_title_widget(Some(&title));
         window.set_titlebar(Some(&header));
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 4);
         sidebar.add_css_class("mosaic-sidebar");
         sidebar.add_css_class("settings-sidebar");
-        sidebar.set_size_request(252, -1);
+        sidebar.set_size_request(232, -1);
+        let nav_search = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        nav_search.add_css_class("settings-search-slot");
+        sidebar.append(&nav_search);
         let nav_sc = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vexpand(true)
             .build();
-        let list = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         nav_sc.set_child(Some(&list));
         sidebar.append(&nav_sc);
         root.append(&sidebar);
         let mut nav = Vec::new();
         for c in catalog::CATEGORIES {
+            if c.id == "system" || c.id == "accounts" {
+                let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                separator.add_css_class("settings-rail-divider");
+                list.append(&separator);
+            }
             let name = t(c.name.0, c.name.1);
             let btn = gtk::Button::new();
             btn.add_css_class("flat");
             btn.add_css_class("settings-nav");
             btn.set_tooltip_text(Some(name));
             btn.update_property(&[gtk::accessible::Property::Label(name)]);
-            let r = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            let r = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             r.append(&gtk::Image::from_icon_name(c.icon));
             let l = gtk::Label::new(Some(name));
             l.set_xalign(0.);
@@ -152,9 +164,13 @@ impl Center {
             "Поиск по настройкам",
             "Search settings",
         ))]);
-        column.append(&search);
+        nav_search.append(&search);
+        let compact_search = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        compact_search.set_visible(false);
+        column.append(&compact_search);
         let crumb = widgets::button("");
         crumb.add_css_class("flat");
+        crumb.add_css_class("settings-crumb");
         crumb.add_css_class("mosaic-muted");
         column.append(&crumb);
         let scroll = gtk::ScrolledWindow::builder()
@@ -171,7 +187,8 @@ impl Center {
         let subheading = widgets::text("", "mosaic-muted");
         main.append(&heading_focus);
         main.append(&subheading);
-        let items = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        items.add_css_class("settings-register");
         main.append(&items);
         scroll.set_child(Some(&main));
         column.append(&scroll);
@@ -180,6 +197,9 @@ impl Center {
         column.append(&notice);
         root.append(&column);
         window.set_child(Some(&root));
+        // An initial page is a reading destination, not a text-edit action.
+        // Ctrl+F or Tab enters the live search field deliberately.
+        gtk::prelude::GtkWindowExt::set_focus(&window, Some(&heading_focus));
         let size = gtk::WidgetPaintable::new(Some(&window));
         let page_state =
             gio::SimpleAction::new_stateful("page-state", None, &(false, "", "").to_variant());
@@ -192,6 +212,8 @@ impl Center {
             page_provider: Default::default(),
             output_hint: Default::default(),
             sidebar,
+            nav_search,
+            compact_search,
             nav,
             search,
             back,
@@ -310,6 +332,7 @@ impl Center {
                 if mods.contains(gdk::ModifierType::CONTROL_MASK)
                     && matches!(k, gdk::Key::f | gdk::Key::F)
                 {
+                    s.window.set_focus_visible(true);
                     s.search.grab_focus();
                     return glib::Propagation::Stop;
                 }
@@ -425,10 +448,25 @@ impl Center {
     fn resize(&self) {
         let width = self.window.width();
         let v = self.manual_compact.get() || (width > 0 && width < 800);
+        self.fit_fields(width);
         if self.compact.replace(v) == v {
             return;
         }
-        self.sidebar.set_size_request(if v { 52 } else { 252 }, -1);
+        let had_search_focus = gtk::prelude::GtkWindowExt::focus(&self.window)
+            .is_some_and(|w| w == self.search || w.is_ancestor(&self.search));
+        let (from, to) = if v {
+            (&self.nav_search, &self.compact_search)
+        } else {
+            (&self.compact_search, &self.nav_search)
+        };
+        from.remove(&self.search);
+        to.append(&self.search);
+        self.compact_search.set_visible(v);
+        self.nav_search.set_visible(!v);
+        self.sidebar.set_size_request(if v { 52 } else { 232 }, -1);
+        if had_search_focus {
+            self.search.grab_focus();
+        }
         for (_, _, l) in &self.nav {
             l.set_visible(!v);
         }
@@ -516,12 +554,12 @@ impl Center {
             };
             btn.update_state(&[gtk::accessible::State::Selected(Some(current))]);
         }
+        self.crumb.set_visible(searching || id != "home");
         self.back
             .set_sensitive(searching || !self.history.borrow().is_empty());
         self.scroll.vadjustment().set_value(0.);
         if searching {
-            self.crumb
-                .set_label(self.t("Настройки › Поиск", "Settings › Search"));
+            self.crumb.set_label(self.t("‹ Настройки", "‹ Settings"));
             self.crumb.set_sensitive(true);
             self.heading
                 .set_text(self.t("Результаты поиска", "Search results"));
@@ -542,11 +580,12 @@ impl Center {
         self.subheading
             .set_text(self.tr(pg.map_or(cat.desc, |p| p.desc)));
         self.crumb.set_sensitive(id != "home");
-        self.crumb.set_label(&format!(
-            "{} › {}",
-            self.t("Настройки", "Settings"),
+        let parent_name = if pg.is_some() {
             self.tr(cat.name)
-        ));
+        } else {
+            self.t("Настройки", "Settings")
+        };
+        self.crumb.set_label(&format!("‹ {parent_name}"));
         if id == "home" {
             self.home();
         } else if let Some(pg) = pg {

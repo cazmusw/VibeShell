@@ -515,6 +515,13 @@ impl Window {
             return;
         }
         wipe(&self.details);
+        let heading = table::label(if rows.len() == 1 {
+            tr("Сведения об элементе", "Member details")
+        } else {
+            tr("Сведения об архиве", "Archive details")
+        });
+        heading.add_css_class("archive-section");
+        self.details.append(&heading);
         let mut fields = Vec::new();
         if rows.len() == 1 {
             let r = &rows[0];
@@ -567,7 +574,8 @@ impl Window {
         for (k, v) in fields {
             if !k.is_empty() {
                 let l = table::label(&k);
-                l.add_css_class("mosaic-muted");
+                l.add_css_class("archive-meta-key");
+                l.set_margin_top(3);
                 self.details.append(&l);
             }
             let l = gtk::Label::builder()

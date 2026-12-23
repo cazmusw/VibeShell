@@ -11,46 +11,76 @@ window.mosaic-panel > box {
 window.mosaic-dock { background: transparent; --mosaic-dock-contrast: var(--mosaic-canvas); }
 .dock-surface {
   --mosaic-dock-color: var(--mosaic-surface);
-  --mosaic-dock-rim: var(--mosaic-line);
+  --mosaic-dock-rim: var(--mosaic-divider);
   background: color-mix(in srgb, var(--mosaic-dock-custom-color, var(--mosaic-dock-color)) var(--mosaic-dock-coverage, 100%), transparent);
   border: 1px solid color-mix(in srgb, var(--mosaic-dock-rim) var(--mosaic-dock-coverage, 100%), transparent);
-  border-radius: 18px;
+  border-radius: 10px;
   padding: 0;
 }
 .mosaic-dock .dock-item, .mosaic-dock .dock-grid {
   text-shadow: var(--mosaic-dock-shadow, none);
   -gtk-icon-shadow: var(--mosaic-dock-shadow, none);
 }
-.dock-item { background: transparent; border: 1px solid transparent; border-radius: 13px; padding: 3px; min-width: 48px; }
+.dock-item { box-shadow: none; background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 3px; min-width: 48px; }
 .dock-icon { color: var(--mosaic-card); }
 .dock-icon image { color: var(--mosaic-text); }
 .dock-item.active .dock-icon { color: var(--mosaic-selected); }
-.dock-item.active { outline: 1px solid var(--mosaic-focus); outline-offset: -2px; }
+.dock-item.active { background: var(--mosaic-selected); }
 .dock-window-indicator { color: var(--mosaic-accent-ink); }
 .dock-app-divider { background-color: var(--mosaic-line); }
 .dock-item:hover, .dock-grid:hover { background: var(--mosaic-hover); }
-.dock-grid { background: transparent; color: var(--mosaic-text); border: none; border-radius: 13px; font-size: 30px; min-width: 40px; padding: 8px; }
+.dock-grid { box-shadow: none; background: transparent; color: var(--mosaic-text); border: none; border-radius: 6px; font-size: 30px; min-width: 40px; padding: 8px; }
 .dock-item:focus-visible, .dock-grid:focus-visible { outline: 2px solid var(--mosaic-focus); outline-offset: -2px; }
 .dock-trash image { -gtk-icon-size: 24px; -gtk-icon-shadow: var(--mosaic-dock-shadow, none); }
-.fallback-icon { background: var(--mosaic-action-fill); color: var(--mosaic-on-accent); border-radius: 10px; font-weight: 600; font-size: 20px; }
+.fallback-icon { background: var(--mosaic-action-fill); color: var(--mosaic-on-accent); border-radius: 5px; font-weight: 600; font-size: 16px; }
 .panel-button { background: transparent; color: var(--mosaic-text); border: none; padding: 2px 6px; min-width: 20px; min-height: 24px; }
-.panel-button:hover, .panel-button.quick-open { background: alpha(currentColor, .18); }
-.panel-menu { font-size: 17px; font-weight: 700; }
-.panel-active { font-weight: 700; font-size: 13px; }
+.panel-button:hover, .panel-button.quick-open { background: alpha(currentColor, .12); }
+.panel-menu { font-size: 17px; font-weight: 600; }
+.panel-active { font-weight: 600; font-size: 13px; }
 .panel-toggle-track { min-width: 15px; padding: 1px; border-radius: 6px; background: currentColor; }
 .panel-toggle-track > box { min-width: 4px; min-height: 4px; border-radius: 50%; background: var(--mosaic-panel-color); }
-window.mosaic-window { background: var(--mosaic-canvas); color: var(--mosaic-text); }
-.mosaic-window headerbar { background: var(--mosaic-title); color: var(--mosaic-text); border: none; }
-.mosaic-window button { background: var(--mosaic-card); color: var(--mosaic-text); border: 1px solid var(--mosaic-line); border-radius: 10px; padding: 8px; }
+/* A shell overlay is a single plane, not a series of outlined frames. */
+window.mosaic-window, window.mosaic-window:focus-within {
+  background: var(--mosaic-canvas); color: var(--mosaic-text); border: none; outline: none; box-shadow: none;
+}
+.mosaic-window headerbar { background: var(--mosaic-sidebar); color: var(--mosaic-text); border: none; box-shadow: none; }
+.mosaic-window .dialog-heading { font-size: 18px; font-weight: 600; }
+.mosaic-window button { background: var(--mosaic-card); color: var(--mosaic-text); border: none; border-radius: 5px; box-shadow: none; padding: 6px 10px; }
 .mosaic-window button:hover { background: var(--mosaic-hover); }
-.mosaic-window headerbar button { padding: 4px; min-width: 24px; min-height: 24px; }
+.mosaic-window button:active { background: var(--mosaic-selected); }
+.mosaic-window headerbar button { padding: 3px; min-width: 26px; min-height: 26px; background: transparent; }
+.mosaic-window headerbar button:hover { background: var(--mosaic-hover); }
 .mosaic-window list, .mosaic-window row { background: transparent; color: var(--mosaic-text); }
-.mosaic-window searchentry { background: var(--mosaic-canvas); color: var(--mosaic-text); border: 1px solid var(--mosaic-focus); border-radius: 10px; }
-.mosaic-window row { margin-bottom: 4px; }
+.mosaic-window .catalog-search {
+  background: var(--mosaic-surface); color: var(--mosaic-text); border: 1px solid var(--mosaic-line);
+  border-radius: 5px; min-height: 32px; box-shadow: none;
+}
+.mosaic-launcher headerbar { background: var(--mosaic-canvas); padding: 6px 12px; }
+.mosaic-launcher .dialog-heading { margin-left: 4px; }
+.mosaic-launcher scrolledwindow, .mosaic-launcher viewport, .mosaic-launcher .catalog-list,
+.mosaic-launcher .catalog-list > row, .mosaic-launcher .catalog-search:focus-within {
+  outline: none; box-shadow: none;
+}
+.mosaic-launcher .catalog-search > text { outline: none; box-shadow: none; }
+.mosaic-window.mosaic-launcher .catalog-search:focus-within:focus-visible {
+  outline: none; box-shadow: inset 0 -3px var(--mosaic-focus);
+}
+.catalog-caption { color: var(--mosaic-secondary); font-size: .92em; font-weight: 600; padding: 7px 4px 5px; border-bottom: 1px solid var(--mosaic-divider); }
+.catalog-count { font-weight: 400; font-feature-settings: "tnum"; }
+.mosaic-launcher .catalog-list > row { padding: 0; margin: 0; border: 0; }
+.mosaic-launcher button.catalog-button, .mosaic-launcher .catalog-more > button {
+  background: transparent; color: var(--mosaic-text); border: none; border-radius: 4px; box-shadow: none;
+  padding: 3px 8px; min-height: 28px;
+}
+.mosaic-launcher button.catalog-button:hover, .mosaic-launcher .catalog-more > button:hover { background: var(--mosaic-hover); }
+.mosaic-launcher button.catalog-button:active, .mosaic-launcher .catalog-more > button:active { background: var(--mosaic-selected); }
+.mosaic-launcher .fallback-icon { background: var(--mosaic-card); color: var(--mosaic-secondary); font-size: 13px; }
+.catalog-empty { color: var(--mosaic-secondary); }
 .dock-trigger, .dock-scroll { background: transparent; border: none; padding: 0; min-height: 0; }
 .dock-scroll viewport { background: transparent; }
-.mosaic-popup contents { background: var(--mosaic-surface); color: var(--mosaic-text); border: 1px solid var(--mosaic-line); border-radius: 10px; padding: 6px; }
-.mosaic-popup button { background: var(--mosaic-card); color: var(--mosaic-text); border-radius: 6px; padding: 8px; }
+.mosaic-popup contents { background: var(--mosaic-surface); color: var(--mosaic-text); border: 1px solid var(--mosaic-line); border-radius: 6px; padding: 4px; }
+.mosaic-popup button { background: transparent; color: var(--mosaic-text); border-radius: 4px; padding: 5px 8px; }
+.mosaic-popup button:hover { background: var(--mosaic-hover); }
 .wallpaper-settings-card {
   background: var(--mosaic-card);
   border: 1px solid var(--mosaic-line);
@@ -86,8 +116,8 @@ window.mosaic-window { background: var(--mosaic-canvas); color: var(--mosaic-tex
   color: var(--shell-text);
   background: var(--shell-surface);
   border: 1px solid var(--shell-border);
-  border-radius: 20px;
-  padding: 14px;
+  border-radius: 8px;
+  padding: 10px;
   box-shadow: none;
   text-shadow: none;
   -gtk-icon-shadow: none;
@@ -97,9 +127,9 @@ window.mosaic-window { background: var(--mosaic-canvas); color: var(--mosaic-tex
 }
 .shell-style .shell-style-card {
   color: var(--shell-text);
-  background: var(--shell-detail);
-  border-radius: 13px;
-  padding: 10px 12px;
+  background: transparent;
+  border-bottom: 1px solid var(--shell-border);
+  padding: 8px 0;
 }
 .shell-style .shell-style-icon-button,
 .shell-style .shell-style-tile {
@@ -112,12 +142,12 @@ window.mosaic-window { background: var(--mosaic-canvas); color: var(--mosaic-tex
   padding: 0;
   min-width: 34px;
   min-height: 34px;
-  border-radius: 99px;
+  border-radius: 5px;
 }
 .shell-style .shell-style-tile {
   min-height: 24px;
-  border-radius: 12px;
-  padding: 6px 10px;
+  border-radius: 5px;
+  padding: 5px 8px;
   font-weight: 500;
 }
 .shell-style .shell-style-tile:hover,
@@ -159,17 +189,17 @@ window.mosaic-window { background: var(--mosaic-canvas); color: var(--mosaic-tex
   background: var(--dock-card-surface);
   color: var(--dock-card-text);
   border: 1px solid var(--dock-card-edge);
-  border-radius: 14px;
+  border-radius: 8px;
   padding: 6px;
 }
 .mosaic-popup.dock-cards .dock-window-card {
-  background: var(--dock-card-fill);
+  background: transparent;
   color: var(--dock-card-text);
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: 5px;
   padding: 3px;
 }
-.mosaic-popup.dock-cards .dock-window-card:hover { border-color: var(--dock-card-focus); }
+.mosaic-popup.dock-cards .dock-window-card:hover { background: var(--mosaic-hover); }
 .mosaic-popup.dock-cards .dock-window-card:focus-visible {
   outline: 2px solid var(--dock-card-focus);
   outline-offset: -2px;
@@ -203,7 +233,7 @@ window.mosaic-window { background: var(--mosaic-canvas); color: var(--mosaic-tex
 .panel-popup button:focus-visible { outline: 2px solid var(--shell-focus); outline-offset: -2px; }
 .panel-popup .tray-list > button > box > image {
   background: alpha(currentColor, .10);
-  border-radius: 50%;
+  border-radius: 4px;
   padding: 3px;
 }
 .panel-popup .tray-list > button.attention > box > image { background: var(--mosaic-warning); color: var(--mosaic-canvas); }
@@ -236,19 +266,19 @@ window.mosaic-window { background: var(--mosaic-canvas); color: var(--mosaic-tex
   padding: 6px;
   background: var(--notice-bg);
   color: var(--notice-text);
-  border: 1px solid var(--notice-separator);
-  border-radius: 8px;
+  border: none;
+  border-radius: 5px;
   box-shadow: none;
 }
 
-.mosaic-notification.critical { border-color: var(--notice-urgent); }
+.mosaic-notification.critical { border-left: 3px solid var(--notice-urgent); }
 
 .mosaic-notice-copy { padding: 4px 5px; }
-.mosaic-notice-title { font-size: 15px; font-weight: 700; }
+.mosaic-notice-title { font-size: 15px; font-weight: 600; }
 .mosaic-notice-body { font-size: 14px; }
 .mosaic-notice-meta { color: var(--notice-meta); font-size: 13px; }
 .mosaic-notice-link { color: var(--notice-link); font-size: 13px; font-weight: 600; }
-.mosaic-notice-urgent { color: var(--notice-urgent); font-weight: 700; }
+.mosaic-notice-urgent { color: var(--notice-urgent); font-weight: 600; }
 
 .mosaic-notification button,
 .mosaic-notification-center button.mosaic-notice-icon,
@@ -265,7 +295,7 @@ window.mosaic-window { background: var(--mosaic-canvas); color: var(--mosaic-tex
 .mosaic-notification button.mosaic-notice-action,
 .mosaic-notification-center button.mosaic-notice-action {
   padding: 2px 8px;
-  border-color: var(--notice-separator);
+  background: var(--mosaic-surface);
 }
 
 .mosaic-notification button.mosaic-notice-icon,
@@ -286,7 +316,7 @@ window.mosaic-window { background: var(--mosaic-canvas); color: var(--mosaic-tex
   outline-offset: -3px;
 }
 
-.mosaic-window .notification-history row { padding: 3px 4px; background: transparent; }
+.mosaic-window .notification-history row { padding: 4px 0; margin: 0; border-bottom: 1px solid var(--notice-separator); background: transparent; }
 .mosaic-notice-group { padding: 4px 0 0 2px; color: var(--notice-text); }
 
 window.mosaic-desktop { background: transparent; }
@@ -312,7 +342,7 @@ window.mosaic-desktop { background: transparent; }
 .desktop-context > contents { padding: 4px; }
 .desktop-context button { min-height: 28px; padding: 2px 9px; }
 
-.panel-button .temperature-digits { font-size: 10px; font-weight: 700; }
+.panel-button .temperature-digits { font-size: 10px; font-weight: 600; }
 .thermometer .stem { min-width: 4px; min-height: 12px; border: 1px solid currentColor; border-radius: 4px 4px 0 0; }
 .thermometer .bulb { min-width: 10px; min-height: 10px; margin-top: -3px; border-radius: 50%; background: currentColor; }
 

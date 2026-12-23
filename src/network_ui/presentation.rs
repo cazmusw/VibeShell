@@ -11,7 +11,7 @@ impl WifiPane {
             return;
         };
         for network in &adapter.networks {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.set_margin_top(5);
             row.set_margin_bottom(5);
             let name = if network.ssid.is_empty() {
@@ -44,6 +44,8 @@ impl WifiPane {
             };
             let detail = gtk::Label::new(Some(&detail));
             detail.set_xalign(0.);
+            detail.set_wrap(true);
+            detail.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             detail.add_css_class("mosaic-muted");
             labels.append(&detail);
             row.append(&labels);

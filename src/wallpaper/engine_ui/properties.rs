@@ -246,6 +246,7 @@ pub(super) fn open(
         .title(t("Свойства проекта", "Project properties"))
         .build();
     w.add_css_class("mosaic-surface");
+    w.add_css_class("mosaic-settings");
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     pad(&body, 12);
     w.set_child(Some(&body));

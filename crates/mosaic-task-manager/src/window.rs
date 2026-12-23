@@ -49,6 +49,7 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     let process = gtk::Box::new(gtk::Orientation::Vertical, 4);
     let opts = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     opts.add_css_class("task-tools");
+    opts.add_css_class("task-filters");
     let mine = gtk::CheckButton::with_label(t("Только мои", "My processes"));
     opts.append(&mine);
     let filter = gtk::DropDown::from_strings(&[
@@ -111,11 +112,30 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     speed.set_selected(prefs.interval);
     nav.compact.set_active(prefs.compact);
     let work = Workspace::new(&window, &process, prefs, &speed, &nav.compact, &refresh);
-    work.title.set_margin_start(16);
-    work.title.set_margin_top(12);
-    work.title.set_margin_bottom(8);
-    body.append(&work.title);
-    body.append(&global);
+    let band = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    band.add_css_class("task-workbench-head");
+    work.title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    work.title.set_hexpand(true);
+    band.append(&work.title);
+    band.append(&global);
+    let weak = band.downgrade();
+    window.connect_realize(move |w| {
+        if let Some(surface) = w.surface() {
+            let band = weak.clone();
+            surface.connect_layout(move |_, width, _| {
+                if let Some(band) = band.upgrade() {
+                    let wide = width >= 900;
+                    band.set_orientation(if wide {
+                        gtk::Orientation::Horizontal
+                    } else {
+                        gtk::Orientation::Vertical
+                    });
+                    band.set_spacing(if wide { 12 } else { 4 });
+                }
+            });
+        }
+    });
+    body.append(&band);
     body.append(&work.stack);
     let action = gtk::gio::SimpleAction::new_stateful(
         "page",

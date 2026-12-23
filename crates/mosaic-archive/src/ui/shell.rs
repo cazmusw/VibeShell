@@ -59,12 +59,13 @@ pub struct Window {
     pub updating: Cell<bool>,
     pub generation: Cell<u64>,
     pub narrow: Cell<bool>,
+    toolbar_width: Cell<i32>,
     pub mode: gtk::DropDown,
 }
 pub fn action_button(id: &str, text: bool) -> gtk::Button {
     let b = gtk::Button::new();
-    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 2);
-    let i = super::symbols::icon(id, if text { 28 } else { 18 });
+    let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let i = super::symbols::icon(id, 18);
     box_.append(&i);
     if text {
         box_.append(&gtk::Label::new(Some(commands::title(id))))
@@ -188,6 +189,7 @@ impl Window {
         wipe(&self.toolbar);
         let a = self.app();
         let p = a.prefs.borrow();
+        let mut items = Vec::new();
         for id in &p.toolbar {
             if commands::meta(id).is_some() {
                 let b = action_button(id, !p.icons && !self.narrow.get());
@@ -198,13 +200,43 @@ impl Window {
                         .and_then(|b| b.first_child())
                         .and_downcast::<gtk::DrawingArea>();
                     if let Some(i) = image {
-                        i.set_content_width(18);
-                        i.set_content_height(18);
+                        i.set_content_width(14);
+                        i.set_content_height(14);
                     }
                 }
                 self.toolbar.append(&b);
+                items.push((id, b));
             }
         }
+        // Fit real translated controls in preference order; every additional
+        // action remains reachable from a real, keyboard-accessible GMenu.
+        let menu = gtk::gio::Menu::new();
+        let name = tr("Другие команды панели", "More toolbar commands");
+        let more = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .menu_model(&menu)
+            .tooltip_text(name)
+            .build();
+        more.update_property(&[gtk::accessible::Property::Label(name)]);
+        self.toolbar.append(&more);
+        let budget = (self.win.width() - 24).max(0);
+        let spacing = self.toolbar.spacing();
+        let overflow_width = more.measure(gtk::Orientation::Horizontal, -1).1 + spacing;
+        let widths: Vec<_> = items
+            .iter()
+            .map(|(_, b)| b.measure(gtk::Orientation::Horizontal, -1).1 + spacing)
+            .collect();
+        let needs_overflow = budget > 0 && widths.iter().sum::<i32>() > budget;
+        let available = budget - overflow_width;
+        let mut used = 0;
+        for ((id, b), width) in items.into_iter().zip(widths) {
+            used += width;
+            if needs_overflow && used > available {
+                b.set_visible(false);
+                menu.append(Some(commands::title(id)), Some(&format!("win.{id}")));
+            }
+        }
+        more.set_visible(needs_overflow);
         self.menu.set_visible(!self.narrow.get());
         self.hamburger.set_visible(self.narrow.get());
     }
@@ -220,7 +252,6 @@ impl Window {
         win.add_css_class("mosaic-surface");
         win.add_css_class("archive-frame");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.add_css_class("mosaic-surface");
         root.add_css_class("archive-main");
         win.set_child(Some(&root));
         let header = gtk::HeaderBar::new();
@@ -269,10 +300,13 @@ impl Window {
             .build();
         nav.append(&address);
         nav.append(&action_button("address", false));
-        root.append(&nav);
+        let location = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        location.add_css_class("archive-location");
+        nav.set_hexpand(true);
+        location.append(&nav);
+        root.append(&location);
         let sb = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        sb.set_margin_start(8);
-        sb.set_margin_end(8);
+        sb.add_css_class("archive-filter");
         let search = gtk::SearchEntry::builder()
             .hexpand(true)
             .placeholder_text(tr("Фильтр по имени или пути", "Filter by name or path"))
@@ -283,7 +317,7 @@ impl Window {
         ))]);
         sb.append(&search);
         sb.append(&action_button("advanced", false));
-        root.append(&sb);
+        location.append(&sb);
         let message = gtk::Label::builder()
             .xalign(0.)
             .wrap(true)
@@ -333,8 +367,13 @@ impl Window {
             "Дерево каталогов",
             "Directory tree",
         ))]);
+        let tree = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let section = label(tr("Папки архива", "Archive folders"));
+        section.add_css_class("archive-section");
+        tree.append(&section);
+        tree.append(&dirs);
         let side = gtk::ScrolledWindow::builder()
-            .child(&dirs)
+            .child(&tree)
             .min_content_width(130)
             .visible(p.tree)
             .build();
@@ -346,6 +385,7 @@ impl Window {
         right.set_start_child(Some(&table.stack));
         let details = gtk::Box::new(gtk::Orientation::Vertical, 6);
         details.add_css_class("archive-side");
+        details.add_css_class("archive-inspector");
         let info = gtk::ScrolledWindow::builder()
             .child(&details)
             .min_content_width(185)
@@ -405,6 +445,7 @@ impl Window {
             updating: Cell::new(false),
             generation: Cell::new(0),
             narrow: Cell::new(false),
+            toolbar_width: Cell::new(0),
             mode,
         });
         w.toolbar();
@@ -419,7 +460,12 @@ impl Window {
             if w.win.is_mapped() {
                 let small = w.win.width() < 780;
                 if w.narrow.replace(small) != small {
-                    w.toolbar();
+                    location.set_orientation(if small {
+                        gtk::Orientation::Vertical
+                    } else {
+                        gtk::Orientation::Horizontal
+                    });
+                    location.set_spacing(if small { 4 } else { 12 });
                     w.right.set_orientation(if small {
                         gtk::Orientation::Vertical
                     } else {
@@ -430,6 +476,9 @@ impl Window {
                     } else {
                         (w.win.width() - 245).max(250)
                     });
+                }
+                if w.toolbar_width.replace(w.win.width()) != w.win.width() {
+                    w.toolbar();
                 }
             }
             glib::ControlFlow::Continue

@@ -1,12 +1,11 @@
 window.share-picker {
     background: var(--mosaic-canvas);
     color: var(--mosaic-text);
-    border: 1px solid var(--mosaic-line);
-    border-radius: 14px;
+    border: none; outline: none; box-shadow: none;
 }
-.share-heading { font-size: 20px; font-weight: 700; }
+.share-heading { font-size: 20px; font-weight: 600; }
 .share-muted { color: var(--mosaic-secondary); }
-.share-picker stackswitcher button { padding: 6px 12px; }
+.share-picker stackswitcher button { padding: 4px 12px; border: none; border-radius: 4px; background: transparent; }
 .share-picker stackswitcher button:checked {
     background: var(--mosaic-selected);
     color: var(--mosaic-text);
@@ -16,17 +15,16 @@ window.share-picker {
     color: var(--mosaic-on-accent);
 }
 .share-picker flowboxchild.share-card {
-    border: 1px solid var(--mosaic-line);
-    border-radius: 10px;
-    background: var(--mosaic-card);
-    padding: 4px;
+    border: none;
+    border-radius: 5px;
+    background: transparent;
+    padding: 6px;
 }
 .share-picker flowboxchild.share-card:hover {
     background: var(--mosaic-hover);
 }
 .share-picker flowboxchild.share-card:selected {
     background: var(--mosaic-selected);
-    border-color: var(--mosaic-focus);
     color: var(--mosaic-text);
 }
 .share-picker flowboxchild:not(:selected) .share-check { opacity: 0; }
@@ -35,4 +33,9 @@ window.share-picker {
     color: var(--mosaic-secondary);
     border-radius: 6px;
 }
-.share-title { font-weight: 700; }
+.share-title { font-weight: 600; }
+
+.share-picker scrolledwindow, .share-picker viewport, .share-picker flowbox {
+    background: transparent; outline: none; box-shadow: none;
+}
+.share-picker flowboxchild.share-card:focus-visible { outline: 3px solid var(--mosaic-focus); outline-offset: -3px; }

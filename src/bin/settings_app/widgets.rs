@@ -77,11 +77,45 @@ pub fn confirm(
     });
 }
 impl Center {
+    fn field_orientation(width: i32) -> gtk::Orientation {
+        if width >= 820 {
+            gtk::Orientation::Horizontal
+        } else {
+            gtk::Orientation::Vertical
+        }
+    }
+    pub(super) fn fit_fields(&self, width: i32) {
+        let desired = Self::field_orientation(width);
+        let mut next = self.items.first_child();
+        while let Some(w) = next {
+            next = w.next_sibling();
+            if w.has_css_class("settings-inline")
+                && let Ok(row) = w.downcast::<gtk::Box>()
+                && row.orientation() != desired
+            {
+                row.set_orientation(desired);
+            }
+        }
+    }
     pub fn field(self: &Rc<Self>, f: &'static Field, focus: bool) {
-        let row = card(self.tr(f.name), self.tr(f.desc));
-        self.items.append(&row);
-        let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        // A setting name and its control share one row on desktop. Text-entry
+        // controls keep their own line so combined input + Apply never clips.
+        let row = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        row.add_css_class("settings-field");
+        if !matches!(f.kind, Kind::String | Kind::Color) {
+            row.add_css_class("settings-inline");
+            row.set_orientation(Self::field_orientation(self.window.width()));
+        }
+        let copy = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        copy.set_hexpand(true);
+        copy.set_valign(gtk::Align::Center);
+        copy.append(&text(self.tr(f.name), "heading"));
+        copy.append(&text(self.tr(f.desc), "mosaic-muted"));
+        row.append(&copy);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.set_valign(gtk::Align::Center);
         row.append(&line);
+        self.items.append(&row);
         let change = |widget: gtk::Widget, update: Box<dyn Fn(&toml::Value)>| {
             widget.update_property(&[
                 gtk::accessible::Property::Label(self.tr(f.name)),

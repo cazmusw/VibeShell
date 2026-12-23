@@ -47,7 +47,9 @@ impl WifiPane {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let networks = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let stack = gtk::Stack::new();
-        stack.set_vexpand(true);
+        // The current page, not the hidden profile editor, determines row height.
+        stack.set_vhomogeneous(false);
+        stack.set_hhomogeneous(false);
         stack.add_named(&networks, Some("networks"));
         let power = gtk::Switch::new();
         power.set_sensitive(false);
@@ -104,11 +106,11 @@ impl WifiPane {
         let results = gtk::ListBox::new();
         results.set_selection_mode(gtk::SelectionMode::None);
         let scroll = gtk::ScrolledWindow::builder()
-            .vexpand(true)
+            .vexpand(false)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&results)
             .build();
-        scroll.set_min_content_height(120);
+        scroll.set_min_content_height(48);
         scroll.set_propagate_natural_height(true);
         scroll.set_max_content_height(420);
         networks.append(&scroll);

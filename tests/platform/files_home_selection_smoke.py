@@ -3,17 +3,23 @@ Real GTK/Wayland/AT-SPI check. Creates a private HOME and compositor; never send
 input to the desktop session. Requires bwrap, labwc, grim, gdbus, a11y registry.
 """
 
+import argparse
 import ast
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 
-out, binary = map(lambda s: Path(s).resolve(), sys.argv[1:3])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("out", type=Path)
+parser.add_argument("binary", type=Path)
+parser.add_argument("pointer", type=Path, nargs="?")
+parser.add_argument("--narrow-light", action="store_true", help="430px light layout and compact table check")
+args = parser.parse_args()
+out, binary = args.out.resolve(), args.binary.resolve()
 assert out.is_dir() and binary.is_file() and os.getuid() != 0
 root = Path(tempfile.mkdtemp(prefix="mosaic-files-ui-", dir=out))
 print("fixture:", root, flush=True)
@@ -32,6 +38,10 @@ spec = 'XDG_PICTURES_DIR="$HOME/Media/My pictures"\nXDG_MUSIC_DIR="$HOME/"\n'
 )
 (root / "labwc/autostart").write_text("")
 (root / "labwc/environment").write_text("")
+if args.narrow_light:
+    cfg = root / "config/mosaic-shell"
+    cfg.mkdir()
+    (cfg / "config.toml").write_text("schema_version=2\nrevision=1\npins=[]\n[theme]\nmode='light'\n")
 addr = "unix:path=" + str(root / "runtime/bus")
 (root / "session.conf").write_text(
     "<busconfig><type>session</type><auth>EXTERNAL</auth><listen>"
@@ -39,6 +49,7 @@ addr = "unix:path=" + str(root / "runtime/bus")
     + '</listen><policy context="default"><allow send_destination="*"/><allow receive_sender="*"/><allow own="*"/></policy></busconfig>'
 )
 base = Path("/run/current-system/sw")
+adwaita = sorted(Path("/nix/store").glob("*-adwaita-icon-theme-*/share"))[:1]
 env = dict(
     PATH=str(base / "bin"),
     HOME=str(home),
@@ -50,7 +61,7 @@ env = dict(
     XDG_RUNTIME_DIR=str(root / "runtime"),
     XDG_STATE_HOME=str(root / "state"),
     XDG_DATA_HOME=str(root / "share"),
-    XDG_DATA_DIRS=str(base / "share"),
+    XDG_DATA_DIRS=os.pathsep.join(map(str, [base / "share", *adwaita])),
     DBUS_SESSION_BUS_ADDRESS=addr,
     DBUS_SYSTEM_BUS_ADDRESS=addr,
     WAYLAND_DISPLAY="wayland-0",
@@ -137,6 +148,11 @@ def bus(dest, path, method, *args):
         capture_output=True,
         timeout=5,
     )
+    # A fading popover may vanish between GetChildren on its parent and
+    # traversal of the child. Ignore only the vanished child, not bus failures.
+    if (p.returncode and method == "org.a11y.atspi.Accessible.GetChildren"
+            and "Object does not exist at path" in p.stderr):
+        return []
     assert p.returncode == 0, (method, p.stderr)
     return ast.literal_eval(re.sub(r"\b(objectpath|uint32|int32) |@[a-z0-9()]+ ", "", p.stdout))[0]
 
@@ -175,6 +191,11 @@ try:
     spawn([tool("at-spi2-registryd", "*-at-spi2-core-*/libexec/at-spi2-registryd")], "registry")
     spawn(["labwc", "-C", str(root / "labwc")], "labwc")
     wait(lambda: (root / "runtime/wayland-0").is_socket())
+    if args.narrow_light:
+        subprocess.run([tool("wlr-randr", "*-wlr-randr-*/bin/wlr-randr"), "--output",
+                        "HEADLESS-1", "--custom-mode", "430x700@60Hz"], env=env, check=True, timeout=5)
+    keyboard = tool("wtype", "*-wtype-*/bin/wtype")
+    spawn([keyboard, "-s", "180000"], "keyboard")
     spawn([*sandbox, str(binary)], "files")
     wait(
         lambda: (
@@ -200,6 +221,11 @@ try:
         return bus(owner, path, "org.a11y.atspi." + method, *args)
 
     time.sleep(0.4)
+    def capture(name):
+        subprocess.run(["grim", "-o", "HEADLESS-1", str(root / (name + ".png"))],
+                       env=env, check=True, timeout=5)
+
+    capture("home")
     home_tree = snapshot()
 
     def heading(name):
@@ -241,15 +267,19 @@ try:
     rows = [labeled_row(n) for n in names]
     boxes = [rect(p) for p in rows]
     print("row boxes:", boxes, flush=True)
-    assert min(h for x, y, w, h in boxes) >= 42 and all(w > 400 for x, y, w, h in boxes)
+    # Same fixture, GTK version, default text scale and font as pre-bc120585:
+    # those 26px rows must not become a 42px invitation to right-click.
+    assert all(w > 400 for x, y, w, h in boxes)
     selected = lambda i: bool(at(rows[i], "Accessible.GetState")[0] & (1 << 23))
     width, height, _ = screen()
     pointer = (
-        str(Path(sys.argv[3]).resolve())
-        if len(sys.argv) > 3
+        str(args.pointer.resolve())
+        if args.pointer
         else tool("mosaic-pointer-fixture", "*mosaic-pointer-fixture*/bin/mosaic-pointer-fixture")
     )
-    proc = spawn([pointer, str(width), str(height)], "pointer", pipe=True)
+    # Aim at pixel centres, not the ambiguous integer boundary after Wayland's
+    # absolute-coordinate normalization and conversion to fixed point.
+    proc = spawn([pointer, str(2 * width), str(2 * height)], "pointer", pipe=True)
 
     def pt(command):
         proc.stdin.write(command + "\n")
@@ -257,7 +287,7 @@ try:
         assert proc.stdout.readline().strip() == "ok"
 
     def move(x, y):
-        pt(f"move {x} {y}")
+        pt(f"move {2*x+1} {2*y+1}")
         time.sleep(0.12)
 
     def down():
@@ -267,6 +297,85 @@ try:
         pt("button 272 0")
 
     x, y, w, h = boxes[0]
+    def secondary():
+        pt("button 273 1")
+        pt("button 273 0")
+
+    def escape():
+        subprocess.run([tool("wtype", "*-wtype-*/bin/wtype"), "-s", "150", "-k", "Escape"],
+                       env=env, check=True, timeout=5)
+        time.sleep(0.18)
+
+    def has_button(label):
+        return any(e[6] == label and e[7] == 43 for e in snapshot().values())
+
+    def copy_from_menu(expected):
+        # Activate the menu's own command, then read the PRIVATE Wayland
+        # clipboard, proving the action targets this exact entry.
+        path = next(p for p, e in snapshot().items() if e[6] == "Копировать путь" and e[7] == 43)
+        g = subprocess.run(["gdbus", "call", "--address", addr, "--dest", owner, "--object-path", path,
+                            "--method", "org.a11y.atspi.Action.DoAction", "0"], env=env,
+                           capture_output=True, check=True, text=True, timeout=5)
+        assert "true" in g.stdout
+        paste = tool("wl-paste", "*-wl-clipboard-*/bin/wl-paste")
+        assert wait(lambda: subprocess.run([paste, "-n", "-t", "text"], env=env, text=True,
+                                            capture_output=True, timeout=5).stdout == expected)
+        wait(lambda: not has_button("Копировать путь"))
+    capture("table")
+    # Establish row focus through native input, navigate without the pointer,
+    # then use each standard GTK context key. Never call a synthetic menu action.
+    move(x + 45, y + h // 2)
+    down()
+    up()
+    for i, chord in [(1, ["-M", "shift", "-k", "F10", "-m", "shift"]),
+                     (2, ["-k", "Menu"])]:
+        subprocess.run([keyboard, "-k", "Down"], env=env, check=True, timeout=5)
+        wait(lambda: selected(i))
+        subprocess.run([keyboard, *chord], env=env, check=True, timeout=5)
+        assert has_button("Копировать путь"), ("keyboard context absent", chord, names[i])
+        copy_from_menu(str(folder / names[i]))
+    # Add a second adjacent row with the keyboard. Menu must retain both entries.
+    subprocess.run([keyboard, "-M", "shift", "-k", "Down", "-m", "shift"], env=env, check=True, timeout=5)
+    wait(lambda: selected(2) and selected(3))
+    subprocess.run([keyboard, "-k", "Menu"], env=env, check=True, timeout=5)
+    assert has_button("Копировать путь")
+    copy_from_menu("\n".join(str(folder / name) for name in names[2:]))
+    print("PASS keyboard file context: Shift+F10, Menu and range selection; exact private paths.", flush=True)
+
+    # Start with whitespace, not the label. GTK's native cells have padding
+    # and there's an actual spacer column after Size. Neither is empty folder.
+    for i, dx, dy in [(1, w - 4, 2), (2, 4, h - 2),
+                      (0, w // 2, h - 2), (3, 42, h // 2)]:
+        move(x + dx, boxes[i][1] + dy)
+        secondary()
+        time.sleep(0.35)
+        assert has_button("Копировать путь"), ("file context absent", i, dx, dy)
+        assert [j for j in range(len(rows)) if selected(j)] == [i]
+        if i == 1:
+            capture("row-context")
+        copy_from_menu(str(folder / names[i]))
+    # Consecutive realized row allocations share an exact edge. The final
+    # logical pixel above and the first pixel below must resolve independently.
+    for i in range(len(rows) - 1):
+        boundary = boxes[i][1] + boxes[i][3]
+        assert boundary == boxes[i + 1][1]
+        for target, py in [(i, boundary - 1), (i + 1, boundary)]:
+            move(x + w - 24, py)
+            secondary()
+            wait(lambda: has_button("Копировать путь"))
+            assert [j for j in range(len(rows)) if selected(j)] == [target], (target, py)
+            copy_from_menu(str(folder / names[target]))
+    print("PASS exact adjacent row boundaries: both sides of all three edges.", flush=True)
+    # Real whitespace beneath the final row must retain folder commands.
+    move(x + w - 10, boxes[-1][1] + h + 24)
+    secondary()
+    assert has_button("Новый файл…") and not has_button("Копировать путь")
+    escape()
+    move(x + w // 2, boxes[-1][1] + h + 24)
+    down()
+    up()
+    assert [r[3] for r in boxes] == [26] * len(rows), boxes
+    print("PASS secondary button: outer/right, left, cell padding and name; exact targets, background menu, historical 26px rows.", flush=True)
     # Far edge, 3 pixels below the top, far away from text/icons.
     move(x + w - 4, y + 3)
     down()
@@ -303,9 +412,41 @@ try:
     up()
     wait(lambda: not selected(1) and selected(2) and selected(3))
     print(
-        "PASS Table: far-edge hit, >=42px rows, row-wide highlight grows/shrinks before release; correct AT-SPI selection after release.",
+        "PASS Table: far-edge selection, row-wide highlight grows/shrinks before release; correct AT-SPI selection after release.",
         flush=True,
     )
+    # Holding the secondary button on an already selected row must retain
+    # the group; right-clicking a different row must target only that file.
+    move(x + w - 24, y3)
+    secondary()
+    assert has_button("Копировать путь") and selected(2) and selected(3)
+    escape()
+    # Blank folder space is not part of the selection's context target.
+    assert selected(2) and selected(3)
+    move(x + w // 2, blank_y)
+    secondary()
+    wait(lambda: has_button("Новый файл…"))
+    assert not has_button("Копировать путь")
+    escape()
+    print("PASS selected rows retain group commands; true background shows folder commands.", flush=True)
+    # Click outside once to dismiss a popover if the compositor consumed Escape.
+    move(x + w // 2, blank_y)
+    down()
+    up()
+    # Exercise actual keyboard access, not an AT-SPI synthesized focus event.
+    subprocess.run([keyboard, "-M", "ctrl", "-k", "l", "-m", "ctrl"], env=env, check=True, timeout=5)
+    def focused_entry():
+        return next((p for p, e in snapshot().items()
+                     if e[6] == "Путь к папке" and (at(p, "Accessible.GetState")[0] & (1 << 12))), None)
+    focus = wait(focused_entry)
+    assert rect(focus)[2] > 45
+    capture("address-keyboard")
+    escape()
+    if args.narrow_light:
+        assert screen()[:2] == (430, 700)
+        print("PASS 430px light: compact table, row menu, keyboard address entry and Home.", flush=True)
+        raise SystemExit(0)
+
     subprocess.run(
         [
             "gdbus",
@@ -389,4 +530,4 @@ finally:
         f.close()
     if (root / "files.log").exists():
         log = (root / "files.log").read_text(errors="replace")
-        assert "Gtk-CRITICAL" not in log and "panicked at" not in log, log
+        assert not any(error in log for error in ("Gtk-CRITICAL", "Theme parser error", "panicked at")), log

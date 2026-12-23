@@ -134,10 +134,18 @@ impl View {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let header = gtk::HeaderBar::new();
         header.set_show_title_buttons(false);
-        header.set_title_widget(Some(&label(title)));
+        let heading = label(title);
+        heading.add_css_class("dialog-heading");
+        if kind == DialogKind::Launcher {
+            header.set_title_widget(Some(&gtk::Box::new(gtk::Orientation::Horizontal, 0)));
+            header.pack_start(&heading);
+        } else {
+            header.set_title_widget(Some(&heading));
+        }
         let close = gtk::Button::from_icon_name("window-close-symbolic");
-        close.set_tooltip_text(Some("Закрыть"));
-        close.update_property(&[gtk::accessible::Property::Label("Закрыть")]);
+        let close_name = crate::device_settings::t("Закрыть", "Close");
+        close.set_tooltip_text(Some(close_name));
+        close.update_property(&[gtk::accessible::Property::Label(close_name)]);
         let weak = window.downgrade();
         close.connect_clicked(move |_| {
             if let Some(window) = weak.upgrade() {

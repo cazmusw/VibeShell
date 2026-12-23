@@ -68,6 +68,7 @@ pub fn show_text(win: &gtk::ApplicationWindow, title: &str, text: &str) {
         .default_width(620)
         .default_height(420)
         .build();
+    dialog.add_css_class("mosaic-surface");
     let (scroll, label) = text_view();
     label.set_text(text);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);

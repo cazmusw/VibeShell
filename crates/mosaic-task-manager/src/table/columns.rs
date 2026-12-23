@@ -204,11 +204,15 @@ pub(super) fn install(view: &gtk::ColumnView) {
                 image.set_pixel_size(16);
                 line.append(&image);
             }
+            let numeric = matches!(idx,1|2|5..=10|12..=18);
             let l = gtk::Label::builder()
-                .xalign(if (5..11).contains(&idx) { 1. } else { 0. })
+                .xalign(if numeric { 1. } else { 0. })
                 .hexpand(true)
                 .ellipsize(gtk::pango::EllipsizeMode::End)
                 .build();
+            if numeric {
+                l.add_css_class("task-number");
+            }
             menu::install(&l, i);
             line.append(&l);
             i.set_child(Some(&line));

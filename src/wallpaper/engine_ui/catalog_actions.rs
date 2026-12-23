@@ -21,6 +21,7 @@ pub(super) fn named_collection(app: &Rc<App>) {
         .title(t("Мои коллекции", "My collections"))
         .build();
     window.add_css_class("mosaic-surface");
+    window.add_css_class("mosaic-settings");
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     pad(&body, 12);
     window.set_child(Some(&body));

@@ -65,7 +65,6 @@ impl Charts {
         tools.append(&export);
         root.append(&tools);
         let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        card.add_css_class("mosaic-card");
         card.add_css_class("task-card");
         let cap = t("История измерений", "Measurement history");
         let title = gtk::Label::builder()
@@ -87,6 +86,7 @@ impl Charts {
             .xalign(0.)
             .selectable(true)
             .build();
+        summary.add_css_class("task-number");
         card.append(&summary);
         let inspection = gtk::Label::builder()
             .xalign(0.)
@@ -104,6 +104,18 @@ impl Charts {
         ))]);
         card.append(&memory);
         let quick = super::quick::Quick::new(&picker);
+        // The resource picker exposes the same series when the shortcuts no longer fit.
+        let rail = quick.root.downgrade();
+        window.connect_realize(move |win| {
+            if let Some(surface) = win.surface() {
+                let rail = rail.clone();
+                surface.connect_layout(move |_, width, _| {
+                    if let Some(rail) = rail.upgrade() {
+                        rail.set_visible(width >= 630);
+                    }
+                });
+            }
+        });
         let middle = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         middle.set_vexpand(true);
         middle.append(&quick.root);
@@ -198,7 +210,13 @@ impl Charts {
                 f64::from(color.green()),
                 f64::from(color.blue()),
             );
-            c.set_source_rgba(r, g, b, 0.2);
+            let grid = w.parent().map(|p| p.color()).unwrap_or(color);
+            c.set_source_rgba(
+                grid.red().into(),
+                grid.green().into(),
+                grid.blue().into(),
+                0.13,
+            );
             c.set_line_width(1.);
             for k in 1..=4 {
                 let y = height * k as f64 / 4. - 0.5;
@@ -471,7 +489,7 @@ impl Charts {
         if !paint {
             return;
         }
-        self.quick.update(snapshot);
+        self.quick.update(snapshot, self.picker.selected());
         if self.more.is_expanded() {
             let d = self.data.borrow();
             let id = d

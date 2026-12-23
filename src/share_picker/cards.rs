@@ -55,8 +55,8 @@ pub(super) fn make_cards(sources: &[Source], live: &LiveSources, windows: bool) 
         .activate_on_single_click(false)
         .homogeneous(true)
         .max_children_per_line(3)
-        .row_spacing(10)
-        .column_spacing(10)
+        .row_spacing(8)
+        .column_spacing(8)
         .valign(gtk::Align::Start)
         .build();
     let mut cards = Vec::new();
@@ -70,8 +70,8 @@ pub(super) fn make_cards(sources: &[Source], live: &LiveSources, windows: bool) 
             .hexpand(true)
             .build();
         let preview = gtk::Overlay::builder()
-            .width_request(190)
-            .height_request(110)
+            .width_request(168)
+            .height_request(96)
             .css_classes(["share-preview"])
             .build();
         preview.set_child(Some(&gtk::Image::from_icon_name(if windows {

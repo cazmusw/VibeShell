@@ -1,21 +1,34 @@
-window.mosaic-settings { background-color: var(--mosaic-canvas); color: var(--mosaic-text); }
-.settings-sidebar { padding: 12px 6px; border-right: 1px solid var(--mosaic-line); }
-.settings-nav { min-height: 34px; padding: 3px 8px; border-radius: 6px; }
-.settings-nav.selected { background-color: var(--mosaic-selected); border-left: 3px solid var(--mosaic-accent); }
-.settings-content { padding: 18px 20px; }
-.narrow .settings-content { padding: 10px 8px; }
-.settings-card,.settings-link { padding: 12px; border-radius: 10px; background-color: var(--mosaic-card); color: var(--mosaic-text); }
-.settings-link:hover { background-color: var(--mosaic-hover); }
-.settings-link { min-height: 40px; }
-.settings-status { padding: 6px 0; color: var(--mosaic-text); }
-/* Adwaita may be light while Mosaic is dark: style interactive surfaces with the live semantic tokens, not the toolkit theme's gradients. */
-.mosaic-settings button, .mosaic-settings dropdown > button, .mosaic-settings spinbutton, .mosaic-settings spinbutton button { background:var(--mosaic-surface); color:var(--mosaic-text); border-color:var(--mosaic-line); }
-.mosaic-settings button:hover, .mosaic-settings dropdown > button:hover { background:var(--mosaic-hover); }
-.mosaic-settings button:disabled, .mosaic-settings dropdown:disabled { color:var(--mosaic-secondary); }
-.mosaic-settings headerbar button, .mosaic-settings button.settings-nav { background:transparent; color:var(--mosaic-text); }
-.mosaic-settings button.settings-nav.selected { background:var(--mosaic-selected); }
-.mosaic-settings box:focus-visible, .mosaic-settings scrolledwindow:focus-visible, .mosaic-settings viewport:focus-visible { outline:0; }
-.mosaic-settings button:focus-visible, .mosaic-settings entry:focus-visible, .mosaic-settings dropdown:focus-visible, .mosaic-settings switch:focus-visible, .mosaic-settings searchentry:focus-within, .mosaic-settings spinbutton:focus-within { outline:3px solid var(--mosaic-focus); outline-offset:-3px; }
-
-
-.settings-preview { border-left: 4px solid var(--mosaic-accent); padding: 8px; background-color: var(--mosaic-selected); color: var(--mosaic-text); }
+/* Settings is a workbench: rail for destinations, plain register for values.
+ * Structural dividers do not compete with keyboard focus or checked controls. */
+window.mosaic-settings { background:var(--mosaic-canvas); color:var(--mosaic-text); }
+.mosaic-settings headerbar { background:var(--mosaic-canvas); color:var(--mosaic-text); box-shadow:none; border:0; border-bottom:1px solid var(--mosaic-divider); }
+.mosaic-settings .settings-sidebar { padding:12px 8px; background:var(--mosaic-sidebar); border-right:1px solid var(--mosaic-divider); }
+.settings-search-slot { margin:0 0 10px; }
+.settings-rail-divider { background:var(--mosaic-divider); min-height:1px; margin:5px 8px; }
+.mosaic-settings button { min-height:26px; padding:3px 9px; color:var(--mosaic-text); background:var(--mosaic-surface); border:1px solid var(--mosaic-line); border-radius:5px; box-shadow:none; }
+.mosaic-settings button:hover { background:var(--mosaic-hover); }
+.mosaic-settings button:active { background:var(--mosaic-selected); }
+.mosaic-settings button:disabled { color:var(--mosaic-secondary); }
+.mosaic-settings headerbar button, .mosaic-settings button.settings-nav, .mosaic-settings button.settings-link, .mosaic-settings button.settings-crumb { background:transparent; border-color:transparent; box-shadow:none; }
+.mosaic-settings button.settings-nav { min-height:30px; padding:1px 8px; border-radius:5px; }
+.mosaic-settings button.settings-nav:hover, .mosaic-settings button.settings-link:hover, .mosaic-settings button.settings-crumb:hover, .mosaic-settings headerbar button:hover { background:var(--mosaic-hover); }
+.mosaic-settings button.settings-nav.selected { background:var(--mosaic-selected); font-weight:600; }
+.mosaic-settings .settings-content { padding:16px 24px; }
+.mosaic-settings.narrow .settings-content { padding:12px; }
+.mosaic-settings.narrow .settings-sidebar { padding:12px 4px; }
+.mosaic-settings button.settings-crumb { min-height:24px; padding:2px 6px; color:var(--mosaic-secondary); }
+.mosaic-settings .mosaic-page-title { font-size:1.55rem; font-weight:600; }
+.mosaic-settings .settings-register { margin-top:4px; }
+.mosaic-settings .settings-field, .mosaic-settings .mosaic-card, .mosaic-settings .settings-order-row {
+  background:transparent; border:0; border-bottom:1px solid var(--mosaic-divider);
+  border-radius:0; padding:12px 0; color:var(--mosaic-text); box-shadow:none;
+}
+.mosaic-settings .settings-order-row { padding:4px 0; }
+.mosaic-settings button.settings-link { min-height:36px; border-radius:0; border-bottom:1px solid var(--mosaic-divider); padding:7px 4px; }
+.mosaic-settings .settings-status { border-top:1px solid var(--mosaic-divider); padding:8px 0 0; }
+.mosaic-settings .settings-preview { background:var(--mosaic-selected); padding:8px 12px; color:var(--mosaic-text); }
+.mosaic-settings button.suggested-action { background:var(--mosaic-action-fill); color:var(--mosaic-on-accent); }
+.mosaic-settings button.destructive-action { color:var(--mosaic-error); }
+/* GtkSearchEntry's CSS node is entry.search; focus belongs to its inner text.
+ * Paint a single local ring in keyboard mode, never the containing workbench. */
+.mosaic-settings entry.search:focus-within:focus-visible { outline:3px solid var(--mosaic-focus); outline-offset:-3px; }

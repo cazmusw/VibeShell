@@ -89,7 +89,6 @@ impl Tab {
         self.close_context_menu();
         if let Some(position) = position
             && !self.selection.is_selected(position)
-            && self.selection.selection().size() <= 1
         {
             self.selection.select_item(position, true);
         }

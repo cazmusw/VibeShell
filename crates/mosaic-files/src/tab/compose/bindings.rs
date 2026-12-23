@@ -234,11 +234,47 @@ impl Tab {
         });
         self.content.add_controller(clear);
 
-        // Only file views own Delete. Editors, search and rename dialogs keep theirs.
-        let delete = gtk::EventControllerKey::new();
-        delete.set_propagation_phase(gtk::PropagationPhase::Capture);
+        // Only file views own these keys. Editors, search and dialogs keep theirs.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let tab = Rc::downgrade(self);
-        delete.connect_key_pressed(move |_, key, _, modifiers| {
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(tab) = tab.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let mods = modifiers & gtk::accelerator_get_default_mod_mask();
+            if ((key == gdk::Key::Menu && mods.is_empty())
+                || (key == gdk::Key::F10 && mods == gdk::ModifierType::SHIFT_MASK))
+                && matches!(
+                    tab.content.visible_child_name().as_deref(),
+                    Some("details" | "icons" | "empty")
+                )
+                && let Some(anchor) = tab
+                    .parent_window()
+                    .and_then(|window| GtkWindowExt::focus(&window))
+            {
+                let position =
+                    gtk::BitsetIter::init_first(&tab.selection.selection()).map(|(_, first)| first);
+                if position.is_some() || tab.create.is_sensitive() {
+                    // Anchor at keyboard focus, never at the last pointer location.
+                    // An already-selected member preserves the complete group.
+                    tab.show_context_menu(position, &anchor, 8.0, f64::from(anchor.height()) / 2.0);
+                    if let Some(popup) = tab.context_menu.borrow().as_ref() {
+                        let origin = anchor.downgrade();
+                        popup.connect_parent_notify(move |popup| {
+                            // Return to the exact row, not the first toolbar control.
+                            // The action may subsequently focus a dialog of its own.
+                            if popup.parent().is_none()
+                                && let Some(origin) = origin.upgrade()
+                                && origin.is_mapped()
+                            {
+                                origin.grab_focus();
+                            }
+                        });
+                    }
+                    return glib::Propagation::Stop;
+                }
+            }
             if matches!(key, gdk::Key::Delete | gdk::Key::KP_Delete)
                 && !modifiers.intersects(
                     gdk::ModifierType::CONTROL_MASK
@@ -246,7 +282,6 @@ impl Tab {
                         | gdk::ModifierType::ALT_MASK
                         | gdk::ModifierType::SUPER_MASK,
                 )
-                && let Some(tab) = tab.upgrade()
                 && tab.trash.is_sensitive()
             {
                 tab.command(Command::Trash);
@@ -254,12 +289,12 @@ impl Tab {
             }
             glib::Propagation::Proceed
         });
-        self.content.add_controller(delete);
+        self.content.add_controller(keys);
         let tab = Rc::downgrade(self);
         let context_click = gtk::GestureClick::new();
         context_click.set_button(gdk::BUTTON_SECONDARY);
         context_click.set_propagation_phase(gtk::PropagationPhase::Capture);
-        context_click.connect_released(move |gesture, _, x, y| {
+        context_click.connect_pressed(move |gesture, _, x, y| {
             let (Some(tab), Some(anchor)) = (tab.upgrade(), gesture.widget()) else {
                 return;
             };
@@ -268,22 +303,42 @@ impl Tab {
                 if widget == anchor {
                     break;
                 }
-                if ["files-name", "files-detail", "files-tile"]
-                    .iter()
-                    .any(|class| widget.has_css_class(class))
+                // A realized GtkColumnView row covers cell padding, column gutters
+                // and the spare space after Size. Resolve its bound item instead of
+                // rounding Y by a presumed height (unsafe after scroll/sort/zoom).
+                if widget.css_name() == "row" && widget.is_ancestor(&tab.list) {
+                    let mut cell = widget.first_child();
+                    while let Some(column) = cell {
+                        if let Some(item) = column.first_child()
+                            && item
+                                .activate_action("files-row.menu", Some(&(x, y).to_variant()))
+                                .is_ok()
+                        {
+                            gesture.set_state(gtk::EventSequenceState::Claimed);
+                            break;
+                        }
+                        cell = column.next_sibling();
+                    }
+                    return;
+                }
+                // Tile and compact views keep the native picking of their content.
+                if (widget.has_css_class("files-name") || widget.has_css_class("files-tile"))
+                    && widget.is_ancestor(&tab.grid)
+                    && widget
+                        .activate_action("files-row.menu", Some(&(x, y).to_variant()))
+                        .is_ok()
                 {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
-                    let _ = widget.activate_action("files-row.menu", Some(&(x, y).to_variant()));
+                    return;
+                }
+                if matches!(widget.css_name().as_str(), "header" | "scrollbar") {
                     return;
                 }
                 target = widget.parent();
             }
-            if let Some((_, first)) = gtk::BitsetIter::init_first(&tab.selection.selection())
-                && tab.selection.selection().size() > 1
-            {
-                gesture.set_state(gtk::EventSequenceState::Claimed);
-                tab.show_context_menu(Some(first), &anchor, x, y);
-            } else if tab.create.is_sensitive() {
+            // No realized row/tile was hit. A previous group selection does
+            // not turn empty folder space into a file target.
+            if tab.create.is_sensitive() {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 tab.show_context_menu(None, &anchor, x, y);
             }

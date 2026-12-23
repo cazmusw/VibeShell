@@ -14,6 +14,13 @@ root = Path(tempfile.mkdtemp(prefix='tm-smoke-' + locale + '-', dir=out))
 base = Path('/run/current-system/sw/bin')
 for d in ['home', 'runtime', 'config', 'cache', 'share', 'state', 'empty', 'labwc']:
     (root / d).mkdir(mode=448)
+# This override only configures the synthetic app session.
+theme = os.environ.get('MOSAIC_TEST_THEME')
+if theme:
+    assert theme in {'light', 'dark'}
+    cfg = root/'config/mosaic-shell'
+    cfg.mkdir(exist_ok=True)
+    (cfg/'config.toml').write_text(f'schema_version=2\nrevision=1\npins=[]\n[theme]\nmode="{theme}"\n')
 (root / 'labwc/rc.xml').write_text('<labwc_config><windowRules><windowRule identifier="org.mosaic.TaskManager"><action name="ResizeTo" width="' + ('990' if locale == 'ru' else '670') + '" height="600"/></windowRule></windowRules></labwc_config>')
 (root / 'labwc/autostart').write_text('')
 (root / 'labwc/environment').write_text('')
@@ -25,7 +32,7 @@ if language_fixture:
     assert language_fixture.is_file()
     env.pop('MOSAIC_LANGUAGE')
     config=root/'config/mosaic-shell'
-    config.mkdir()
+    config.mkdir(exist_ok=True)
     (config/'config.toml').write_text('schema_version=2\nrevision=1\npins=[]\n[general]\nlanguage="'+locale+'"\n')
 procs = []
 logs = []

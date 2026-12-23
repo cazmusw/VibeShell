@@ -1,4 +1,5 @@
-/* App-scoped GTK tokens. Keep the system's font size and text scaling. */
+/* Files is a workspace, not a series of framed panels. The file names, current
+   path and selection carry the hierarchy. Keep native text scaling and sizing. */
 :root {
     --files-canvas: var(--mosaic-canvas);
     --files-sidebar: var(--mosaic-sidebar);
@@ -7,11 +8,10 @@
     --files-card: var(--mosaic-card);
     --files-hover: var(--mosaic-hover);
     --files-selected: var(--mosaic-selected);
-    --files-line: var(--mosaic-line);
+    --files-line: var(--mosaic-divider);
+    --files-control-line: var(--mosaic-control-line);
     --files-text: var(--mosaic-text);
     --files-secondary: var(--mosaic-secondary);
-    /* The reference gray is 7.25:1 on the sidebar, but only 4.84:1
-       on selection. Raised and interactive surfaces use brighter inks. */
     --files-muted: var(--mosaic-secondary);
     --files-interactive-muted: var(--mosaic-text);
     --files-accent: var(--mosaic-accent);
@@ -19,10 +19,6 @@
     --files-disabled: var(--mosaic-disabled);
     --files-danger: var(--mosaic-error);
     --files-folder: var(--mosaic-folder);
-    --files-teal: var(--mosaic-teal);
-    --files-lilac: var(--mosaic-lilac);
-    --files-pink: var(--mosaic-lilac);
-    --files-blue: var(--mosaic-accent);
     --files-step: 4px;
     --files-s2: 8px;
     --files-s3: 12px;
@@ -31,11 +27,11 @@
     --files-s6: 24px;
     --files-s8: 32px;
     --files-button-radius: 6px;
-    --files-nav-radius: 8px;
-    --files-input-radius: 8px;
-    --files-card-radius: 12px;
-    --files-menu-radius: 10px;
-    --files-dialog-radius: 14px;
+    --files-nav-radius: 6px;
+    --files-input-radius: 6px;
+    --files-card-radius: 8px;
+    --files-menu-radius: 8px;
+    --files-dialog-radius: 12px;
     --files-ring: 3px;
     --files-chrome-target: 32px;
     --files-nav-target: 36px;
@@ -56,7 +52,6 @@
 }
 
 .mosaic-files, .files-dialog, window.dialog.message, .files-context-menu {
-    font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
     color: var(--files-text);
     background-color: var(--files-canvas);
 }
@@ -84,7 +79,7 @@
 .mosaic-files button.flat, .mosaic-files .files-toolbar button,
 .mosaic-files .files-actions button, .mosaic-files .files-status button,
 .mosaic-files .files-titlebar button, .mosaic-files .files-places button,
-.mosaic-files .files-dashboard-open, .mosaic-files .files-dashboard-pin button,
+.mosaic-files .files-dashboard-open, .mosaic-files .files-dashboard-card menubutton:not(:hover) > button:not(:active),
 .files-context-menu button, .files-dialog button.flat {
     background: transparent;
     color: var(--files-text);
@@ -122,7 +117,7 @@ window.dialog.message button:disabled {
 
 /* The drag handle and the system window buttons belong to GTK. The track is
    deliberately unsized: when tabs overflow, its scroll viewport can shrink. */
-.mosaic-files .files-titlebar, .archive-window .archive-header {
+.mosaic-files .files-titlebar {
     min-height: 44px;
     padding: 0 var(--files-step);
     border: 0;
@@ -140,9 +135,9 @@ window.dialog.message button:disabled {
 }
 .mosaic-files .files-tab:hover { background: var(--files-hover); color: var(--files-text); }
 .mosaic-files .files-tab.files-tab-active {
-    background: var(--files-nav);
+    background: var(--files-canvas);
     color: var(--files-text);
-    border-bottom-color: var(--files-accent);
+    border-bottom-color: var(--mosaic-accent-ink);
     font-weight: 600;
 }
 .mosaic-files .files-titlebar .files-tab-open {
@@ -165,8 +160,8 @@ window.dialog.message button:disabled {
 }
 
 .mosaic-files .files-toolbar {
-    padding: var(--files-s2) var(--files-s3);
-    background: var(--files-nav);
+    padding: var(--files-step) var(--files-s3);
+    background: var(--files-canvas);
 }
 .mosaic-files .files-toolbar > button, .mosaic-files .files-overflow > button {
     min-width: var(--files-nav-target);
@@ -174,12 +169,12 @@ window.dialog.message button:disabled {
     padding: 0;
 }
 .mosaic-files .files-address, .mosaic-files .files-search,
-.mosaic-files .files-toolbar searchentry, .archive-window .archive-path {
+.mosaic-files .files-toolbar searchentry {
     min-height: 34px;
-    border: 1px solid var(--files-line);
+    border: 1px solid var(--files-control-line);
     border-radius: var(--files-input-radius);
     padding: 0 var(--files-s2);
-    background: var(--files-canvas);
+    background: var(--files-nav);
     color: var(--files-text);
     box-shadow: none;
 }
@@ -215,7 +210,7 @@ window.dialog.message button:disabled {
 }
 .mosaic-files .files-search-row {
     padding: var(--files-step) var(--files-s3) var(--files-s2);
-    background: var(--files-nav);
+    background: var(--files-canvas);
 }
 .mosaic-files .files-actions button, .mosaic-files .files-details-toggle {
     min-height: var(--files-chrome-target);
@@ -247,13 +242,13 @@ window.dialog.message button:disabled {
 .mosaic-files .files-place-row:hover { background: var(--files-hover); }
 .mosaic-files .files-place-row.is-current {
     background: var(--files-selected);
-    border-left-color: var(--files-accent);
+    border-left-color: var(--mosaic-accent-ink);
     font-weight: 600;
 }
-.mosaic-files .files-place-row.is-current:dir(rtl) { border-right-color: var(--files-accent); }
+.mosaic-files .files-place-row.is-current:dir(rtl) { border-right-color: var(--mosaic-accent-ink); }
 .mosaic-files .files-place-row.is-current .files-place-button image { color: var(--mosaic-accent-ink); }
 .mosaic-files .files-place-button, .mosaic-files .files-place-disclosure {
-    min-height: 36px;
+    min-height: 32px;
     padding: 0 var(--files-s2);
 }
 .mosaic-files .files-place-row .files-place-button:not(:active):hover {
@@ -269,12 +264,13 @@ window.dialog.message button:disabled {
 }
 .mosaic-files .files-places separator { margin: var(--files-s2); }
 
-.mosaic-files .files-dashboard { background: var(--files-canvas); padding: var(--files-s4); }
+.mosaic-files .files-dashboard { background: var(--files-canvas); padding: var(--files-s4) var(--files-s5); }
 .mosaic-files .files-dashboard-title {
     font-size: 1.42rem;
     font-weight: 600;
 }
 .mosaic-files .files-dashboard-section {
+    margin-top: var(--files-s2);
     font-size: var(--files-section-size);
     font-weight: 600;
 }
@@ -295,12 +291,16 @@ window.dialog.message button:disabled {
     border-radius: var(--files-card-radius);
 }
 .mosaic-files .files-dashboard-card .files-dashboard-open:not(:active):hover { background: transparent; }
-.mosaic-files .files-dashboard-pin { margin: 0 var(--files-s2); }
-.mosaic-files .files-dashboard-pin button { min-width: 28px; min-height: 28px; padding: 0; }
+.mosaic-files .files-dashboard-pin { margin: 0 var(--files-step); }
+.mosaic-files .files-dashboard-card menubutton > button {
+    min-height: 28px; min-width: 28px; padding: 0; margin-right: var(--files-step);
+}
+.mosaic-files button.files-dashboard-pin { min-width: 28px; min-height: 28px; padding: 0; }
 .mosaic-files .files-dashboard-secondary, .mosaic-files .files-dashboard-table-heading {
     color: var(--files-muted);
     font-size: var(--files-meta-size);
 }
+.mosaic-files .files-dashboard-name { font-weight: 600; }
 .mosaic-files .files-dashboard-card:hover .files-dashboard-secondary {
     color: var(--files-interactive-muted);
 }
@@ -322,16 +322,11 @@ window.dialog.message button:disabled {
 .mosaic-files .files-dashboard-warning progress,
 .mosaic-files .files-dashboard-warning progressbar progress { background: var(--files-danger); }
 
-/* GIO icon shapes and labels convey type even without their semantic colors. */
-.mosaic-files .files-dashboard-icon, .mosaic-files .folder-symbolic,
-.mosaic-files .drive-harddisk-symbolic { color: var(--files-blue); }
-.mosaic-files .user-home-symbolic, .mosaic-files .folder-desktop-symbolic,
-.mosaic-files .user-desktop-symbolic { color: var(--files-folder); }
-.mosaic-files .folder-download-symbolic { color: var(--files-teal); }
-.mosaic-files .folder-documents-symbolic { color: var(--files-blue); }
-.mosaic-files .folder-pictures-symbolic { color: var(--files-lilac); }
-.mosaic-files .folder-music-symbolic { color: var(--files-pink); }
-.mosaic-files .folder-videos-symbolic { color: var(--files-folder); }
+/* Each location has a distinct glyph and an accessible name. Use accent only
+   for navigational state or pinned items, not six decorative tile colors. */
+.mosaic-files .files-dashboard-icon { color: var(--files-secondary); }
+.mosaic-files .files-dashboard-card:hover .files-dashboard-icon,
+.mosaic-files button.files-dashboard-pin:checked { color: var(--mosaic-accent-ink); }
 
 .mosaic-files .files-list > header {
     background: var(--files-canvas);
@@ -351,9 +346,8 @@ window.dialog.message button:disabled {
     background: var(--files-hover);
     color: var(--files-text);
 }
-/* Enlarge the actual GTK row, not just its label or the painted highlight.
-   The target spans all columns, including whitespace beyond the last value. */
-.mosaic-files .files-list > listview > row { min-height: 42px; }
+/* Preserve pre-bc120585 row geometry: content + 4px cell padding per side,
+   with no minimum height. The secondary-button target is the realized row. */
 .mosaic-files .files-list > listview > row > cell {
     padding: var(--files-step) var(--files-s2);
     border: 0;
@@ -374,8 +368,11 @@ window.dialog.message button:disabled {
 .mosaic-files .files-list > listview > row:selected, .mosaic-files .files-grid > child:selected {
     background: var(--files-selected);
     color: var(--files-text);
-    border-color: var(--files-accent);
+    border-color: transparent;
 }
+.mosaic-files .files-list row:selected .files-name label,
+.mosaic-files .files-list row:active .files-name label,
+.mosaic-files .files-grid > child:selected label, .mosaic-files .files-grid > child:active label { font-weight: 600; }
 .mosaic-files .files-list .files-detail { color: var(--files-muted); }
 .mosaic-files .files-list row:hover .files-detail, .mosaic-files .files-list row:active .files-detail,
 .mosaic-files .files-list row:selected .files-detail {
@@ -397,12 +394,14 @@ window.dialog.message button:disabled {
 .mosaic-files .files-preview {
     background: var(--files-card);
     color: var(--files-folder);
-    min-height: 144px;
+    min-height: 112px;
 }
-.mosaic-files .files-inspector .files-heading,
-.mosaic-files .files-inspector .files-inspector-header { margin: var(--files-s3) var(--files-s4); }
+.mosaic-files .files-inspector .files-heading { margin: var(--files-s3) var(--files-s4); }
+.mosaic-files .files-inspector .files-inspector-header {
+    margin: var(--files-s2) 0 0; color: var(--files-secondary); font-weight: 600;
+}
 .mosaic-files .files-properties, .mosaic-files .files-hint { margin: var(--files-s2) var(--files-s4); }
-.mosaic-files .files-status, .archive-window .files-status {
+.mosaic-files .files-status {
     padding: 2px var(--files-s2);
     background: var(--files-sidebar);
     color: var(--files-secondary);
@@ -482,7 +481,7 @@ window.dialog.message button:disabled {
     padding: 0 var(--files-s2);
     background: var(--files-nav);
     color: var(--files-text);
-    border: 1px solid var(--files-line);
+    border: 1px solid var(--files-control-line);
     border-radius: var(--files-input-radius);
     box-shadow: none;
 }
@@ -495,19 +494,19 @@ window.dialog.message button:disabled {
 }
 .mosaic-files button.suggested-action:not(:disabled), .files-dialog button.suggested-action:not(:disabled),
 window.dialog.message button.suggested-action:not(:disabled) {
-    background: var(--files-accent);
-    color: var(--files-title);
+    background: var(--mosaic-action-fill);
+    color: var(--mosaic-on-accent);
     font-weight: 600;
 }
 .mosaic-files button.suggested-action:not(:disabled):hover, .files-dialog button.suggested-action:not(:disabled):hover,
-window.dialog.message button.suggested-action:not(:disabled):hover { background: var(--files-focus); }
+window.dialog.message button.suggested-action:not(:disabled):hover { text-decoration: underline; }
 .files-dialog .error, window.dialog.message button.destructive-action { color: var(--files-danger); }
 
 /* Inset keyboard rings survive clipped scrollers and stay distinct from selection. */
-.mosaic-files button:focus-visible, .mosaic-files entry:focus-visible,
-.mosaic-files searchentry:focus-visible, .mosaic-files .files-address:focus-visible,
-.mosaic-files .files-list row:focus-visible, .mosaic-files .files-list cell:focus-visible,
-.mosaic-files .files-grid > child:focus-visible, .mosaic-files paned > separator:focus-visible,
+.mosaic-files button:focus:focus-visible, .mosaic-files entry:focus-within:focus-visible,
+.mosaic-files searchentry:focus-within:focus-visible,
+.mosaic-files .files-list row:focus:focus-visible, .mosaic-files .files-list cell:focus:focus-visible,
+.mosaic-files .files-grid > child:focus:focus-visible, .mosaic-files paned > separator:focus-visible,
 .mosaic-files popover modelbutton:focus-visible, .files-context-menu button:focus-visible,
 .files-dialog button:focus-visible, .files-dialog entry:focus-visible,
 window.dialog.message button:focus-visible {
@@ -515,4 +514,4 @@ window.dialog.message button:focus-visible {
     outline-offset: -3px;
 }
 .mosaic-files button.suggested-action:focus-visible, .files-dialog button.suggested-action:focus-visible,
-window.dialog.message button.suggested-action:focus-visible { outline-color: var(--files-title); }
+window.dialog.message button.suggested-action:focus-visible { outline-color: var(--mosaic-on-accent); }

@@ -31,9 +31,13 @@ const FIRST_PREVIEWS: usize = 8;
 type SourcesTracker = Rc<RefCell<Tracker>>;
 
 fn translate(message: &str) -> &str {
-    let russian = glib::language_names()
-        .iter()
-        .any(|name| name.as_str() == "ru" || name.starts_with("ru_") || name.starts_with("ru-"));
+    let russian = mosaic_design::language_override()
+        .map(|en| !en)
+        .unwrap_or_else(|| {
+            glib::language_names().iter().any(|name| {
+                name.as_str() == "ru" || name.starts_with("ru_") || name.starts_with("ru-")
+            })
+        });
     if !russian {
         return message;
     }
@@ -80,11 +84,23 @@ pub fn pick(offered: Option<Vec<Source>>) -> Result<Option<String>, Box<dyn std:
         stack.set_visible_child_name(INPUT_WINDOWS);
     }
 
+    // Layer-shell chooses the output. Fit even the smallest connected output;
+    // a source preview is never a reason to clip the confirmation controls.
+    let monitors = display.monitors();
+    let (width, height) = (0..monitors.n_items())
+        .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
+        .map(|m| m.geometry())
+        .fold((672, 476), |(w, h), r| {
+            (
+                w.min((r.width() - 24).max(1)),
+                h.min((r.height() - 24).max(1)),
+            )
+        });
     let dialog = gtk::Window::builder()
         .title(translate("Choose what to share"))
         .decorated(false)
-        .default_width(696)
-        .default_height(500)
+        .default_width(width)
+        .default_height(height)
         .css_classes(["share-picker", "mosaic-surface"])
         .build();
     if gtk4_layer_shell::is_supported() {
@@ -227,14 +243,14 @@ impl Picker {
 }
 
 fn layout(stack: &gtk::Stack, cancel: &gtk::Button, share: &gtk::Button) -> gtk::Box {
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     root.set_margin_top(20);
     root.set_margin_bottom(16);
     root.set_margin_start(20);
     root.set_margin_end(20);
-    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let icon = gtk::Image::from_icon_name("video-display-symbolic");
-    icon.set_pixel_size(28);
+    icon.set_pixel_size(20);
     heading.append(&icon);
     let labels = gtk::Box::new(gtk::Orientation::Vertical, 3);
     let title = gtk::Label::new(Some(translate("Choose what to share")));

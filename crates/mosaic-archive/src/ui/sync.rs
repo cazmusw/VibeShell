@@ -37,6 +37,7 @@ pub fn open(w: &Rc<Window>) {
             .modal(true)
             .default_width(260)
             .build();
+        running.add_css_class("mosaic-surface");
         let stop =
             gtk::Button::with_label(tr("Отменить предварительный просмотр", "Cancel preview"));
         running.set_child(Some(&stop));

@@ -111,13 +111,14 @@ impl Card {
             gtk::accessible::Property::Description(description),
         ]);
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        image.set_pixel_size(36);
+        image.set_pixel_size(28);
         image.add_css_class("files-dashboard-icon");
         inner.append(&image);
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 3);
         detail.set_hexpand(true);
         detail.set_valign(gtk::Align::Center);
         let name = label(title);
+        name.add_css_class("files-dashboard-name");
         name.set_max_width_chars(23);
         detail.append(&name);
         let subtitle = label(description);

@@ -167,6 +167,12 @@ impl Nav {
             b.set_child(Some(&row));
             b.set_tooltip_text(Some(title));
             b.update_property(&[gtk::accessible::Property::Label(title)]);
+            if matches!(page, Page::Startup | Page::Network | Page::Settings) {
+                let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+                separator.set_margin_top(3);
+                separator.set_margin_bottom(3);
+                list.append(&separator);
+            }
             list.append(&b);
             buttons.push((page, b));
             labels.push(text);

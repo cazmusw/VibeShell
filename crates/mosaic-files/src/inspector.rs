@@ -59,7 +59,7 @@ impl Inspector {
     pub fn new() -> Self {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let icon = gtk::Image::new();
-        icon.set_pixel_size(112);
+        icon.set_pixel_size(80);
         let selected = Selected::default();
         let selection = selected.clone();
         icon.connect_map(move |icon| preview_selected(icon, &selection));
@@ -77,8 +77,8 @@ impl Inspector {
         hint.add_css_class("files-hint");
         body.append(&hint);
         let properties = gtk::Grid::builder()
-            .row_spacing(14)
-            .column_spacing(10)
+            .row_spacing(8)
+            .column_spacing(12)
             .build();
         properties.add_css_class("files-properties");
         let heading = gtk::Label::new(Some(tr("Сведения")));
@@ -181,6 +181,7 @@ impl Inspector {
         let entry = active_row.map(|r| r.borrow::<FileEntry>());
         self.title
             .set_xalign(if entry.is_some() { 0.0 } else { 0.5 });
+        self.icon.set_visible(entry.is_some());
         self.properties.set_visible(entry.is_some());
         self.hint.set_visible(entry.is_none());
         let Some(entry) = entry else {

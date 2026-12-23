@@ -75,9 +75,9 @@ impl Design {
         let duration = if config.general.reduced_motion {
             0
         } else {
-            140u32 * 100 / config.theme.animation_percent.max(1)
+            120u32 * 100 / config.theme.animation_percent.max(1)
         };
-        css.push_str(&format!(".mosaic-surface .mosaic-card {{ padding: {pad}px; border-radius: {}px; }} .mosaic-surface button {{ transition-duration: {duration}ms; border-radius: {}px; }}",config.theme.radius,config.theme.radius.saturating_sub(4)));
+        css.push_str(&format!(".mosaic-surface .mosaic-card {{ padding: {pad}px; border-radius: {}px; }} .mosaic-surface button {{ transition-duration: {duration}ms; border-radius: {}px; }}",config.theme.radius,config.theme.radius.saturating_sub(2)));
         if *self.last_css.borrow() != css {
             self.css.load_from_string(&css);
             self.last_css.replace(css);

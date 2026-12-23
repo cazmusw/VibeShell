@@ -87,6 +87,10 @@ fn factory(k: &'static str, size: i32, tile: bool) -> gtk::SignalListItemFactory
         }
         let l = label("");
         l.set_hexpand(true);
+        if matches!(k, "size" | "packed" | "ratio" | "crc" | "mode") {
+            l.set_xalign(1.);
+            l.add_css_class("archive-number");
+        }
         if tile {
             l.set_max_width_chars(17);
             l.set_xalign(0.5);

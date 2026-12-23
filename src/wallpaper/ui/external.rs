@@ -20,6 +20,7 @@ impl Editor {
             .default_height(440)
             .build();
         window.add_css_class("mosaic-surface");
+        window.add_css_class("mosaic-settings");
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
         body.set_margin_start(16);
         body.set_margin_end(16);

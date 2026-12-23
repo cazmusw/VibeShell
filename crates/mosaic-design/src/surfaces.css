@@ -1,18 +1,71 @@
+/* Mosaic's common desk surface. Font size and family inherit the user's GTK
+ * settings; only the hierarchy and local interaction states belong here. */
 .mosaic-surface, window.mosaic-surface {
-  font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
-  background: var(--mosaic-window-material); color: var(--mosaic-text);
+  background: var(--mosaic-window-material);
+  color: var(--mosaic-text);
 }
-.mosaic-surface headerbar { background: var(--mosaic-title); color: var(--mosaic-text); }
-.mosaic-sidebar { background: var(--mosaic-sidebar); color: var(--mosaic-text); padding: 8px; }
-.mosaic-card { background: var(--mosaic-card); color: var(--mosaic-text); border-radius: 12px; padding: 12px; }
-.mosaic-page-title { font-size: 1.85rem; font-weight: 700; }
-.mosaic-section-title { font-size: 1.35rem; font-weight: 600; }
+.mosaic-surface headerbar {
+  background: var(--mosaic-title);
+  color: var(--mosaic-text);
+  border-bottom: 1px solid var(--mosaic-divider);
+  box-shadow: none;
+}
+.mosaic-sidebar {
+  background: var(--mosaic-sidebar);
+  color: var(--mosaic-text);
+  padding: 8px;
+}
+.mosaic-card {
+  background: var(--mosaic-card);
+  color: var(--mosaic-text);
+  border-radius: 6px;
+  padding: 12px;
+}
+.mosaic-page-title { font-size: 1.5rem; font-weight: 600; }
+.mosaic-section-title { font-size: 1.16rem; font-weight: 600; }
 .mosaic-muted { color: var(--mosaic-secondary); }
-.mosaic-surface :focus-visible, .mosaic-window :focus-visible { outline: 3px solid var(--mosaic-focus); outline-offset: -3px; }
-.mosaic-surface button { border-radius: 8px; box-shadow: none; transition: background-color 140ms ease-out; }
+
+/* GTK propagates its focus-visible state along the focus chain. Never paint a
+ * wildcard descendant: a window, viewport and even its icons can all match it.
+ * A composite text field paints its perimeter once, never the text child. */
+.mosaic-surface:focus-visible, .mosaic-window:focus-visible,
+.mosaic-surface scrolledwindow:focus-visible, .mosaic-window scrolledwindow:focus-visible,
+.mosaic-surface viewport:focus-visible, .mosaic-window viewport:focus-visible {
+  outline: none;
+}
+.mosaic-surface entry, .mosaic-surface spinbutton {
+  background: var(--mosaic-surface);
+  color: var(--mosaic-text);
+  border-radius: 5px;
+  border-color: var(--mosaic-control-line);
+  box-shadow: none;
+}
+.mosaic-surface entry > text, .mosaic-surface spinbutton > text,
+.mosaic-window entry.search > text {
+  outline: none;
+  box-shadow: none;
+}
+.mosaic-surface button:focus:focus-visible,
+.mosaic-surface switch:focus:focus-visible,
+.mosaic-surface checkbutton:focus:focus-visible,
+.mosaic-surface scale:focus:focus-visible,
+.mosaic-surface row:focus:focus-visible,
+.mosaic-surface modelbutton:focus:focus-visible,
+.mosaic-window button:focus:focus-visible,
+.mosaic-surface entry:focus-within:focus-visible,
+.mosaic-surface spinbutton:focus-within:focus-visible,
+.mosaic-window entry.search:focus-within:focus-visible {
+  outline: 3px solid var(--mosaic-focus);
+  outline-offset: -3px;
+}
+.mosaic-surface button {
+  border-radius: 5px;
+  box-shadow: none;
+  transition: background-color 120ms ease-out;
+}
 .mosaic-surface button:hover { background-color: var(--mosaic-hover); color: var(--mosaic-text); }
 .mosaic-surface button:checked, .mosaic-surface row:selected { background-color: var(--mosaic-selected); color: var(--mosaic-text); }
 .mosaic-surface list, .mosaic-surface listview, .mosaic-surface columnview { background-color: var(--mosaic-canvas); color: var(--mosaic-text); }
-.mosaic-surface entry, .mosaic-surface searchentry { background: var(--mosaic-surface); color: var(--mosaic-text); border-radius: 8px; }
 .mosaic-surface .suggested-action { background-color: var(--mosaic-action-fill); color: var(--mosaic-on-accent); }
-.mosaic-surface separator { background: var(--mosaic-line); min-height: 1px; min-width: 1px; }
+.mosaic-surface .suggested-action:focus:focus-visible { outline-color: var(--mosaic-on-accent); }
+.mosaic-surface separator { background: var(--mosaic-divider); min-height: 1px; min-width: 1px; }
