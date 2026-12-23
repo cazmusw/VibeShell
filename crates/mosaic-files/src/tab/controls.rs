@@ -171,19 +171,13 @@ impl Tab {
 
     pub(super) fn update_status(&self) {
         let virtual_page = self.virtual_page();
-        self.inspector.set_file_context(virtual_page.is_none());
+        self.view_switches.set_visible(virtual_page.is_none());
         if let Some(page) = virtual_page {
+            self.inspector.show_section(page, None);
             if self.content.child_by_name("dashboard").is_some() {
                 self.content.set_visible_child_name("dashboard");
             }
-            let status = if self.loading() {
-                tr("Чтение папки…")
-            } else {
-                page.title()
-            };
-            self.status.remove_css_class("files-admin-status");
-            self.status.set_text(status);
-            self.status.set_tooltip_text(Some(status));
+            self.dashboard_status(page);
             return;
         }
         let loading = self.loading();
@@ -245,6 +239,19 @@ impl Tab {
             self.status.remove_css_class("files-admin-status");
             status
         };
+        self.status.set_text(&status);
+        self.status.set_tooltip_text(Some(&status));
+    }
+
+    pub(super) fn dashboard_status(&self, page: crate::virtual_pages::Page) {
+        let status = if self.loading() {
+            tr("Чтение папки…").to_owned()
+        } else if let Some(n) = self.inspector.section_count(page) {
+            format!("{}: {n}", tr("Элементов"))
+        } else {
+            page.title().to_owned()
+        };
+        self.status.remove_css_class("files-admin-status");
         self.status.set_text(&status);
         self.status.set_tooltip_text(Some(&status));
     }

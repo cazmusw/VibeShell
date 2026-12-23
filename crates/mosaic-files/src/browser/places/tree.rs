@@ -12,20 +12,7 @@ impl Sidebar {
         title: &str,
         file: &gio::File,
     ) -> gtk::ToggleButton {
-        let button = gtk::ToggleButton::new();
-        button.add_css_class("flat");
-        button.add_css_class("files-place-disclosure");
-        let text = format!("{}: {title}", tr("Вложенные папки"));
-        button.set_tooltip_text(Some(&text));
-        button.update_property(&[gtk::accessible::Property::Label(&text)]);
-        button.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
-        button.set_icon_name("pan-end-symbolic");
-        row.append(&button);
-        let children = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        children.add_css_class("files-place-children");
-        children.set_margin_start(12);
-        children.set_visible(false);
-        parent.append(&children);
+        let (button, children) = disclosure(parent, row, title);
         let pending: Rc<RefCell<Option<glib::JoinHandle<()>>>> = Rc::default();
         let cancel = pending.clone();
         children.add_weak_ref_notify_local(move || {
@@ -41,12 +28,7 @@ impl Sidebar {
                 return;
             };
             let open = button.is_active();
-            button.set_icon_name(if open {
-                "pan-down-symbolic"
-            } else {
-                "pan-end-symbolic"
-            });
-            button.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+            set_disclosure(button, open);
             if let Some(task) = pending.take() {
                 task.abort();
             }
@@ -97,6 +79,54 @@ impl Sidebar {
         });
         button
     }
+
+    pub(super) fn volume_branch(
+        self: &Rc<Self>,
+        parent: &gtk::Box,
+        row: &gtk::Box,
+        title: &str,
+    ) -> gtk::ToggleButton {
+        let (button, children) = disclosure(parent, row, title);
+        self.mounts(&children);
+        let children = children.downgrade();
+        let sidebar = self.clone();
+        button.connect_toggled(move |button| {
+            let open = button.is_active();
+            set_disclosure(button, open);
+            if let Some(children) = children.upgrade() {
+                children.set_visible(open);
+            }
+            sidebar.restore_selection();
+        });
+        button.set_active(true);
+        button
+    }
+}
+
+fn set_disclosure(button: &gtk::ToggleButton, open: bool) {
+    button.set_icon_name(if open {
+        "go-down-symbolic"
+    } else {
+        "go-next-symbolic"
+    });
+    button.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
+}
+
+fn disclosure(parent: &gtk::Box, row: &gtk::Box, title: &str) -> (gtk::ToggleButton, gtk::Box) {
+    let button = gtk::ToggleButton::new();
+    button.add_css_class("flat");
+    button.add_css_class("files-place-disclosure");
+    let text = format!("{}: {title}", tr("Вложенные папки"));
+    button.set_tooltip_text(Some(&text));
+    button.update_property(&[gtk::accessible::Property::Label(&text)]);
+    set_disclosure(&button, false);
+    row.prepend(&button);
+    let children = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    children.add_css_class("files-place-children");
+    children.set_margin_start(8);
+    children.set_visible(false);
+    parent.append(&children);
+    (button, children)
 }
 
 async fn list_children(

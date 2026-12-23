@@ -4,7 +4,6 @@ pub(super) struct Entry {
     file: gio::File,
     button: glib::WeakRef<gtk::Button>,
     row: glib::WeakRef<gtk::Box>,
-    marker: glib::WeakRef<gtk::Image>,
     gallery: bool,
 }
 
@@ -48,20 +47,23 @@ impl Sidebar {
         place.add_css_class("flat");
         place.add_css_class("files-place-button");
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let image = gtk::Image::from_icon_name(icon);
-        image.set_pixel_size(18);
+        let image = crate::explorer_icons::navigation(icon);
+        image.set_pixel_size(16);
         let label = gtk::Label::new(Some(name));
         label.set_xalign(0.0);
         label.set_hexpand(true);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         label.set_width_chars(1);
-        let marker = gtk::Image::from_icon_name("object-select-symbolic");
-        marker.add_css_class("files-place-current-mark");
-        marker.set_pixel_size(14);
-        marker.set_visible(false);
+        if matches!(kind, Kind::Location | Kind::Gallery) {
+            content.set_margin_start(22);
+        }
         content.append(&image);
         content.append(&label);
-        content.append(&marker);
+        if kind == Kind::Pinned {
+            let pin = crate::explorer_icons::named("view-pin");
+            pin.set_pixel_size(12);
+            content.append(&pin);
+        }
         place.set_child(Some(&content));
         place.update_property(&[gtk::accessible::Property::Label(name)]);
         if kind == Kind::Gallery {
@@ -93,12 +95,15 @@ impl Sidebar {
             file: file.clone(),
             button: place.downgrade(),
             row: row.downgrade(),
-            marker: marker.downgrade(),
             gallery: kind == Kind::Gallery,
         });
         row.append(&place);
         parent.append(&row);
-        let disclosure = (kind == Kind::Folder).then(|| self.branch(parent, &row, name, file));
+        let disclosure = match kind {
+            Kind::Folder | Kind::Pinned => Some(self.branch(parent, &row, name, file)),
+            Kind::Computer => Some(self.volume_branch(parent, &row, name)),
+            _ => None,
+        };
         self.bind_row(&place, file, kind, disclosure.as_ref());
         (label, place)
     }
@@ -122,18 +127,13 @@ impl Sidebar {
             })
             .and_then(|r| r.button.upgrade());
         for entry in rows.iter() {
-            if let (Some(row), Some(button), Some(marker)) = (
-                entry.row.upgrade(),
-                entry.button.upgrade(),
-                entry.marker.upgrade(),
-            ) {
+            if let (Some(row), Some(button)) = (entry.row.upgrade(), entry.button.upgrade()) {
                 let current = active.as_ref() == Some(&button);
                 if current {
                     row.add_css_class("is-current");
                 } else {
                     row.remove_css_class("is-current");
                 }
-                marker.set_visible(current);
                 if current {
                     button.update_property(&[gtk::accessible::Property::Description(tr(
                         "Текущее расположение",

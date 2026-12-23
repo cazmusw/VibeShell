@@ -121,7 +121,7 @@ impl Sidebar {
                 }
             }),
         );
-        if kind == Kind::Folder
+        if matches!(kind, Kind::Folder | Kind::Pinned)
             && let Some(path) = file.path()
         {
             let pinned = browser.is_bookmarked(&path);

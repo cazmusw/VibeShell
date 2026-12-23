@@ -1,9 +1,12 @@
 //! The two dashboard addresses are navigation entries, not filesystem objects.
 mod cards;
+mod counts;
 mod drives;
+mod home;
 mod recent;
 
 use crate::{browser::Browser, locale::tr, tab::Tab};
+use counts::Surface;
 use gtk::{gio, glib, pango, prelude::*};
 use std::rc::Weak;
 
@@ -46,37 +49,43 @@ pub(crate) struct Actions {
 pub(crate) fn build(page: Page, actions: Actions) -> gtk::ScrolledWindow {
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     body.add_css_class("files-dashboard");
-    heading(&body, page.title(), "files-dashboard-title");
-    heading(
-        &body,
-        tr(if page == Page::Home {
-            "Быстрый доступ"
-        } else {
-            "Папки"
-        }),
-        "files-dashboard-section",
-    );
-    let folders = card_grid();
-    body.append(&folders);
-    cards::user_folders(&folders, &actions);
+    let surface = Surface::new(actions, &body, page);
     match page {
-        Page::Home => {
-            heading(&body, tr("Избранное"), "files-dashboard-section");
-            cards::favorites(&body, &actions);
-            heading(&body, tr("Недавние файлы"), "files-dashboard-section");
-            recent::append(&body, &actions);
-        }
+        Page::Home => home::populate(&body, &surface),
         Page::Computer => {
+            heading(&body, page.title(), "files-dashboard-title");
+            heading(&body, tr("Папки"), "files-dashboard-section");
+            let folders = card_grid();
+            body.append(&folders);
+            cards::user_folders(&folders, &surface);
             heading(&body, tr("Устройства и диски"), "files-dashboard-section");
-            drives::append(&body, &actions);
+            drives::append(&body, &surface);
         }
     }
-    gtk::ScrolledWindow::builder()
+    let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .hexpand(true)
         .child(&body)
-        .build()
+        .build();
+    if page == Page::Home {
+        // React to usable content width, not monitor/window width: the sidebar and
+        // details panel resize independently. No frame polling or new min size.
+        let weak = body.downgrade();
+        let resize = move |adjustment: &gtk::Adjustment| {
+            if let Some(body) = weak.upgrade() {
+                if adjustment.page_size() >= 540.0 {
+                    body.add_css_class("files-home-wide");
+                } else {
+                    body.remove_css_class("files-home-wide");
+                }
+            }
+        };
+        let width = scroll.hadjustment();
+        resize(&width);
+        width.connect_page_size_notify(resize);
+    }
+    scroll
 }
 
 fn label(value: &str) -> gtk::Label {

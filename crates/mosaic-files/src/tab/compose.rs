@@ -47,6 +47,8 @@ impl Tab {
             sort_title,
             view,
             view_title,
+            filter_menu,
+            filter_title,
             table_mode,
             icon_mode,
             info,
@@ -91,7 +93,7 @@ impl Tab {
             .expect("browser owns the new tab")
             .places(&pinned);
         let inspector = crate::inspector::Inspector::new();
-        info.set_active(window_width >= 1100);
+        info.set_active(window_width >= 980);
         content.set_hexpand(true);
         let body = inspector.split(&content, window_width);
         let split = gtk::Paned::builder()
@@ -108,13 +110,15 @@ impl Tab {
             adaptive_sidebar::install(&split, &places, &navigation.places_toggle, &title);
         page.append(&workspace);
         // Preserve the menu buttons when a narrow window cannot fit their captions.
-        let captions =
-            [create_title, sort_title, view_title, info_title].map(|label| label.downgrade());
+        let captions = [
+            create_title,
+            sort_title,
+            view_title,
+            filter_title,
+            info_title,
+        ]
+        .map(|label| label.downgrade());
         let visibility = inspector.visibility.clone();
-        let file_context = Rc::new(Cell::new(
-            crate::virtual_pages::Page::from_uri(directory.uri().as_str()).is_none(),
-        ));
-        let can_inspect = file_context.clone();
         let toggle = info.downgrade();
         let layout = move |width: i32| {
             sidebar_layout(width);
@@ -123,7 +127,7 @@ impl Tab {
                     label.set_visible(width >= 820);
                 }
                 toggle.set_visible(width >= 650);
-                toggle.set_sensitive(width >= 650 && can_inspect.get());
+                toggle.set_sensitive(width >= 650);
                 visibility.set_layout(width >= 650 && toggle.is_active());
             }
         };
@@ -200,6 +204,7 @@ impl Tab {
             content,
             item_context: item_context.clone(),
             view_mode: Cell::new(ViewMode::Details),
+            view_switches: group,
             row_mode,
             list: list.clone(),
             grid: grid.clone(),
@@ -213,16 +218,7 @@ impl Tab {
             resort_pending: Cell::new(false),
         });
         *item_context.borrow_mut() = Rc::downgrade(&tab);
-        let owner = Rc::downgrade(&tab);
-        let viewport = actions_viewport.downgrade();
-        tab.title.connect_label_notify(move |_| {
-            if let Some(tab) = owner.upgrade() {
-                file_context.set(tab.virtual_page().is_none());
-            }
-            if let Some(row) = viewport.upgrade().and_then(|view| view.parent()) {
-                layout(row.width());
-            }
-        });
+        crate::commands::install_filter(&filter_menu, Rc::downgrade(&tab));
         crate::commands::install_view(&view, Rc::downgrade(&tab));
         tab.connect(&list, &grid);
         tab.sync_address();

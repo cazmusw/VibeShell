@@ -78,3 +78,13 @@ impl FileView {
         }
     }
 }
+
+impl crate::tab::Tab {
+    /// Count only entries actually shown by the current dashboard.
+    pub(crate) fn show_dashboard_count(&self, page: crate::virtual_pages::Page, count: u32) {
+        if self.virtual_page() == Some(page) {
+            self.inspector.show_section(page, Some(count));
+            self.dashboard_status(page);
+        }
+    }
+}

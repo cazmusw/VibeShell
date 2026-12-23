@@ -22,7 +22,6 @@ impl Sidebar {
             clear(&list);
             list.set_tooltip_text(None);
             match browser.bookmarked_paths() {
-                Ok(paths) if paths.is_empty() => hint(&list, tr("Перетащите папку сюда")),
                 Ok(paths) => {
                     for path in paths {
                         let file = gio::File::for_path(path);
@@ -31,7 +30,7 @@ impl Sidebar {
                             &filesystem::display_location(&file),
                             "folder-symbolic",
                             &file,
-                            Kind::Folder,
+                            Kind::Pinned,
                         );
                     }
                 }

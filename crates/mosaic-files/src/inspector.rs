@@ -1,6 +1,8 @@
 use crate::{
+    explorer_icons,
     filesystem::{FileEntry, display_location, permission_label},
     locale::tr,
+    virtual_pages::Page,
 };
 use gtk::{gio, glib, pango, prelude::*};
 use std::{
@@ -13,17 +15,11 @@ type Selected = Rc<RefCell<Option<glib::BoxedAnyObject>>>;
 #[derive(Clone)]
 pub(super) struct Visibility {
     panel: glib::WeakRef<gtk::ScrolledWindow>,
-    layout: Rc<Cell<bool>>,
-    file_context: Rc<Cell<bool>>,
 }
 impl Visibility {
     pub(super) fn set_layout(&self, visible: bool) {
-        self.layout.set(visible);
-        self.apply();
-    }
-    fn apply(&self) {
         if let Some(panel) = self.panel.upgrade() {
-            panel.set_visible(self.layout.get() && self.file_context.get());
+            panel.set_visible(visible);
         }
     }
 }
@@ -38,10 +34,31 @@ fn preview_selected(icon: &gtk::Image, selected: &Selected) {
     }
 }
 
+// One-character minimum lets unbroken filenames, mount paths and translated
+// property names reflow inside the chosen pane width rather than widening it.
+fn wrapping(role: gtk::AccessibleRole) -> gtk::Label {
+    gtk::Label::builder()
+        .accessible_role(role)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .width_chars(1)
+        .xalign(0.0)
+        .hexpand(true)
+        .build()
+}
+
+fn counted(name: &str, count: Option<u32>) -> String {
+    count.map_or_else(
+        || name.to_owned(),
+        |n| format!("{name} ({}: {n})", tr("элементов")),
+    )
+}
+
 pub struct Inspector {
     pub panel: gtk::ScrolledWindow,
     icon: gtk::Image,
     title: gtk::Label,
+    callout: gtk::Box,
     hint: gtk::Label,
     properties: gtk::Grid,
     kind: gtk::Label,
@@ -52,43 +69,55 @@ pub struct Inspector {
     size_binding: RefCell<Option<glib::Binding>>,
     created: gtk::Label,
     selected: Selected,
+    section: Cell<Option<(Page, Option<u32>)>>,
     pub(super) visibility: Visibility,
 }
 
 impl Inspector {
     pub fn new() -> Self {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let icon = gtk::Image::new();
-        icon.set_pixel_size(80);
+        let hero = gtk::CenterBox::new();
+        hero.add_css_class("files-inspector-hero");
+        let icon = gtk::Image::builder()
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .pixel_size(96)
+            .valign(gtk::Align::Center)
+            .build();
         let selected = Selected::default();
         let selection = selected.clone();
         icon.connect_map(move |icon| preview_selected(icon, &selection));
-        icon.add_css_class("files-preview");
-        body.append(&icon);
-        let title = gtk::Label::new(None);
-        title.set_ellipsize(pango::EllipsizeMode::Middle);
+        hero.set_center_widget(Some(&icon));
+        body.append(&hero);
+        let title = wrapping(gtk::AccessibleRole::Heading);
         title.add_css_class("files-heading");
         body.append(&title);
-        let hint = gtk::Label::new(Some(tr(
-            "Выберите один объект, чтобы увидеть его свойства.",
-        )));
-        hint.set_wrap(true);
-        hint.set_justify(gtk::Justification::Center);
-        hint.add_css_class("files-hint");
-        body.append(&hint);
+
+        let callout = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        callout.add_css_class("files-inspector-callout");
+        let info = gtk::Image::builder()
+            .icon_name("dialog-information-symbolic")
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .pixel_size(16)
+            .valign(gtk::Align::Start)
+            .build();
+        callout.append(&info);
+        let hint = wrapping(gtk::AccessibleRole::Label);
+        callout.append(&hint);
+        body.append(&callout);
+
         let properties = gtk::Grid::builder()
             .row_spacing(8)
-            .column_spacing(12)
+            .column_spacing(10)
             .build();
         properties.add_css_class("files-properties");
-        let heading = gtk::Label::new(Some(tr("Сведения")));
-        heading.set_xalign(0.);
-        heading.add_css_class("files-inspector-header");
-        properties.attach(&heading, 0, 0, 2, 1);
-        let dates = gtk::Label::new(Some(tr("Даты")));
-        dates.set_xalign(0.0);
-        dates.add_css_class("files-inspector-header");
-        properties.attach(&dates, 0, 5, 2, 1);
+        let section = |row, key| {
+            let label = wrapping(gtk::AccessibleRole::Heading);
+            label.set_label(tr(key));
+            label.add_css_class("files-inspector-header");
+            properties.attach(&label, 0, row, 2, 1);
+        };
+        section(0, "Сведения");
+        section(5, "Даты");
         let open_properties = gtk::Button::with_label(tr("Свойства"));
         open_properties.set_halign(gtk::Align::Start);
         open_properties.set_tooltip_text(Some("Alt+Enter"));
@@ -96,30 +125,29 @@ impl Inspector {
         properties.attach(&open_properties, 0, 8, 2, 1);
         body.append(&properties);
         let field = |row, key| {
-            let label = gtk::Label::new(Some(tr(key)));
-            label.set_xalign(0.0);
+            let label = wrapping(gtk::AccessibleRole::Label);
+            label.set_label(tr(key));
+            label.set_hexpand(false);
+            label.set_max_width_chars(12);
+            label.set_valign(gtk::Align::Start);
             label.add_css_class("dim-label");
             properties.attach(&label, 0, row, 1, 1);
-            let value = gtk::Label::new(None);
-            value.set_xalign(1.0);
-            value.set_hexpand(true);
+            let value = wrapping(gtk::AccessibleRole::Label);
             value.set_selectable(true);
-            value.set_ellipsize(pango::EllipsizeMode::Middle);
+            value.set_valign(gtk::Align::Start);
             properties.attach(&value, 1, row, 1, 1);
             value
         };
         let panel = gtk::ScrolledWindow::builder()
             .hexpand(false)
-            .hscrollbar_policy(gtk::PolicyType::External)
+            .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&body)
             .build();
         panel.add_css_class("files-inspector");
-        panel.set_width_request(240);
-        panel.set_min_content_width(216);
+        panel.set_min_content_width(208);
+        panel.set_width_request(208);
         let visibility = Visibility {
             panel: panel.downgrade(),
-            layout: Rc::new(Cell::new(false)),
-            file_context: Rc::new(Cell::new(true)),
         };
         Self {
             panel,
@@ -128,6 +156,7 @@ impl Inspector {
             icon,
             title,
             hint,
+            callout,
             kind: field(1, "Тип"),
             location: field(3, "Расположение"),
             size: field(2, "Размер"),
@@ -136,12 +165,8 @@ impl Inspector {
             modified: field(7, "Изменён"),
             properties,
             size_binding: RefCell::default(),
+            section: Cell::new(None),
         }
-    }
-
-    pub fn set_file_context(&self, available: bool) {
-        self.visibility.file_context.set(available);
-        self.visibility.apply();
     }
 
     pub fn split(&self, content: &gtk::Stack, width: i32) -> gtk::Paned {
@@ -153,12 +178,56 @@ impl Inspector {
             .resize_end_child(false)
             .shrink_start_child(false)
             .shrink_end_child(false)
-            .position((width - if width >= 816 { crate::PLACES_WIDTH } else { 0 } - 264).max(100))
+            .position((width - if width >= 816 { crate::PLACES_WIDTH } else { 0 } - 310).max(100))
             .wide_handle(true)
             .vexpand(true)
             .build();
         paned.add_css_class("files-inspector-split");
         paned
+    }
+
+    fn unbind_size(&self) {
+        if let Some(binding) = self.size_binding.take()
+            && binding.source().is_some()
+        {
+            binding.unbind();
+        }
+    }
+
+    fn context(&self, title: &str, glyph: &str, hint: &str) {
+        self.properties.set_visible(false);
+        self.callout.set_visible(true);
+        self.title.set_text(title);
+        self.title.set_tooltip_text(Some(title));
+        self.icon.set_from_gicon(&explorer_icons::gicon(glyph));
+        self.hint.set_text(hint);
+    }
+
+    pub(crate) fn section_count(&self, page: Page) -> Option<u32> {
+        self.section
+            .get()
+            .filter(|(p, _)| *p == page)
+            .and_then(|(_, count)| count)
+    }
+
+    pub(crate) fn show_section(&self, page: Page, count: Option<u32>) {
+        let previous = self.section.get();
+        let count = count.or_else(|| self.section_count(page));
+        if previous == Some((page, count)) {
+            return;
+        }
+        self.section.set(Some((page, count)));
+        self.unbind_size();
+        // An async preview of the old selection must not paint the new page.
+        self.selected.borrow_mut().take();
+        self.context(
+            &counted(page.title(), count),
+            match page {
+                Page::Home => "go-home-symbolic",
+                Page::Computer => "computer-symbolic",
+            },
+            tr("Откройте папку и выберите объект, чтобы увидеть его свойства."),
+        );
     }
 
     pub fn update(
@@ -169,45 +238,36 @@ impl Inspector {
         active_row: Option<&glib::BoxedAnyObject>,
         selected_size: Option<&str>,
     ) {
-        if let Some(binding) = self.size_binding.take()
-            && binding.source().is_some()
-        {
-            binding.unbind();
-        }
+        self.section.set(None);
+        self.unbind_size();
         let changed = self.selected.borrow().as_ref() != active_row;
         if changed {
             self.selected.replace(active_row.cloned());
         }
         let entry = active_row.map(|r| r.borrow::<FileEntry>());
-        self.title
-            .set_xalign(if entry.is_some() { 0.0 } else { 0.5 });
-        self.icon.set_visible(entry.is_some());
-        self.properties.set_visible(entry.is_some());
-        self.hint.set_visible(entry.is_none());
         let Some(entry) = entry else {
-            self.hint.set_text(if selected > 0 {
-                selected_size.unwrap_or(tr("Нет данных о размере"))
-            } else {
-                tr("Выберите один объект, чтобы увидеть его свойства.")
-            });
             if selected > 0 {
-                self.icon.set_icon_name(Some("edit-select-all-symbolic"));
+                self.context(
+                    &format!("{}: {selected}", tr("Выбрано объектов")),
+                    "edit-select-all-symbolic",
+                    selected_size.unwrap_or(tr("Нет данных о размере")),
+                );
             } else {
-                set_folder(&self.icon);
+                let glyph = if directory.has_uri_scheme("trash") {
+                    "user-trash-symbolic"
+                } else {
+                    "folder-symbolic"
+                };
+                self.context(
+                    &counted(&display_location(directory), Some(count)),
+                    glyph,
+                    tr("Выберите один объект, чтобы увидеть его свойства."),
+                );
             }
-            let title = if selected > 0 {
-                format!("{}: {selected}", tr("Выбрано объектов"))
-            } else {
-                format!(
-                    "{} ({}: {count})",
-                    display_location(directory),
-                    tr("Объектов")
-                )
-            };
-            self.title.set_text(&title);
-            self.title.set_tooltip_text(Some(&title));
             return;
         };
+        self.properties.set_visible(true);
+        self.callout.set_visible(false);
         if changed {
             if let Some(source) = &entry.icon {
                 self.icon.set_from_gicon(source);
@@ -264,10 +324,6 @@ impl Inspector {
     }
 }
 
-// Use the system's scalable folder glyph, including its high-contrast variants.
 pub fn set_folder(image: &gtk::Image) {
-    thread_local! {
-        static FOLDER: gio::ThemedIcon = gio::ThemedIcon::from_names(&["folder", "folder-symbolic"]);
-    }
-    FOLDER.with(|folder| image.set_from_gicon(folder));
+    image.set_from_gicon(&explorer_icons::gicon("folder-symbolic"));
 }

@@ -5,6 +5,7 @@ input to the desktop session. Requires bwrap, labwc, grim, gdbus, a11y registry.
 
 import argparse
 import ast
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import re
@@ -31,6 +32,20 @@ folder.mkdir()
 names = ["alpha.txt", "bravo.txt", "charlie.txt", "delta.txt"]
 for name in names:
     (folder / name).write_text(name)
+# Only synthetic data may appear on the dashboard or reach the screenshots.
+pinned = home / "Pinned fixture"
+pinned.mkdir()
+(root / "config/mosaic-files").mkdir()
+(root / "config/mosaic-files/bookmarks.toml").write_text(f'folders=["{pinned}"]\n')
+when = datetime.now(timezone.utc).isoformat()
+(root / "share/recently-used.xbel").write_text(
+    f'<xbel version="1.0" xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" '
+    f'xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">'
+    f'<bookmark href="{(folder / names[0]).as_uri()}" added="{when}" modified="{when}" visited="{when}">'
+    '<info><metadata owner="http://freedesktop.org"><mime:mime-type type="text/plain"/>'
+    f'<bookmark:applications><bookmark:application name="Fixture" exec="fixture %u" modified="{when}" count="1"/>'
+    '</bookmark:applications></metadata></info></bookmark></xbel>'
+)
 spec = 'XDG_PICTURES_DIR="$HOME/Media/My pictures"\nXDG_MUSIC_DIR="$HOME/"\n'
 (root / "config/user-dirs.dirs").write_text(spec)
 (root / "labwc/rc.xml").write_text(
@@ -228,12 +243,29 @@ try:
     capture("home")
     home_tree = snapshot()
 
-    def heading(name):
-        return next((p, e) for p, e in home_tree.items() if e[6] == name and e[7] == 83)
+    def activate(path):
+        result = subprocess.run(["gdbus", "call", "--address", addr, "--dest", owner,
+                                 "--object-path", path, "--method", "org.a11y.atspi.Action.DoAction", "0"],
+                                env=env, text=True, capture_output=True, check=True, timeout=5)
+        assert "true" in result.stdout, result.stdout
 
-    a, ea = heading("Избранное")
-    b, eb = heading("Недавние файлы")
-    assert ea[2] == eb[2] and ea[3] < eb[3] and rect(a)[1] < rect(b)[1]
+    def choice(name):
+        return next(p for p, e in home_tree.items() if e[6] == name and e[7] == 62)  # real grouped toggle, not a sidebar or text label
+
+    choices = [choice(x) for x in ("Недавние", "Избранное", "Общий доступ")]
+    checked = lambda p: bool(at(p, "Accessible.GetState")[0] & (1 << 20))  # PRESSED
+    assert [checked(c) for c in choices] == [True, False, False]
+    file_button = next(p for p, e in home_tree.items() if e[6] == names[0] and e[7] == 43)
+    assert "~/test-rows" in home_tree[file_button][8]
+    assert any(e[6] == "Дата доступа" for e in home_tree.values())
+    activate(choices[1])
+    wait(lambda: checked(choices[1]))
+    assert any(e[6] == "Pinned fixture" and e[8].startswith("~/Pinned fixture") for e in snapshot().values())
+    activate(choices[2])
+    wait(lambda: checked(choices[2]))
+    assert any("Сетевой доступ" in e[6] for e in snapshot().values())
+    activate(choices[0])
+    wait(lambda: checked(choices[0]))
     card_path = next(
         p
         for p, e in home_tree.items()
@@ -241,7 +273,7 @@ try:
     )
     assert 52 <= rect(card_path)[3] <= 70, rect(card_path)
     print(
-        "PASS Home: accessible Favorites precedes Recent files; compact card; XDG defaults, custom and disabled directories.",
+        "PASS Home: three working accessible Home tabs; real recent and pinned paths; compact card; XDG defaults, custom and disabled directories.",
         flush=True,
     )
     subprocess.run([*sandbox, str(binary), str(folder)], env=env, check=True, timeout=8)

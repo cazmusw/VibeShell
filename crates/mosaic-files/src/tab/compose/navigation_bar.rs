@@ -34,7 +34,13 @@ impl NavigationBar {
         empty_trash.set_visible(false);
         let address = AddressBar::new();
         toolbar.append(&places_toggle);
-        for button in [&back, &forward, &up, &refresh] {
+        for (button, name) in [
+            (&back, "go-previous-symbolic"),
+            (&forward, "go-next-symbolic"),
+            (&up, "go-up-symbolic"),
+            (&refresh, "view-refresh-symbolic"),
+        ] {
+            button.set_child(Some(&crate::chrome_icons::mark(name)));
             toolbar.append(button);
         }
         toolbar.append(&address.widget);
@@ -61,21 +67,35 @@ impl NavigationBar {
 
     pub(super) fn bind_search(&self, search: &gtk::SearchEntry) {
         search.set_width_chars(8);
-        search.set_max_width_chars(24);
-        search.set_hexpand(false);
+        search.set_max_width_chars(8);
+        search.set_hexpand(true);
         search.add_css_class("files-search");
-        self.toolbar.append(search);
+        let field = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        field.set_hexpand(false);
+        field.add_css_class("files-search-field");
+        field.append(search);
+        field.append(&crate::chrome_icons::mark("system-search-symbolic"));
+        self.toolbar.append(&field);
+        let shell = field.downgrade();
         let weak = search.downgrade();
         let top = self.toolbar.downgrade();
         let second = self.search_row.downgrade();
         on_viewport_width(&self.toolbar_viewport, move |width| {
-            let (Some(search), Some(top), Some(second)) =
-                (weak.upgrade(), top.upgrade(), second.upgrade())
-            else {
+            let (Some(search), Some(field), Some(top), Some(second)) = (
+                weak.upgrade(),
+                shell.upgrade(),
+                top.upgrade(),
+                second.upgrade(),
+            ) else {
                 return;
             };
             let narrow = width < 740;
-            if (search.parent().as_ref() == Some(second.upcast_ref::<gtk::Widget>())) != narrow {
+            if narrow {
+                top.remove_css_class("files-nav-wide");
+            } else {
+                top.add_css_class("files-nav-wide");
+            }
+            if (field.parent().as_ref() == Some(second.upcast_ref::<gtk::Widget>())) != narrow {
                 let focused = search
                     .root()
                     .and_downcast::<gtk::Window>()
@@ -85,22 +105,24 @@ impl NavigationBar {
                             || focus.is_ancestor(&search)
                     });
                 if narrow {
-                    top.remove(&search);
+                    top.remove(&field);
                     second.set_visible(true);
-                    second.append(&search);
+                    second.append(&field);
                 } else {
-                    second.remove(&search);
+                    second.remove(&field);
                     second.set_visible(false);
-                    top.append(&search);
+                    top.append(&field);
                 }
-                search.set_hexpand(narrow);
+                field.set_hexpand(narrow);
                 if focused {
                     search.grab_focus();
                 }
             }
-            let chars = if width < 900 { 12 } else { 22 };
-            search.set_width_chars(chars);
-            search.set_max_width_chars(chars);
+            field.set_width_request(if narrow {
+                -1
+            } else {
+                (width * 23 / 100).clamp(170, 340)
+            });
         });
     }
 }

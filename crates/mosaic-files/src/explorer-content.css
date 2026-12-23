@@ -1,0 +1,49 @@
+/* Keep the native 26px default row (24px inside its two 1px borders).
+   The Segoe/Noto line box is taller than the old font: reserve a small cell
+   inset and allow GTK to grow the row at large user font sizes. */
+.mosaic-files .files-list > listview > row { min-height: 24px; }
+.mosaic-files .files-list > listview > row > cell {
+    padding: 2px var(--files-s2);
+}
+.mosaic-files .files-list > header button {
+    min-height: 28px;
+    font-weight: normal;
+    border-radius: 0;
+    transition: none;
+}
+.mosaic-files .files-list > header button:not(:last-child) {
+    border-right: 1px solid var(--files-line);
+}
+.mosaic-files .files-list > listview > row,
+.mosaic-files .files-grid > child {
+    border-radius: 2px;
+    transition: none;
+}
+.mosaic-files .files-list row:selected .files-name label,
+.mosaic-files .files-list row:active .files-name label,
+.mosaic-files .files-grid > child:selected label,
+.mosaic-files .files-grid > child:active label { font-weight: normal; }
+
+/* An ordinary scroller keeps long paths readable at any divider position.
+   Only the actual heading has heading semantics; the large glyph is decorative. */
+.mosaic-files .files-inspector,
+.mosaic-files .files-inspector > viewport { background: var(--files-canvas); }
+.mosaic-files .files-inspector-hero {
+    min-height: 216px;
+    background: var(--files-hero);
+    border-bottom: 1px solid var(--files-line);
+}
+.mosaic-files .files-inspector .files-heading {
+    margin: 28px 20px 16px;
+    font-weight: 600;
+    font-size: 1.04rem;
+}
+.mosaic-files .files-inspector .files-inspector-callout {
+    margin: 0 16px 16px;
+    padding: 14px 12px;
+    border: 1px solid var(--files-line);
+    border-radius: 4px;
+    background: var(--files-canvas);
+    color: var(--files-text);
+}
+.mosaic-files .files-inspector .files-properties { margin: 0 16px 16px; }

@@ -36,7 +36,31 @@ pub(super) fn run() -> glib::ExitCode {
                 crate::live_labels::refresh();
             });
             let provider = gtk::CssProvider::new();
-            provider.load_from_string(include_str!("style.css"));
+            let settings = gtk::Settings::for_display(&display);
+            let repaint = {
+                let provider = provider.clone();
+                move |settings: &gtk::Settings| {
+                    let colors = if settings.gtk_interface_color_scheme()
+                        == gtk::InterfaceColorScheme::Light
+                    {
+                        include_str!("explorer-light.css")
+                    } else {
+                        include_str!("explorer-dark.css")
+                    };
+                    let rules = concat!(
+                        include_str!("style.css"),
+                        "\n",
+                        include_str!("explorer-sidebar.css"),
+                        "\n",
+                        include_str!("explorer-content.css"),
+                        "\n",
+                        include_str!("virtual_pages/home.css")
+                    );
+                    provider.load_from_string(&format!("{colors}\n{rules}"));
+                }
+            };
+            repaint(&settings);
+            settings.connect_gtk_interface_color_scheme_notify(repaint);
             gtk::style_context_add_provider_for_display(
                 &display,
                 &provider,

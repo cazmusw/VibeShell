@@ -8,11 +8,10 @@ pub fn menu(icon: &str, title: &str) -> (gtk::MenuButton, gtk::Label) {
         .build();
     button.update_property(&[gtk::accessible::Property::Label(title)]);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 7);
-    row.append(&gtk::Image::from_icon_name(icon));
+    row.append(&crate::chrome_icons::mark(icon));
     let caption = gtk::Label::new(Some(title));
     row.append(&caption);
-    let arrow = gtk::Image::from_icon_name("pan-down-symbolic");
-    arrow.set_pixel_size(12);
+    let arrow = crate::chrome_icons::mark("pan-down-symbolic");
     row.append(&arrow);
     button.set_child(Some(&row));
     (button, caption)
@@ -146,6 +145,36 @@ pub fn install_view(button: &gtk::MenuButton, tab: std::rc::Weak<crate::tab::Tab
             }
         });
         rows.append(&item);
+        popover.set_child(Some(&rows));
+    });
+}
+
+/// Both entries are native, existing Files actions; no cloud filter is simulated.
+pub fn install_filter(button: &gtk::MenuButton, tab: std::rc::Weak<crate::tab::Tab>) {
+    popup(button).connect_show(move |popover| {
+        let Some(tab) = tab.upgrade() else { return };
+        let rows = entries();
+        for (label, active, key, action, enabled) in [
+            (tr("Поиск"), false, "Ctrl+F", "win.search", true),
+            (
+                tr("Скрытые файлы"),
+                tab.view_menu_state().1,
+                "Ctrl+H",
+                "win.hidden",
+                tab.virtual_page().is_none(),
+            ),
+        ] {
+            let item = choice(label, active, Some(key));
+            item.set_action_name(Some(action));
+            item.set_sensitive(enabled);
+            let popup = popover.downgrade();
+            item.connect_clicked(move |_| {
+                if let Some(p) = popup.upgrade() {
+                    p.popdown();
+                }
+            });
+            rows.append(&item);
+        }
         popover.set_child(Some(&rows));
     });
 }

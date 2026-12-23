@@ -19,6 +19,8 @@ pub(super) struct ActionBar {
     pub(super) sort_title: gtk::Label,
     pub(super) view: gtk::MenuButton,
     pub(super) view_title: gtk::Label,
+    pub(super) filter_menu: gtk::MenuButton,
+    pub(super) filter_title: gtk::Label,
     pub(super) table_mode: gtk::ToggleButton,
     pub(super) icon_mode: gtk::ToggleButton,
     pub(super) info: gtk::ToggleButton,
@@ -52,7 +54,15 @@ impl ActionBar {
         share.set_action_name(Some("files-share.open"));
         let trash = crate::live_labels::icon_button("user-trash-symbolic", "Переместить в корзину");
         overflow::tooltip(&trash, tr("Переместить в корзину"), "Delete");
-        for button in [&cut, &copy, &paste, &rename, &share, &trash] {
+        for (button, name) in [
+            (&cut, "edit-cut-symbolic"),
+            (&copy, "edit-copy-symbolic"),
+            (&paste, "edit-paste-symbolic"),
+            (&rename, "document-edit-symbolic"),
+            (&share, "send-to-symbolic"),
+            (&trash, "user-trash-symbolic"),
+        ] {
+            button.set_child(Some(&crate::chrome_icons::mark(name)));
             actions.append(button);
         }
         actions.append(&overflow::separator());
@@ -67,6 +77,10 @@ impl ActionBar {
         table_mode.set_active(true);
         actions.append(&sort);
         actions.append(&view);
+        let (filter_menu, filter_title) =
+            crate::commands::menu("view-filter-symbolic", tr("Фильтр"));
+        actions.append(&filter_menu);
+        actions.append(&overflow::separator());
 
         let more = gtk::MenuButton::builder()
             .icon_name("view-more-horizontal-symbolic")
@@ -79,7 +93,7 @@ impl ActionBar {
         info.add_css_class("files-details-toggle");
         info.set_valign(gtk::Align::Center);
         let caption = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        caption.append(&gtk::Image::from_icon_name("sidebar-show-right-symbolic"));
+        caption.append(&crate::chrome_icons::mark("sidebar-show-right-symbolic"));
         let info_title = gtk::Label::new(Some(tr("Сведения")));
         caption.append(&info_title);
         info.set_child(Some(&caption));
@@ -87,6 +101,16 @@ impl ActionBar {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         row.add_css_class("files-actions-row");
         let actions_viewport = compact_toolbar(&actions, &[], 0);
+        let commands = actions.downgrade();
+        crate::tab::widgets::on_viewport_width(&actions_viewport, move |width| {
+            if let Some(commands) = commands.upgrade() {
+                if width >= 935 {
+                    commands.add_css_class("files-actions-wide");
+                } else {
+                    commands.remove_css_class("files-actions-wide");
+                }
+            }
+        });
         actions_viewport.set_hexpand(true);
         row.append(&actions_viewport);
         row.append(&info);
@@ -121,6 +145,7 @@ impl ActionBar {
             ],
             &divider,
             &navigation.empty_trash,
+            &navigation.places_toggle,
         );
         let keys = gtk::ShortcutController::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -169,6 +194,8 @@ impl ActionBar {
             sort_title,
             view,
             view_title,
+            filter_menu,
+            filter_title,
             table_mode,
             icon_mode,
             info,

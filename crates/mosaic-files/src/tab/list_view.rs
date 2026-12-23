@@ -78,7 +78,9 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
         };
-        let icon = gtk::Image::new();
+        let icon = gtk::Image::builder()
+            .accessible_role(gtk::AccessibleRole::Presentation)
+            .build();
         let name = gtk::Label::new(None);
         icon.set_pixel_size(mode.icon_size());
         let row = if tile {

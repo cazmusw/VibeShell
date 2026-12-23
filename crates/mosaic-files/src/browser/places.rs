@@ -16,6 +16,8 @@ enum Kind {
     Location,
     Folder,
     Gallery,
+    Pinned,
+    Computer,
 }
 
 struct Sidebar {
@@ -43,7 +45,7 @@ impl Browser {
             preferred: RefCell::default(),
             popup: RefCell::default(),
         });
-        let places = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        let places = gtk::Box::new(gtk::Orientation::Vertical, 0);
         places.add_css_class("files-places");
         let user_home = home();
         sidebar.static_row(
@@ -84,14 +86,14 @@ impl Browser {
                 }
             });
         }
-        let folders = section(&places, "Личные папки");
         sidebar.static_row(
-            &folders,
+            &places,
             "Домашний каталог",
             "user-home-symbolic",
             &user_home,
             Kind::Folder,
         );
+        let folders = section(&places, "Личные папки");
         let mut seen = std::collections::HashSet::from([user_home.uri()]);
         for (dir, label, icon) in [
             (
@@ -100,14 +102,14 @@ impl Browser {
                 "user-desktop-symbolic",
             ),
             (
-                glib::UserDirectory::Documents,
-                "Документы",
-                "folder-documents-symbolic",
-            ),
-            (
                 glib::UserDirectory::Downloads,
                 "Загрузки",
                 "folder-download-symbolic",
+            ),
+            (
+                glib::UserDirectory::Documents,
+                "Документы",
+                "folder-documents-symbolic",
             ),
             (
                 glib::UserDirectory::Pictures,
@@ -132,26 +134,32 @@ impl Browser {
                 sidebar.static_row(&folders, label, icon, &file, Kind::Folder);
             }
         }
-        let favorites = section(&places, "Закреплённые");
+        sidebar.static_row(
+            &folders,
+            "Корзина",
+            "user-trash-symbolic",
+            &gio::File::for_uri(trash::URI),
+            Kind::Location,
+        );
+        let favorites = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .accessible_role(gtk::AccessibleRole::Group)
+            .build();
+        crate::live_labels::accessible(&favorites, "Закреплённые");
+        folders.append(&favorites);
         favorites.append(pinned);
-        sidebar.bind_pins(pinned, &favorites);
+        // Keep a useful drop area even with no bookmarks; don't show an empty row.
+        folders.update_property(&[gtk::accessible::Property::Description(tr(
+            "Перетащите папку сюда",
+        ))]);
+        sidebar.bind_pins(pinned, &folders);
         let system = section(&places, "Система");
         sidebar.static_row(
             &system,
             "Этот компьютер",
             "computer-symbolic",
             &Page::Computer.location(),
-            Kind::Location,
-        );
-        let drives = gtk::Box::new(gtk::Orientation::Vertical, 1);
-        sidebar.mounts(&drives);
-        system.append(&drives);
-        sidebar.static_row(
-            &system,
-            "Корзина",
-            "user-trash-symbolic",
-            &gio::File::for_uri(trash::URI),
-            Kind::Location,
+            Kind::Computer,
         );
 
         let scroll = gtk::ScrolledWindow::builder()
@@ -218,16 +226,13 @@ impl Browser {
 }
 
 fn section(parent: &gtk::Box, name: &'static str) -> gtk::Box {
-    let title = gtk::Label::builder()
-        .label(tr(name))
-        .accessible_role(gtk::AccessibleRole::Heading)
+    parent.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    // Group names remain navigable by assistive technologies without taking a visual row.
+    let group = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .accessible_role(gtk::AccessibleRole::Group)
         .build();
-    crate::live_labels::label(&title, name);
-    title.set_xalign(0.0);
-    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    title.add_css_class("files-places-heading");
-    let group = gtk::Box::new(gtk::Orientation::Vertical, 1);
-    group.append(&title);
+    crate::live_labels::accessible(&group, name);
     parent.append(&group);
     group
 }

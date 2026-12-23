@@ -28,7 +28,7 @@ pub(super) fn install(
         .build();
     drawer.add_css_class("files-sidebar-drawer");
     workspace.add_overlay(&drawer);
-    toggle.set_visible(true);
+    toggle.set_visible(false);
     toggle.set_active(true);
     let state = Rc::new(SidebarState {
         compact: Cell::new(false),
@@ -75,6 +75,7 @@ pub(super) fn install(
         ) else {
             return;
         };
+        toggle.set_visible(compact);
         if state.compact.replace(compact) == compact {
             return;
         }

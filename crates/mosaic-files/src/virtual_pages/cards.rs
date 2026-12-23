@@ -9,7 +9,7 @@ pub(super) struct Card {
     subtitle: gtk::Label,
 }
 
-fn path_label(path: &Path) -> String {
+pub(super) fn path_label(path: &Path) -> String {
     let home = glib::home_dir();
     if let Ok(tail) = path.strip_prefix(home) {
         if tail.as_os_str().is_empty() {
@@ -20,9 +20,9 @@ fn path_label(path: &Path) -> String {
     glib::filename_display_name(path).to_string()
 }
 
-pub(super) fn user_folders(grid: &gtk::FlowBox, actions: &Actions) {
+pub(super) fn user_folders(grid: &gtk::FlowBox, actions: &Surface) {
     use glib::UserDirectory::*;
-    for (kind, title, icon) in [
+    for &(kind, title, icon) in &[
         (Desktop, "Рабочий стол", "user-desktop-symbolic"),
         (Downloads, "Загрузки", "folder-download-symbolic"),
         (Documents, "Документы", "folder-documents-symbolic"),
@@ -37,7 +37,7 @@ pub(super) fn user_folders(grid: &gtk::FlowBox, actions: &Actions) {
             .as_deref()
             .map(path_label)
             .unwrap_or_else(|| tr("Папка не настроена").to_owned());
-        let image = gtk::Image::from_icon_name(icon);
+        let image = crate::explorer_icons::named(icon);
         image.add_css_class(icon);
         let card = Card::new(
             tr(title),
@@ -54,7 +54,7 @@ pub(super) fn user_folders(grid: &gtk::FlowBox, actions: &Actions) {
     }
 }
 
-pub(super) fn favorites(body: &gtk::Box, actions: &Actions) {
+pub(super) fn favorites(body: &gtk::Box, actions: &Surface) {
     let Some(browser) = actions.browser.upgrade() else {
         return;
     };
@@ -72,14 +72,14 @@ pub(super) fn favorites(body: &gtk::Box, actions: &Actions) {
             return;
         }
     };
-    let grid = card_grid();
+    let grid = home::shortcut_grid();
     for path in paths {
         let file = gio::File::for_path(&path);
         let name = crate::filesystem::display_location(&file);
         let card = Card::new(
             &name,
             &path_label(&path),
-            gtk::Image::from_icon_name("folder-symbolic"),
+            crate::explorer_icons::named("folder-symbolic"),
             Some(&file),
             actions,
             true,
@@ -96,11 +96,16 @@ impl Card {
         description: &str,
         image: gtk::Image,
         target: Option<&gio::File>,
-        actions: &Actions,
+        actions: &Surface,
         show_pin: bool,
     ) -> Self {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-        row.set_height_request(64);
+        let home = actions.page == Page::Home;
+        actions.track(&row);
+        row.set_height_request(if home { 56 } else { 64 });
+        if home {
+            row.add_css_class("files-home-shortcut");
+        }
         row.add_css_class("files-dashboard-card");
         let primary = gtk::Button::new();
         primary.add_css_class("flat");
@@ -111,7 +116,7 @@ impl Card {
             gtk::accessible::Property::Description(description),
         ]);
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        image.set_pixel_size(28);
+        image.set_pixel_size(if home { 42 } else { 28 });
         image.add_css_class("files-dashboard-icon");
         inner.append(&image);
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 3);
@@ -119,12 +124,14 @@ impl Card {
         detail.set_valign(gtk::Align::Center);
         let name = label(title);
         name.add_css_class("files-dashboard-name");
-        name.set_max_width_chars(23);
+        name.set_max_width_chars(if home { 13 } else { 23 });
         detail.append(&name);
         let subtitle = label(description);
         subtitle.add_css_class("files-dashboard-secondary");
-        subtitle.set_max_width_chars(22);
-        detail.append(&subtitle);
+        subtitle.set_max_width_chars(if home { 13 } else { 22 });
+        let location = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        location.append(&subtitle);
+        detail.append(&location);
         inner.append(&detail);
         primary.set_child(Some(&inner));
         row.append(&primary);
@@ -143,7 +150,17 @@ impl Card {
                     .upgrade()
                     .is_some_and(|b| b.is_bookmarked(&p))
             });
-            if show_pin {
+            if home && show_pin && pinned {
+                let badge = gtk::Image::from_icon_name("starred-symbolic");
+                badge.set_pixel_size(12);
+                badge.set_tooltip_text(Some(tr("Избранное")));
+                location.append(&badge);
+                primary.update_property(&[gtk::accessible::Property::Description(&format!(
+                    "{description} · {}",
+                    tr("Избранное")
+                ))]);
+            }
+            if show_pin && !home {
                 let action_label = format!(
                     "{}: {title}",
                     tr(if pinned {
@@ -215,12 +232,13 @@ impl Card {
     }
 }
 
-fn context(row: &gtk::Box, title: &str, target: &gio::File, actions: &Actions, pinned: bool) {
+fn context(row: &gtk::Box, title: &str, target: &gio::File, actions: &Surface, pinned: bool) {
     let toggle = gtk::MenuButton::builder()
         .icon_name("view-more-symbolic")
         .valign(gtk::Align::Center)
         .build();
     toggle.add_css_class("flat");
+    toggle.add_css_class("files-shortcut-menu");
     let caption = format!("{}: {title}", tr("Действия"));
     toggle.set_tooltip_text(Some(&caption));
     toggle.update_property(&[gtk::accessible::Property::Label(&caption)]);
@@ -300,5 +318,18 @@ fn context(row: &gtk::Box, title: &str, target: &gio::File, actions: &Actions, p
         }
     });
     row.add_controller(right);
+    let keys = gtk::EventControllerKey::new();
+    let anchor = toggle.downgrade();
+    keys.connect_key_pressed(move |_, key, _, mods| {
+        if (key == gdk::Key::Menu
+            || key == gdk::Key::F10 && mods.contains(gdk::ModifierType::SHIFT_MASK))
+            && let Some(anchor) = anchor.upgrade()
+        {
+            anchor.popup();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    row.add_controller(keys);
     row.append(&toggle);
 }

@@ -4,7 +4,7 @@ use std::io::Read;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-pub(super) fn append(body: &gtk::Box, actions: &Actions) {
+pub(super) fn append(body: &gtk::Box, actions: &Surface) {
     let area = gtk::Box::new(gtk::Orientation::Vertical, 0);
     body.append(&area);
     let monitor = gio::VolumeMonitor::get();
@@ -35,7 +35,7 @@ pub(super) fn append(body: &gtk::Box, actions: &Actions) {
     });
 }
 
-fn populate(grid: &gtk::FlowBox, monitor: &gio::VolumeMonitor, actions: &Actions) {
+fn populate(grid: &gtk::FlowBox, monitor: &gio::VolumeMonitor, actions: &Surface) {
     let root = gio::File::for_path("/");
     let mut listed = BTreeSet::from([root.uri().to_string()]);
     drive(
@@ -93,7 +93,7 @@ fn populate(grid: &gtk::FlowBox, monitor: &gio::VolumeMonitor, actions: &Actions
     });
 }
 
-fn drive(grid: &gtk::FlowBox, file: gio::File, title: &str, icon: gtk::Image, actions: &Actions) {
+fn drive(grid: &gtk::FlowBox, file: gio::File, title: &str, icon: gtk::Image, actions: &Surface) {
     let card = cards::Card::new(title, &file.parse_name(), icon, Some(&file), actions, false);
     let meter = gtk::ProgressBar::new();
     meter.set_visible(false);

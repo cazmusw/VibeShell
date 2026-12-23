@@ -1,0 +1,20 @@
+/* Only loaded by the Files process. */
+:root {
+    --files-canvas: #ffffff;
+    --files-sidebar: #ffffff;
+    --files-title: #ececec;
+    --files-nav: #f3f3f3;
+    --files-hero: #f5f5f5;
+    --files-field: #ffffff;
+    --files-card: #f7f7f7;
+    --files-hover: #eeeeee;
+    --files-selected: #e0e0e0;
+    --files-line: #dddddd;
+    --files-control-line: #d2d2d2;
+    --files-text: #171717;
+    --files-secondary: #3f3f3f;
+    --files-focus: #171717;
+    --files-disabled: #747474;
+    --files-status: #f8f8f8;
+    --files-accent: #006aa0;
+}

@@ -100,6 +100,7 @@ pub struct Tab {
     grid: gtk::GridView,
     view_mode: Cell<ViewMode>,
     item_context: ItemContext,
+    view_switches: gtk::Box,
     row_mode: gtk::ToggleButton,
     table_mode: gtk::ToggleButton,
     icon_mode: gtk::ToggleButton,

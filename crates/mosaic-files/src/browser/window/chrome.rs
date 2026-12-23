@@ -2,7 +2,7 @@ use crate::{locale::tr, tab::icon_button};
 use gtk::{glib, prelude::*};
 use std::{cell::Cell, rc::Rc};
 
-const HEADER_HEIGHT: i32 = 44;
+const HEADER_HEIGHT: i32 = 40;
 const BUTTON_SIZE: i32 = 32;
 
 pub(super) fn notebook() -> gtk::Notebook {
@@ -26,18 +26,6 @@ impl TabStrip {
         widget.set_size_request(-1, HEADER_HEIGHT);
         widget.add_css_class("files-titlebar");
 
-        let app_handle = gtk::WindowHandle::new();
-        app_handle.add_css_class("files-window-drag");
-        let app_icon = gtk::Image::from_icon_name("folder-symbolic");
-        app_icon.set_pixel_size(18);
-        let app_mark = gtk::Box::builder().width_request(BUTTON_SIZE).build();
-        app_icon.set_valign(gtk::Align::Center);
-        app_icon.set_hexpand(true);
-        app_icon.set_halign(gtk::Align::Center);
-        app_mark.append(&app_icon);
-        app_handle.set_child(Some(&app_mark));
-        widget.append(&app_handle);
-
         let track = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(2)
@@ -56,6 +44,7 @@ impl TabStrip {
             .min_content_width(64)
             .child(&viewport)
             .build();
+        scroller.set_hexpand(false);
         scroller.add_css_class("files-tab-strip");
         let adjustment = scroller.hadjustment();
         let scroll_left = scroll_button(
@@ -76,6 +65,7 @@ impl TabStrip {
         bind_scroll_state(&adjustment, &scroll_left, &scroll_right);
 
         let add = crate::live_labels::icon_button("list-add-symbolic", "Новая вкладка (Ctrl+T)");
+        add.set_child(Some(&crate::chrome_icons::mark("tab-add")));
         add.add_css_class("files-add-tab");
         add.set_size_request(BUTTON_SIZE, BUTTON_SIZE);
         add.set_valign(gtk::Align::Center);

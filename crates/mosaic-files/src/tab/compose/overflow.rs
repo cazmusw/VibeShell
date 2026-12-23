@@ -22,6 +22,7 @@ pub(super) fn install(
     commands: &[(&gtk::Button, &str, &str, &str, i32)],
     edit_divider: &gtk::Separator,
     empty_trash: &gtk::Button,
+    places_toggle: &gtk::ToggleButton,
 ) {
     let popup = gtk::Popover::new();
     popup.set_has_arrow(false);
@@ -70,6 +71,20 @@ pub(super) fn install(
     let menu_divider = gtk::Separator::new(gtk::Orientation::Horizontal);
     menu_divider.set_visible(false);
     rows.append(&menu_divider);
+    // The full-width title/navigation row has no extra leading sidebar button.
+    // Keep the existing desktop action in More; compact windows use the visible drawer button.
+    let places = gtk::CheckButton::with_label(tr("Панель навигации"));
+    places_toggle
+        .bind_property("active", &places, "active")
+        .bidirectional()
+        .sync_create()
+        .build();
+    places_toggle
+        .bind_property("visible", &places, "visible")
+        .invert_boolean()
+        .sync_create()
+        .build();
+    rows.append(&places);
     let options = crate::settings_button();
     options.set_label(tr("Настройки проводника"));
     options.set_has_frame(false);

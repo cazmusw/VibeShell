@@ -91,6 +91,8 @@ pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, gli
                 && mime
                     .as_deref()
                     .is_some_and(|kind| kind.starts_with("image/") || kind.starts_with("video/"));
+            let icon =
+                crate::explorer_icons::file_gicon(is_directory, mime.as_deref(), info.icon());
             let type_label = if is_directory {
                 tr("Папка").into()
             } else {
@@ -107,7 +109,7 @@ pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, gli
                 name_key: glib::FilenameCollationKey::from(&folded_name),
                 type_label,
                 name,
-                icon: info.icon(),
+                icon: Some(icon),
                 is_directory,
                 is_hidden: info.is_hidden(),
                 mode: info

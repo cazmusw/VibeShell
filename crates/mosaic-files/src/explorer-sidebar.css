@@ -1,0 +1,43 @@
+/* Explorer's navigation pane is one continuous tree. Current location and
+   keyboard focus are independent: focus stays on the individual control. */
+.mosaic-files .files-sidebar, .mosaic-files .files-places {
+    background: var(--files-sidebar);
+}
+.mosaic-files .files-places { padding: 2px 3px; }
+.mosaic-files .files-places separator {
+    min-height: 1px;
+    background: var(--files-line);
+    margin: 6px 6px;
+}
+.mosaic-files .files-place-row {
+    border: 0;
+    border-radius: 0;
+    color: var(--files-text);
+    font-weight: normal;
+}
+.mosaic-files .files-place-row:hover { background: var(--files-hover); }
+.mosaic-files .files-place-row.is-current { background: var(--files-selected); }
+.mosaic-files .files-place-row .files-place-button,
+.mosaic-files .files-place-row .files-place-disclosure {
+    border: 0;
+    border-radius: 0;
+    min-height: 32px;
+    margin: 0;
+    padding: 0 4px;
+    background: transparent;
+}
+.mosaic-files .files-place-row .files-place-disclosure {
+    min-width: 22px;
+    padding: 0;
+    color: var(--files-secondary);
+}
+.mosaic-files .files-place-disclosure image { -gtk-icon-size: 10px; }
+.mosaic-files .files-place-row button:focus-visible {
+    outline: var(--files-ring) solid var(--files-focus);
+    outline-offset: -3px;
+}
+.mosaic-files .files-place-empty {
+    color: var(--files-secondary);
+    padding: 3px 6px;
+    font-size: var(--files-meta-size);
+}

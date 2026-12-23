@@ -12,16 +12,20 @@ impl TabChip {
     pub(super) fn new(browser: &Rc<Browser>, tab: &Rc<Tab>) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         widget.add_css_class("files-tab");
+        widget.set_width_request(238);
         widget.set_valign(gtk::Align::End);
         let open = gtk::Button::builder()
             .accessible_role(gtk::AccessibleRole::Tab)
             .build();
+        open.set_hexpand(true);
         open.add_css_class("flat");
         open.add_css_class("files-tab-open");
         let caption = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let icon = gtk::Image::new();
         icon.set_pixel_size(16);
         caption.append(&icon);
+        tab.title.set_hexpand(true);
+        tab.title.set_xalign(0.0);
         caption.append(&tab.title);
         open.set_child(Some(&caption));
         widget.append(&open);
@@ -44,6 +48,8 @@ impl TabChip {
         }
         let close =
             crate::live_labels::icon_button("window-close-symbolic", "Закрыть вкладку (Ctrl+W)");
+        close.set_child(Some(&crate::chrome_icons::mark("window-close-symbolic")));
+        close.set_valign(gtk::Align::Center);
         close.add_css_class("flat");
         close.add_css_class("files-tab-close");
         widget.append(&close);
@@ -92,7 +98,7 @@ fn apply_identity(tab: &Tab, icon: &gtk::Image, open: &gtk::Button, widget: &gtk
     let directory = tab.directory();
     let uri = directory.uri();
     let name = match uri.as_str() {
-        "mosaic-files:///home" => "user-home-symbolic",
+        "mosaic-files:///home" => "go-home",
         "mosaic-files:///computer" => "computer-symbolic",
         _ if directory.has_uri_scheme("trash") => "user-trash-symbolic",
         _ if directory.path().is_none() => "folder-remote-symbolic",
@@ -100,7 +106,7 @@ fn apply_identity(tab: &Tab, icon: &gtk::Image, open: &gtk::Button, widget: &gtk
         _ if directory.equal(&home()) => "user-home-symbolic",
         _ => "folder-symbolic",
     };
-    icon.set_icon_name(Some(name));
+    icon.set_from_gicon(&crate::explorer_icons::gicon(name));
     open.update_property(&[gtk::accessible::Property::Label(tab.title.text().as_str())]);
     widget.set_tooltip_text(Some(directory.parse_name().as_str()));
 }

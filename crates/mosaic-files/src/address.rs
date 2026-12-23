@@ -26,8 +26,11 @@ impl AddressBar {
         let location_icon = gtk::Image::from_icon_name("folder-symbolic");
         location_icon.set_pixel_size(16);
         location_icon.add_css_class("files-location-icon");
-        location_icon.set_margin_start(6);
-        widget.append(&location_icon);
+        let edit =
+            crate::tab::icon_button("document-edit-symbolic", tr("Редактировать путь (Ctrl+L)"));
+        edit.add_css_class("flat");
+        edit.set_child(Some(&location_icon));
+        widget.append(&edit);
         let stack = gtk::Stack::new();
         stack.set_hexpand(true);
         stack.set_hhomogeneous(false);
@@ -58,10 +61,6 @@ impl AddressBar {
         stack.add_named(&entry, Some("text"));
         widget.append(&stack);
 
-        let edit =
-            crate::tab::icon_button("document-edit-symbolic", tr("Редактировать путь (Ctrl+L)"));
-        edit.add_css_class("flat");
-        widget.append(&edit);
         let keys = gtk::EventControllerKey::new();
         let weak_stack = stack.downgrade();
         let edit_focus = edit.downgrade();
@@ -150,7 +149,7 @@ impl AddressBar {
         }
         let page = crate::virtual_pages::Page::from_uri(file.uri().as_str());
         let icon = match &page {
-            Some(crate::virtual_pages::Page::Home) => "user-home-symbolic",
+            Some(crate::virtual_pages::Page::Home) => "go-home-symbolic",
             Some(crate::virtual_pages::Page::Computer) => "computer-symbolic",
             None if file.has_uri_scheme("trash") => "user-trash-symbolic",
             None if file.has_uri_scheme("admin") => "changes-prevent-symbolic",
@@ -167,6 +166,10 @@ impl AddressBar {
             label.add_css_class("current-segment");
             label.set_ellipsize(pango::EllipsizeMode::Middle);
             self.scroller.set_visible(false);
+            let arrow = gtk::Image::from_icon_name("go-next-symbolic");
+            arrow.set_pixel_size(10);
+            arrow.set_margin_end(6);
+            self.current.append(&arrow);
             self.current.append(&label);
             self.widget.set_tooltip_text(Some(page.title()));
             return;
