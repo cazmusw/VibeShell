@@ -14,11 +14,14 @@ import subprocess
 import tempfile
 import time
 
+import files_system_search
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("out", type=Path)
 parser.add_argument("binary", type=Path)
 parser.add_argument("pointer", type=Path, nargs="?")
 parser.add_argument("--narrow-light", action="store_true", help="430px light layout and compact table check")
+parser.add_argument("--system-search", action="store_true", help="check the live system search on a synthetic mount")
 args = parser.parse_args()
 out, binary = args.out.resolve(), args.binary.resolve()
 assert out.is_dir() and binary.is_file() and os.getuid() != 0
@@ -91,23 +94,7 @@ env = dict(
     GTK_USE_PORTAL="0",
     GSETTINGS_BACKEND="memory",
 )
-sandbox = [
-    shutil.which("bwrap") or "bwrap",
-    "--die-with-parent",
-    "--unshare-pid",
-    "--unshare-net",
-    "--ro-bind",
-    "/",
-    "/",
-    "--dev",
-    "/dev",
-    "--proc",
-    "/proc",
-    "--bind",
-    str(root),
-    str(root),
-    "--",
-]
+files_command = files_system_search.sandbox_for(root, binary, args.system_search)
 children = []
 logs = []
 
@@ -166,7 +153,10 @@ def bus(dest, path, method, *args):
     # A fading popover may vanish between GetChildren on its parent and
     # traversal of the child. Ignore only the vanished child, not bus failures.
     if (p.returncode and method == "org.a11y.atspi.Accessible.GetChildren"
-            and "Object does not exist at path" in p.stderr):
+            and ("Object does not exist at path" in p.stderr
+                 or (path.startswith("/org/mosaic/Files/a11y/")
+                     and "org.freedesktop.DBus.Error.UnknownMethod" in p.stderr
+                     and "No such interface" in p.stderr and "org.a11y.atspi.Accessible" in p.stderr))):
         return []
     assert p.returncode == 0, (method, p.stderr)
     return ast.literal_eval(re.sub(r"\b(objectpath|uint32|int32) |@[a-z0-9()]+ ", "", p.stdout))[0]
@@ -211,19 +201,18 @@ try:
                         "HEADLESS-1", "--custom-mode", "430x700@60Hz"], env=env, check=True, timeout=5)
     keyboard = tool("wtype", "*-wtype-*/bin/wtype")
     spawn([keyboard, "-s", "180000"], "keyboard")
-    spawn([*sandbox, str(binary)], "files")
+    spawn([*files_command, *([str(folder)] if args.system_search else [])], "files")
     wait(
         lambda: (
             (home / "Desktop").is_dir()
+            and (home / "Documents").is_dir()
             and (home / "Downloads").is_dir()
             and (home / "Videos").is_dir()
             and (home / "Media/My pictures").is_dir()
         )
     )
     assert not (home / "Pictures").exists() and not (home / "Music").exists()
-    assert (
-        not (home / "Documents").exists() and (root / "config/user-dirs.dirs").read_text() == spec
-    )
+    assert (root / "config/user-dirs.dirs").read_text() == spec
     owner = wait(
         lambda: bus(
             "org.a11y.atspi.Registry",
@@ -240,14 +229,18 @@ try:
         subprocess.run(["grim", "-o", "HEADLESS-1", str(root / (name + ".png"))],
                        env=env, check=True, timeout=5)
 
-    capture("home")
-    home_tree = snapshot()
-
     def activate(path):
         result = subprocess.run(["gdbus", "call", "--address", addr, "--dest", owner,
                                  "--object-path", path, "--method", "org.a11y.atspi.Action.DoAction", "0"],
                                 env=env, text=True, capture_output=True, check=True, timeout=5)
         assert "true" in result.stdout, result.stdout
+
+    if args.system_search:
+        files_system_search.check(snapshot, at, activate, wait, keyboard, env)
+        raise SystemExit(0)
+
+    capture("home")
+    home_tree = snapshot()
 
     def choice(name):
         return next(p for p, e in home_tree.items() if e[6] == name and e[7] == 62)  # real grouped toggle, not a sidebar or text label
@@ -276,7 +269,7 @@ try:
         "PASS Home: three working accessible Home tabs; real recent and pinned paths; compact card; XDG defaults, custom and disabled directories.",
         flush=True,
     )
-    subprocess.run([*sandbox, str(binary), str(folder)], env=env, check=True, timeout=8)
+    subprocess.run([*files_command, str(folder)], env=env, check=True, timeout=8)
     time.sleep(0.4)
     table = snapshot()
 
@@ -478,6 +471,17 @@ try:
         assert screen()[:2] == (430, 700)
         print("PASS 430px light: compact table, row menu, keyboard address entry and Home.", flush=True)
         raise SystemExit(0)
+
+    from files_list_modes import check_list_modes
+
+    def choose_view(title):
+        subprocess.run([keyboard, "-M", "alt", "-k", "v", "-m", "alt"], env=env, check=True, timeout=5)
+        entry = wait(lambda: next((p for p, e in snapshot().items()
+                                   if e[6] == title and e[7] == 43 and rect(p)[2] > 0), None))
+        activate(entry)
+        wait(lambda: not has_button(title))
+
+    check_list_modes(names, choose_view, snapshot, rect, wait)
 
     subprocess.run(
         [

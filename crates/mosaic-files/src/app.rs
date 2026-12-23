@@ -26,6 +26,7 @@ pub(super) fn run() -> glib::ExitCode {
             diagnostics::event("files", "file_manager_bus_failed", 1);
         }
         if let Some(display) = gdk::Display::default() {
+            crate::explorer_icons::install(&display);
             if let Some(icons) = option_env!("MOSAIC_GTK_ICON_DIR") {
                 gtk::IconTheme::for_display(&display).add_search_path(icons);
             }

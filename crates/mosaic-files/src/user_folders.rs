@@ -1,4 +1,4 @@
-//! Resolve XDG shortcuts for both the sidebar and Home. Provision only the five
+//! Resolve XDG shortcuts for both the sidebar and Home. Provision only the six
 //! requested personal folders, once per Files instance, off the GTK thread.
 use gtk::{
     gio,
@@ -10,8 +10,9 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-const DEFAULTS: [(Dir, &str); 5] = [
+const DEFAULTS: [(Dir, &str); 6] = [
     (Dir::Desktop, "Desktop"),
+    (Dir::Documents, "Documents"),
     (Dir::Downloads, "Downloads"),
     (Dir::Pictures, "Pictures"),
     (Dir::Music, "Music"),
@@ -119,11 +120,20 @@ mod tests {
             resolve(home, Dir::Pictures, Some("/custom/photos".into())),
             Some("/custom/photos".into())
         );
-        assert_eq!(resolve(home, Dir::Documents, None), None);
+        assert_eq!(
+            resolve(home, Dir::Documents, None),
+            Some(home.join("Documents"))
+        );
+        assert_eq!(resolve(home, Dir::Documents, Some(home.into())), None);
+        assert_eq!(
+            resolve(home, Dir::Documents, Some(home.join("Документы"))),
+            Some(home.join("Документы"))
+        );
+        assert_eq!(resolve(home, Dir::Templates, None), None);
     }
 
     #[test]
-    fn fresh_home_creates_exactly_five_conventional_folders() {
+    fn fresh_home_creates_exactly_six_conventional_folders() {
         let home = tempfile::tempdir().unwrap();
         for (kind, _) in DEFAULTS {
             let path = resolve(home.path(), kind, None).unwrap();
@@ -136,7 +146,14 @@ mod tests {
         names.sort();
         assert_eq!(
             names,
-            ["Desktop", "Downloads", "Music", "Pictures", "Videos"]
+            [
+                "Desktop",
+                "Documents",
+                "Downloads",
+                "Music",
+                "Pictures",
+                "Videos"
+            ]
         );
     }
 

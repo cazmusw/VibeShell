@@ -1,5 +1,6 @@
 mod cache;
 mod index;
+mod mounts;
 mod pages;
 mod scan;
 mod watch;
@@ -30,13 +31,17 @@ const MAX_CACHE_AGE: u64 = 7 * 24 * 60 * 60;
 const MAX_RECORDS: usize = 512;
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_CACHE_BYTES: usize = 12 * 1024 * 1024;
-const CACHE_VERSION: u8 = 2;
+const CACHE_VERSION: u8 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Value {
     Cached(u64),
     Measured(u64),
     Unavailable,
+    Virtual,
+    Changing,
+    /// Lower bound from the first, budgeted pass; never a cached or exact total.
+    Deferred(u64),
     Partial(u64),
 }
 

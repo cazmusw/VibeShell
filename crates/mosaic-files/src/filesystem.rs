@@ -91,8 +91,12 @@ pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, gli
                 && mime
                     .as_deref()
                     .is_some_and(|kind| kind.starts_with("image/") || kind.starts_with("video/"));
-            let icon =
-                crate::explorer_icons::file_gicon(is_directory, mime.as_deref(), info.icon());
+            let icon = crate::explorer_icons::file_gicon(
+                info.name().to_str().unwrap_or_default(),
+                is_directory,
+                mime.as_deref(),
+                info.icon(),
+            );
             let type_label = if is_directory {
                 tr("Папка").into()
             } else {

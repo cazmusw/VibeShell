@@ -47,7 +47,7 @@ impl Sidebar {
         place.add_css_class("flat");
         place.add_css_class("files-place-button");
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let image = crate::explorer_icons::navigation(icon);
+        let image = crate::explorer_icons::navigation(icon, file);
         image.set_pixel_size(16);
         let label = gtk::Label::new(Some(name));
         label.set_xalign(0.0);

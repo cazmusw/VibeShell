@@ -19,6 +19,7 @@ pub(super) struct Page {
     pub children: Vec<(OsString, Id)>,
     pub linked: Vec<(Id, u64)>,
     pub covered: bool,
+    pub partial: bool,
     pub weight: usize,
 }
 
@@ -51,6 +52,8 @@ pub(super) fn read(
     expected: Id,
     watch: &mut Watches,
     cancel: &AtomicBool,
+    virtual_devs: &HashSet<u64>,
+    work: &mut scan::Work,
 ) -> Result<Page, ScanError> {
     let before = fstat(&dir)?;
     if (before.st_dev, before.st_ino) != expected {
@@ -74,7 +77,11 @@ pub(super) fn read(
         if matches!(name.to_bytes(), b"." | b"..") {
             continue;
         }
+        work.charge(page.blocks)?;
         count += 1;
+        if count.is_multiple_of(256) {
+            work.report(work.base.saturating_add(page.blocks));
+        }
         if count.is_multiple_of(1024) {
             std::thread::yield_now();
         }
@@ -82,8 +89,15 @@ pub(super) fn read(
         let stat = match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
             Err(Errno::NOENT) => return Err(ScanError::Unstable),
+            Err(Errno::ACCESS | Errno::PERM) => {
+                page.partial = true;
+                continue;
+            }
             Err(error) => return Err(error.into()),
         };
+        if virtual_devs.contains(&stat.st_dev) {
+            continue;
+        }
         let key = (stat.st_dev, stat.st_ino);
         if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
             page.children

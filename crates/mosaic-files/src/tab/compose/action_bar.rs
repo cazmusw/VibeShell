@@ -34,9 +34,9 @@ impl ActionBar {
         let (create, create_title) = crate::commands::create_menu();
         overflow::tooltip(&create, tr("Создать"), "Alt+N");
         let search = gtk::SearchEntry::builder()
-            .placeholder_text(tr("Поиск в этой папке"))
+            .placeholder_text(tr("Поиск по системе"))
             .tooltip_text(tr(
-                "Фильтр по имени в этой папке. Enter — поиск по системе.",
+                "Ctrl+F · Поиск по системе при вводе. Enter — все результаты.",
             ))
             .build();
         navigation.bind_search(&search);

@@ -3,16 +3,25 @@
 use gtk::{gio, glib, prelude::*};
 use std::{cell::RefCell, collections::HashMap};
 
-// SVG masters are editable. Bundle 4× PNGs: some GTK sessions have no SVG pixbuf
-// loader, including a clean NixOS environment. No external runtime assets or process.
-// A stable GIcon per design lets GTK cache its paintables at the scale of each monitor.
+// GTK selects the closest physical rendition for each widget/monitor. Rasterize
+// directly from SVG per size, rather than asking GTK to scale one 192px bitmap
+// for every 16px row and HiDPI tile. This also works without an SVG loader.
+pub(crate) fn install(display: &gtk::gdk::Display) {
+    let bundle = glib::Bytes::from_static(include_bytes!("explorer_icons/artwork.gresource"));
+    let resource = gio::Resource::from_data(&bundle).expect("invalid bundled Files artwork");
+    gio::resources_register(&resource);
+    gtk::IconTheme::for_display(display).add_resource_path("/org/mosaic/Files/artwork");
+}
+
 macro_rules! artwork {
     ($($kind:ident => $stem:literal),+ $(,)?) => {
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         enum Art { $($kind),+ }
         impl Art {
-            fn bytes(self) -> &'static [u8] {
-                match self { $(Self::$kind => include_bytes!(concat!("explorer_icons/", $stem, ".png"))),+ }
+            #[cfg(test)]
+            const ALL: &[Art] = &[$(Self::$kind),+];
+            fn name(self) -> &'static str {
+                match self { $(Self::$kind => concat!("mosaic-files-", $stem)),+ }
             }
         }
     };
@@ -24,6 +33,8 @@ artwork! {
     NavDownloads => "nav-downloads", NavDocuments => "nav-documents", NavMusic => "nav-music", NavVideos => "nav-videos",
     File => "file", Text => "text", Document => "document", Pdf => "pdf", Sheet => "sheet", Slides => "slides",
     Archive => "archive", Code => "code", Pin => "pin",
+    Projects => "projects", Fonts => "fonts", Games => "games", Books => "books",
+    Compressed => "compressed", Settings => "settings",
 }
 impl Art {
     fn icon(self) -> gio::Icon {
@@ -31,9 +42,7 @@ impl Art {
         ICONS.with_borrow_mut(|icons| {
             icons
                 .entry(self)
-                .or_insert_with(|| {
-                    gio::BytesIcon::new(&glib::Bytes::from_static(self.bytes())).upcast()
-                })
+                .or_insert_with(|| gio::ThemedIcon::new(self.name()).upcast())
                 .clone()
         })
     }
@@ -65,6 +74,50 @@ fn place(name: &str) -> Option<Art> {
     })
 }
 
+// Exact case-independent basenames only. In particular, "music.txt" and
+// "not-a-project" are never reclassified because of a substring.
+fn folder_by_name(name: &str) -> Option<Art> {
+    use Art::*;
+    Some(match glib::casefold(name).as_str() {
+        "desktop" | "рабочий стол" => Desktop,
+        "documents" | "документы" => Documents,
+        "downloads" | "загрузки" => Downloads,
+        "pictures" | "photos" | "screenshots" | "изображения" | "фото" | "снимки экрана" => {
+            Pictures
+        }
+        "music" | "audio" | "музыка" => Music,
+        "videos" | "movies" | "видео" | "видеозаписи" => Videos,
+        "public" | "shared" | "общедоступные" => Shared,
+        "projects"
+        | "проекты"
+        | "src"
+        | "source"
+        | "sources"
+        | "исходники"
+        | "ideaprojects"
+        | "rustroverprojects"
+        | "pycharmprojects"
+        | "androidstudioprojects"
+        | "clionprojects"
+        | "webstormprojects" => Projects,
+        "fonts" | ".fonts" | "шрифты" => Fonts,
+        "games" | "игры" | "steamapps" => Games,
+        "books" | "ebooks" | "книги" => Books,
+        "archives" | "архивы" | "backups" | "резервные копии" => Compressed,
+        ".config" | "config" | "configs" | "настройки" => Settings,
+        _ => return None,
+    })
+}
+
+pub(crate) fn named_folder(file: &gio::File) -> gtk::Image {
+    let art = file
+        .basename()
+        .as_deref()
+        .and_then(|n| n.to_str())
+        .and_then(folder_by_name);
+    gtk::Image::from_gicon(&art.unwrap_or(Art::Folder).icon())
+}
+
 pub(crate) fn gicon(name: &str) -> gio::Icon {
     place(name).map_or_else(|| gio::ThemedIcon::new(name).upcast(), Art::icon)
 }
@@ -73,15 +126,25 @@ pub(crate) fn named(name: &str) -> gtk::Image {
 }
 
 // At 16 px a standalone mark is clearer than an emblem inside a tiny folder.
-pub(crate) fn navigation(name: &str) -> gtk::Image {
-    let small = match place(name) {
+pub(crate) fn navigation(name: &str, file: &gio::File) -> gtk::Image {
+    let art = if name == "folder-symbolic" {
+        file.basename()
+            .as_deref()
+            .and_then(|n| n.to_str())
+            .and_then(folder_by_name)
+            .or(Some(Art::Folder))
+    } else {
+        place(name)
+    };
+    let small = match art {
         Some(Art::Desktop) => Art::Monitor,
         Some(Art::Downloads) => Art::NavDownloads,
         Some(Art::Documents) => Art::NavDocuments,
         Some(Art::Pictures) => Art::Gallery,
         Some(Art::Music) => Art::NavMusic,
         Some(Art::Videos) => Art::NavVideos,
-        _ => return named(name),
+        Some(art) => art,
+        None => return named(name),
     };
     gtk::Image::from_gicon(&small.icon())
 }
@@ -128,6 +191,7 @@ fn file_family(mime: &str) -> Option<Art> {
 }
 
 pub(crate) fn file_gicon(
+    name: &str,
     is_directory: bool,
     mime: Option<&str>,
     original: Option<gio::Icon>,
@@ -139,7 +203,22 @@ pub(crate) fn file_gicon(
         return icon.clone();
     }
     if is_directory {
-        return Art::Folder.icon();
+        // Prefer genuinely special locations provided by GIO (including localized
+        // XDG folders). Keep custom file/provider icons intact; only classify
+        // conventional directory icons by the native basename.
+        if let Some(icon) = &original {
+            let Some(themed) = icon.downcast_ref::<gio::ThemedIcon>() else {
+                return icon.clone();
+            };
+            if let Some(primary) = themed.names().first() {
+                match place(primary) {
+                    Some(Art::Folder) => {}
+                    Some(kind) => return kind.icon(),
+                    None => return icon.clone(),
+                }
+            }
+        }
+        return folder_by_name(name).unwrap_or(Art::Folder).icon();
     }
     mime.and_then(file_family)
         .map(Art::icon)
@@ -151,15 +230,63 @@ pub(crate) fn file_gicon(
 mod tests {
     use super::*;
     #[test]
+    fn embedded_artwork_has_exact_physical_rasters_for_both_monitor_scales() {
+        let bytes = glib::Bytes::from_static(include_bytes!("explorer_icons/artwork.gresource"));
+        let resource = gio::Resource::from_data(&bytes).unwrap();
+        for art in Art::ALL {
+            for side in [16u32, 24, 32, 48, 64, 96, 128] {
+                for (scale, suffix) in [(1, ""), (2, "@2")] {
+                    let path = format!(
+                        "/org/mosaic/Files/artwork/{side}x{side}{suffix}/places/{}.png",
+                        art.name()
+                    );
+                    let raster = resource
+                        .lookup_data(&path, gio::ResourceLookupFlags::NONE)
+                        .unwrap();
+                    assert_eq!(&raster[..8], b"\x89PNG\r\n\x1a\n");
+                    assert_eq!(&raster[12..16], b"IHDR");
+                    for d in [&raster[16..20], &raster[20..24]] {
+                        assert_eq!(u32::from_be_bytes(d.try_into().unwrap()), side * scale);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn named_folders_do_not_erase_provider_icons_or_emblems() {
+        let custom: gio::Icon = gio::ThemedIcon::new("remote-provider-project").upcast();
+        assert_eq!(
+            file_gicon("Projects", true, None, Some(custom.clone())),
+            custom
+        );
+        let emblem = gio::Emblem::new(&gio::ThemedIcon::new("emblem-readonly"));
+        let decorated: gio::Icon = gio::EmblemedIcon::new(&custom, Some(&emblem)).upcast();
+        assert_eq!(
+            file_gicon("fonts", true, None, Some(decorated.clone())),
+            decorated
+        );
+        assert!(folder_by_name("not-a-project").is_none());
+    }
+
+    #[test]
     fn real_mime_family_and_opaque_gio_icon_are_distinct() {
         assert_eq!(file_family("application/pdf"), Some(Art::Pdf));
         assert_eq!(file_family("text/csv"), Some(Art::Sheet));
         assert_eq!(file_family("application/x-desktop"), None);
         let original: gio::Icon = gio::ThemedIcon::new("application-x-desktop").upcast();
         assert_eq!(
-            file_gicon(false, Some("application/x-desktop"), Some(original.clone())),
+            file_gicon(
+                "launcher.desktop",
+                false,
+                Some("application/x-desktop"),
+                Some(original.clone())
+            ),
             original
         );
-        assert_eq!(file_gicon(true, None, None), gicon("folder-symbolic"));
+        assert_eq!(
+            file_gicon("ordinary-folder", true, None, None),
+            gicon("folder-symbolic")
+        );
     }
 }

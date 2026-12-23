@@ -74,7 +74,13 @@ impl NavigationBar {
         field.set_hexpand(false);
         field.add_css_class("files-search-field");
         field.append(search);
-        field.append(&crate::chrome_icons::mark("system-search-symbolic"));
+        // The native trailing clear action replaces the magnifier while typing.
+        // Never paint both at the same edge or intercept its click target.
+        let magnifier = crate::chrome_icons::mark("system-search-symbolic");
+        magnifier.set_visible(search.text().is_empty());
+        magnifier.set_can_target(false);
+        field.append(&magnifier);
+        search.connect_changed(move |entry| magnifier.set_visible(entry.text().is_empty()));
         self.toolbar.append(&field);
         let shell = field.downgrade();
         let weak = search.downgrade();

@@ -59,6 +59,16 @@ impl AddressBar {
             .build();
         entry.update_property(&[gtk::accessible::Property::Label(tr("Путь к папке"))]);
         stack.add_named(&entry, Some("text"));
+        let field = widget.downgrade();
+        stack.connect_visible_child_name_notify(move |stack| {
+            if let Some(field) = field.upgrade() {
+                if stack.visible_child_name().as_deref() == Some("text") {
+                    field.add_css_class("files-address-editing");
+                } else {
+                    field.remove_css_class("files-address-editing");
+                }
+            }
+        });
         widget.append(&stack);
 
         let keys = gtk::EventControllerKey::new();

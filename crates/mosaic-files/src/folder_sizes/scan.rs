@@ -29,9 +29,12 @@ impl From<Stat> for Stamp {
 pub(super) enum ScanError {
     Cancelled,
     Unavailable,
+    RootUnavailable,
     Partial(u64),
     Unstable,
     Unindexed,
+    Deferred(u64),
+    Virtual,
 }
 
 impl From<rustix::io::Errno> for ScanError {
@@ -40,6 +43,43 @@ impl From<rustix::io::Errno> for ScanError {
     }
 }
 
+/// Bounded preview and rate-limited live progress for large cold trees.
+/// Blocks from unfinished pages are provisional; only the final measurement
+/// goes through the generation check and into the persistent cache.
+pub(super) struct Work<'a> {
+    remaining: usize,
+    pub base: u64,
+    last: u64,
+    next: std::time::Instant,
+    publish: &'a mut dyn FnMut(u64),
+}
+impl<'a> Work<'a> {
+    pub fn new(quick: bool, publish: &'a mut dyn FnMut(u64)) -> Self {
+        Self {
+            remaining: if quick { 256 } else { usize::MAX },
+            base: 0,
+            last: 0,
+            next: std::time::Instant::now() + Duration::from_millis(500),
+            publish,
+        }
+    }
+    pub fn charge(&mut self, blocks: u64) -> Result<(), ScanError> {
+        if self.remaining == 0 {
+            return Err(ScanError::Deferred(blocks));
+        }
+        self.remaining -= 1;
+        Ok(())
+    }
+    pub fn report(&mut self, blocks: u64) {
+        let bytes = blocks.saturating_mul(512);
+        let now = std::time::Instant::now();
+        if bytes > self.last && now >= self.next {
+            (self.publish)(bytes);
+            self.last = bytes;
+            self.next = now + Duration::from_millis(500);
+        }
+    }
+}
 pub(super) const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
@@ -54,12 +94,30 @@ pub(super) fn directory_stamp(path: &Path) -> Result<Stamp, ScanError> {
     Ok(stat.into())
 }
 
+#[cfg(test)]
 pub(super) fn scan(path: &Path, cancel: &AtomicBool) -> Result<(u64, Stamp), ScanError> {
+    scan_on(
+        path,
+        cancel,
+        &mounts::virtual_devices(),
+        &mut Work::new(false, &mut |_| {}),
+    )
+}
+
+pub(super) fn scan_on(
+    path: &Path,
+    cancel: &AtomicBool,
+    virtual_devs: &HashSet<u64>,
+    work: &mut Work,
+) -> Result<(u64, Stamp), ScanError> {
     if cancel.load(Ordering::Relaxed) {
         return Err(ScanError::Cancelled);
     }
     let root = open(path, DIRECTORY_FLAGS, Mode::empty())?;
     let info = fstat(&root)?;
+    if virtual_devs.contains(&info.st_dev) {
+        return Err(ScanError::Virtual);
+    }
     let stamp = Stamp::from(info);
     let mut stack = vec![Dir::new(root)?];
     let mut seen = HashSet::from([(info.st_dev, info.st_ino)]);
@@ -85,6 +143,9 @@ pub(super) fn scan(path: &Path, cancel: &AtomicBool) -> Result<(u64, Stamp), Sca
             continue;
         }
         visited += 1;
+        if visited.is_multiple_of(256) {
+            work.report(blocks as u64);
+        }
         if visited.is_multiple_of(1024) {
             // Yield between batches, even on a hot filesystem cache.
             std::thread::sleep(Duration::from_millis(2));
@@ -98,6 +159,9 @@ pub(super) fn scan(path: &Path, cancel: &AtomicBool) -> Result<(u64, Stamp), Sca
                 continue;
             }
         };
+        if virtual_devs.contains(&info.st_dev) {
+            continue;
+        }
         let directory = FileType::from_raw_mode(info.st_mode) == FileType::Directory;
         // Count hard links once per measured tree and break bind-mount cycles.
         if (directory || info.st_nlink > 1) && !seen.insert((info.st_dev, info.st_ino)) {
@@ -125,4 +189,25 @@ pub(super) fn scan(path: &Path, cancel: &AtomicBool) -> Result<(u64, Stamp), Sca
         return Err(ScanError::Unavailable);
     }
     Ok((bytes, stamp))
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    #[test]
+    fn live_progress_is_throttled_and_does_not_repeat_or_rewind() {
+        let mut observed = vec![];
+        {
+            let mut sink = |bytes| observed.push(bytes);
+            let mut work = Work::new(false, &mut sink);
+            work.next = std::time::Instant::now();
+            work.report(2);
+            work.report(8); // within cooldown
+            work.next = std::time::Instant::now();
+            work.report(1); // restarted slow path has not caught up yet
+            work.report(2);
+            work.report(10);
+        }
+        assert_eq!(observed, [2 * 512, 10 * 512]);
+    }
 }

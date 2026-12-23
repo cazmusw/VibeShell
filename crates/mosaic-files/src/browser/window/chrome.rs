@@ -82,7 +82,7 @@ impl TabStrip {
 
         let controls = gtk::WindowControls::new(gtk::PackType::End);
         controls.add_css_class("files-window-controls");
-        controls.set_valign(gtk::Align::Center);
+        controls.set_valign(gtk::Align::Fill);
         widget.append(&controls);
         Self {
             widget,

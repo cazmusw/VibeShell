@@ -22,6 +22,22 @@ struct Subscriber {
     send: Sink,
 }
 impl Subscriber {
+    fn progress(&mut self, path: &Path, bytes: u64) {
+        // Do not replace a certified/cached total with a preview or rewind it
+        // while a deferred full pass catches up with its cheap first pass.
+        match self.seen.get(path) {
+            Some(Value::Measured(_) | Value::Cached(_)) => (),
+            Some(Value::Deferred(previous)) if bytes <= *previous => (),
+            _ => self.emit(path, Value::Deferred(bytes)),
+        }
+    }
+
+    fn stale(&mut self, path: &Path) {
+        if let Some(Value::Measured(n)) = self.seen.get(path).copied() {
+            self.emit(path, Value::Cached(n));
+        }
+    }
+
     fn emit(&mut self, path: &Path, value: Value) {
         if self.seen.get(path) != Some(&value) && !self.cancel.load(Ordering::Relaxed) {
             self.seen.insert(path.to_owned(), value);
@@ -54,12 +70,13 @@ pub(super) fn serve(cache_file: &Path, commands: mpsc::Receiver<Command>) {
     let mut updates = HashMap::new();
     let mut subscribers: HashMap<u64, Subscriber> = HashMap::new();
     let mut pending = Pending::default();
-    let mut retry = HashSet::new();
+    let mut deferred = Pending::default();
+    let mut retry = HashMap::new();
     let mut last_probe = Instant::now();
     let mut last_fallback = Instant::now();
     let mut last_save = Instant::now();
     loop {
-        let delay = if pending.queue.is_empty() {
+        let delay = if pending.queue.is_empty() && deferred.queue.is_empty() {
             Duration::from_millis(250)
         } else {
             Duration::ZERO
@@ -81,6 +98,7 @@ pub(super) fn serve(cache_file: &Path, commands: mpsc::Receiver<Command>) {
                     if cancel.load(Ordering::Relaxed) {
                         continue;
                     }
+                    index.refresh_mounts();
                     let mut sub = Subscriber {
                         folders: folders.iter().cloned().collect(),
                         seen: HashMap::new(),
@@ -105,6 +123,10 @@ pub(super) fn serve(cache_file: &Path, commands: mpsc::Receiver<Command>) {
                 Command::Verify(parent) => index.verify_children(&parent),
                 Command::Hide(id) => {
                     subscribers.remove(&id);
+                    if subscribers.is_empty() {
+                        // Drop provisional pages/watches from cancelled work, not the live LRU.
+                        index.collect();
+                    }
                 }
                 Command::Invalidate(paths) => {
                     index.invalidate_paths(&paths);
@@ -116,19 +138,12 @@ pub(super) fn serve(cache_file: &Path, commands: mpsc::Receiver<Command>) {
         for p in index.evictions() {
             if index.hint(&p).is_none() {
                 for sub in subscribers.values_mut() {
-                    if let Some(Value::Measured(n)) = sub.seen.get(&p).copied() {
-                        sub.emit(&p, Value::Cached(n));
-                    }
+                    sub.stale(&p);
                 }
             }
         }
-        let changed = index.changes();
-        for p in changed {
-            if subscribers.values().any(|s| s.folders.contains(&p)) {
-                pending.push(p);
-            }
-        }
         if last_probe.elapsed() >= Duration::from_secs(15) {
+            index.refresh_mounts();
             let fallback = last_fallback.elapsed() >= Duration::from_secs(180);
             let mut active = HashSet::new();
             for s in subscribers.values() {
@@ -148,12 +163,30 @@ pub(super) fn serve(cache_file: &Path, commands: mpsc::Receiver<Command>) {
             }
             last_probe = Instant::now();
         }
-        if pending.queue.is_empty() {
-            for p in retry.drain() {
+        for p in index.changes() {
+            let mut visible = false;
+            for sub in subscribers.values_mut().filter(|s| s.folders.contains(&p)) {
+                sub.stale(&p);
+                visible = true;
+            }
+            if visible {
                 pending.push(p);
             }
         }
-        if let Some(p) = pending.pop()
+        let now = Instant::now();
+        retry.retain(|p: &PathBuf, until: &mut Instant| {
+            if *until > now {
+                true
+            } else {
+                pending.push(p.clone());
+                false
+            }
+        });
+        let job = pending
+            .pop()
+            .map(|p| (p, true))
+            .or_else(|| deferred.pop().map(|p| (p, false)));
+        if let Some((p, quick)) = job
             && let Some(s) = subscribers
                 .values()
                 .find(|s| s.folders.contains(&p) && !s.cancel.load(Ordering::Relaxed))
@@ -161,11 +194,28 @@ pub(super) fn serve(cache_file: &Path, commands: mpsc::Receiver<Command>) {
             let measured = if let Some(value) = index.fresh(&p, false) {
                 Some((value, None))
             } else {
-                index.measure(&p, &s.cancel)
+                let cancel = s.cancel.clone();
+                // The path can also change between the periodic probe and
+                // this job. Mark the known stale exact value before scanning.
+                for sub in subscribers.values_mut().filter(|s| s.folders.contains(&p)) {
+                    sub.stale(&p);
+                }
+                index.attempt(&p, &cancel, quick, || {}, &mut |bytes| {
+                    for sub in subscribers.values_mut().filter(|s| s.folders.contains(&p)) {
+                        sub.progress(&p, bytes);
+                    }
+                })
             };
             if let Some((value, stamp)) = measured {
+                if matches!(value, Value::Deferred(_)) {
+                    deferred.push(p.clone());
+                }
                 for sub in subscribers.values_mut().filter(|s| s.folders.contains(&p)) {
-                    sub.emit(&p, value);
+                    if let Value::Deferred(bytes) = value {
+                        sub.progress(&p, bytes);
+                    } else {
+                        sub.emit(&p, value);
+                    }
                 }
                 if !cache_file.starts_with(&p)
                     && p.as_os_str().as_encoded_bytes().len() <= MAX_PATH_BYTES
@@ -187,7 +237,7 @@ pub(super) fn serve(cache_file: &Path, commands: mpsc::Receiver<Command>) {
                             disk.insert(p.clone(), record.clone());
                             updates.insert(p, Some(record));
                         }
-                        (Value::Partial(_) | Value::Unavailable, _)
+                        (Value::Partial(_) | Value::Unavailable | Value::Virtual, _)
                             if disk.remove(&p).is_some() =>
                         {
                             updates.insert(p, None);
@@ -199,7 +249,12 @@ pub(super) fn serve(cache_file: &Path, commands: mpsc::Receiver<Command>) {
                 .values()
                 .any(|other| other.folders.contains(&p) && !other.cancel.load(Ordering::Relaxed))
             {
-                retry.insert(p);
+                for sub in subscribers.values_mut().filter(|s| s.folders.contains(&p)) {
+                    sub.emit(&p, Value::Changing);
+                }
+                // /tmp and other hot roots may never deliver an atomic snapshot.
+                // Report that explicitly and do not spin retrying without delay.
+                retry.insert(p, Instant::now() + Duration::from_secs(3));
             }
         }
         // Do not repeatedly rewrite the cache file just because rows are visible.

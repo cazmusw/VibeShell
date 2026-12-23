@@ -45,6 +45,9 @@ impl Tab {
             }
             Command::Hidden => {
                 self.hidden.set(!self.hidden.get());
+                if !self.search.text().trim().is_empty() {
+                    self.search.emit_by_name::<()>("search-changed", &[]);
+                }
                 self.update_filter();
                 self.schedule_folder_sizes();
             }
@@ -195,7 +198,7 @@ impl Tab {
             } else if !self.loaded.get() {
                 tr("Выберите место или укажите путь")
             } else if !self.search.text().trim().is_empty() {
-                tr("По этому запросу ничего не найдено")
+                tr("В этой папке совпадений нет")
             } else if self.rows.n_items() > 0 {
                 tr("В папке только скрытые файлы")
             } else {

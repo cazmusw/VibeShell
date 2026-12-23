@@ -6,33 +6,26 @@ mod share;
 impl Tab {
     pub(super) fn connect(self: &Rc<Self>, list: &gtk::ColumnView, grid: &gtk::GridView) {
         share::install(self);
-        let update_hint = {
-            let weak = Rc::downgrade(self);
-            move || {
-                if let Some(tab) = weak.upgrade() {
-                    let directory = tab.directory();
-                    let page = crate::virtual_pages::Page::from_uri(directory.uri().as_str());
-                    let (hint, usage) = if let Some(page) = page {
-                        (
-                            format!("{} · {}", tr("Поиск по системе"), page.title()),
-                            tr("Введите имя файла или папки и нажмите Enter."),
-                        )
-                    } else {
-                        (
-                            format!("{}: {}", tr("Поиск"), display_location(&directory)),
-                            tr("Фильтр по имени в этой папке. Enter — поиск по системе."),
-                        )
-                    };
-                    tab.search
-                        .set_tooltip_text(Some(&format!("Ctrl+F · {usage}")));
-                    tab.search.set_placeholder_text(Some(&hint));
-                    tab.search
-                        .update_property(&[gtk::accessible::Property::Label(&hint)]);
+        let weak = Rc::downgrade(self);
+        let reveal = Rc::downgrade(self);
+        system_search::install(
+            &self.page,
+            &self.notice,
+            &self.search,
+            move || weak.upgrade().is_some_and(|tab| tab.hidden.get()),
+            move |path| {
+                if let Some(tab) = reveal.upgrade()
+                    && let Some(directory) = path.parent()
+                {
+                    tab.reveal(
+                        gio::File::for_path(directory),
+                        vec![gio::File::for_path(path)],
+                    );
                 }
-            }
-        };
-        update_hint();
-        self.title.connect_label_notify(move |_| update_hint());
+            },
+        );
+        self.search
+            .update_property(&[gtk::accessible::Property::Label(tr("Поиск по системе"))]);
         // GtkSearchEntry debounces nonempty queries. Clearing a query has to be
         // immediate so navigation/reveal can select a target in the new model.
         let weak = Rc::downgrade(self);
@@ -125,28 +118,6 @@ impl Tab {
         self.address.connect_edit_blank(move || {
             if let Some(tab) = tab.upgrade() {
                 tab.command(Command::Location);
-            }
-        });
-        let tab = Rc::downgrade(self);
-        self.search.connect_activate(move |search| {
-            let query = search.text();
-            let query = query.trim();
-            if !query.is_empty()
-                && let Some(tab) = tab.upgrade()
-                && !tab.mutating.get()
-                && let Some(parent) = tab.parent_window()
-            {
-                let reveal = Rc::downgrade(&tab);
-                system_search::show(&parent, query, tab.hidden.get(), move |path| {
-                    if let Some(tab) = reveal.upgrade()
-                        && let Some(directory) = path.parent()
-                    {
-                        tab.reveal(
-                            gio::File::for_path(directory),
-                            vec![gio::File::for_path(path)],
-                        );
-                    }
-                });
             }
         });
         self.search

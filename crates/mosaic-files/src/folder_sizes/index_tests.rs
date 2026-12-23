@@ -199,8 +199,8 @@ fn worker_updates_multiple_views_without_refresh_and_revalidates_after_downtime(
     fs::write(&file, vec![3u8; 32768]).unwrap();
     let revised = Value::Measured(total(&tree));
     assert_ne!(expected, revised);
-    assert_eq!(until(&first, revised), [revised]);
-    assert_eq!(until(&second, revised), [revised]);
+    assert_eq!(until(&first, revised), [Value::Cached(old), revised]);
+    assert_eq!(until(&second, revised), [Value::Cached(old), revised]);
     drop(tx);
     t.join().unwrap();
     let before = total(&tree);
@@ -260,17 +260,96 @@ fn gtk_subscription_keeps_value_static_until_change_and_stops_after_cancel() {
                     }
                 });
             };
-            let first = Value::Measured(total(&path));
+            let old = total(&path);
+            let first = Value::Measured(old);
             wait(first);
             fs::write(&file, vec![4u8; 65536]).unwrap();
             let second = Value::Measured(total(&path));
             wait(second);
-            assert_eq!(&*states.borrow(), &[first, second]);
+            assert_eq!(&*states.borrow(), &[first, Value::Cached(old), second]);
             q.cancel();
             fs::write(&file, vec![4u8; 196608]).unwrap();
             context.block_on(glib::timeout_future(Duration::from_millis(300)));
-            assert_eq!(&*states.borrow(), &[first, second]);
+            assert_eq!(&*states.borrow(), &[first, Value::Cached(old), second]);
         })
         .unwrap();
     t.join().unwrap();
+}
+
+#[test]
+fn small_sibling_finishes_before_a_large_flat_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let large = tmp.path().join("large");
+    let small = tmp.path().join("small");
+    fs::create_dir(&large).unwrap();
+    fs::create_dir(&small).unwrap();
+    for n in 0..768 {
+        fs::write(large.join(n.to_string()), b"x").unwrap();
+    }
+    let small_value = Value::Measured(total(&small));
+    let large_value = Value::Measured(total(&large));
+    let (to_worker, commands) = mpsc::channel();
+    let (to_view, view) = async_channel::unbounded();
+    let cache = tmp.path().join("cache/index.json");
+    let thread = std::thread::spawn(move || worker::serve(&cache, commands));
+    to_worker
+        .send(Command::Show(
+            0,
+            vec![large.clone(), small.clone()],
+            false,
+            Arc::new(AtomicBool::new(false)),
+            to_view,
+        ))
+        .unwrap();
+    let mut resolved = Vec::new();
+    let mut saw_preview = false;
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while resolved.len() < 2 {
+        let Ok((p, value)) = view.try_recv() else {
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for both final sizes"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+            continue;
+        };
+        if p == large && matches!(value, Value::Deferred(n) if n > 0) {
+            saw_preview = true;
+        }
+        if (p == large && value == large_value) || (p == small && value == small_value) {
+            resolved.push(p);
+        }
+    }
+    drop(to_worker);
+    thread.join().unwrap();
+    assert!(
+        saw_preview,
+        "large folder has a positive partial amount before completion"
+    );
+    assert_eq!(
+        resolved,
+        [small, large],
+        "large tree must not block other rows"
+    );
+}
+
+#[test]
+fn blocked_root_is_not_left_pending_behind_a_large_tree() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("blocked");
+    fs::create_dir(&dir).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o000)).unwrap();
+    if open(&dir, DIRECTORY_FLAGS, Mode::empty()).is_err() {
+        let mut index = Index::default();
+        assert_eq!(
+            index
+                .attempt(&dir, &AtomicBool::new(false), true, || {}, &mut |_| {})
+                .unwrap()
+                .0,
+            Value::Unavailable
+        );
+        assert_eq!(index.page_reads, 0);
+    }
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
 }

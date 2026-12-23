@@ -25,6 +25,8 @@ pub(super) struct Index {
     roots: HashMap<PathBuf, Root>,
     pages: HashMap<Id, Arc<Page>>,
     watches: Watches,
+    mountinfo: Vec<u8>,
+    virtual_devs: HashSet<u64>,
     dirty: HashSet<PathBuf>,
     evicted: HashSet<PathBuf>,
     clock: u64,
@@ -44,10 +46,13 @@ impl Default for Index {
 
 impl Index {
     pub fn new(root_limit: usize, watch_limit: usize) -> Self {
+        let mountinfo = mounts::read().unwrap_or_default();
         Self {
             roots: HashMap::new(),
             pages: HashMap::new(),
             watches: Watches::new(watch_limit),
+            virtual_devs: mounts::parse(mountinfo.as_slice()),
+            mountinfo,
             dirty: HashSet::new(),
             evicted: HashSet::new(),
             clock: 0,
@@ -58,6 +63,23 @@ impl Index {
             #[cfg(test)]
             page_reads: 0,
         }
+    }
+
+    pub fn refresh_mounts(&mut self) -> bool {
+        mounts::read().is_ok_and(|current| self.update_mounts(current))
+    }
+
+    fn update_mounts(&mut self, current: Vec<u8>) -> bool {
+        if self.mountinfo == current {
+            return false;
+        }
+        // Mounting a volume onto a directory need not change its parent's
+        // stamp or produce a watch event. Compare the entire topology, not
+        // only the set of devices belonging to kernel filesystems.
+        self.virtual_devs = mounts::parse(current.as_slice());
+        self.mountinfo = current;
+        self.reset();
+        true
     }
 
     fn remove(&mut self, path: &Path) {
@@ -166,6 +188,7 @@ impl Index {
             if current != row.stamp {
                 let key = current.map(Stamp::id);
                 self.remove(path);
+                self.dirty.insert(path.to_owned());
                 if let Some(key) = key {
                     self.invalidate(&HashSet::from([key]));
                 }
@@ -179,19 +202,35 @@ impl Index {
 
     /// Reconcile one root. None means a concurrent mutation/cancellation won:
     /// do not install an exact answer from a mixed generation.
+    #[cfg(test)]
     pub fn measure(&mut self, path: &Path, cancel: &AtomicBool) -> Option<(Value, Option<Stamp>)> {
         self.measure_then(path, cancel, || {})
     }
 
+    #[cfg(test)]
     pub(super) fn measure_then(
         &mut self,
         path: &Path,
         cancel: &AtomicBool,
         before_commit: impl FnOnce(),
     ) -> Option<(Value, Option<Stamp>)> {
+        self.attempt(path, cancel, false, before_commit, &mut |_| {})
+    }
+
+    pub fn attempt(
+        &mut self,
+        path: &Path,
+        cancel: &AtomicBool,
+        quick: bool,
+        before_commit: impl FnOnce(),
+        progress: &mut dyn FnMut(u64),
+    ) -> Option<(Value, Option<Stamp>)> {
+        // Cheap roots finish before a large sibling monopolizes the disk. Pages
+        // certified during the quick pass remain reusable for the full pass.
+        let mut work = scan::Work::new(quick, progress);
         let mut deps = HashSet::new();
         let mut complete = true;
-        let result = self.walk(path, cancel, &mut deps, &mut complete);
+        let result = self.walk(path, cancel, &mut deps, &mut complete, &mut work);
         let (value, stamp) = match result {
             Ok((n, s)) => (
                 if complete {
@@ -201,11 +240,18 @@ impl Index {
                 },
                 Some(s),
             ),
+            Err(ScanError::RootUnavailable) => (Value::Unavailable, None),
+            Err(ScanError::Partial(n)) => (Value::Partial(n), directory_stamp(path).ok()),
+            Err(ScanError::Virtual) => (Value::Virtual, directory_stamp(path).ok()),
+            Err(ScanError::Deferred(blocks)) => {
+                return Some((Value::Deferred(blocks.saturating_mul(512)), None));
+            }
             Err(ScanError::Unstable | ScanError::Cancelled) => return None,
+            Err(_) if quick => return Some((Value::Deferred(0), None)),
             Err(_) => {
                 // Incomplete permissions or a graph too large for the index:
                 // bounded persistent memory, still report available allocation.
-                match scan::scan(path, cancel) {
+                match scan::scan_on(path, cancel, &self.virtual_devs, &mut work) {
                     Ok((n, s)) => (Value::Cached(n), Some(s)),
                     Err(ScanError::Partial(n)) => (Value::Partial(n), directory_stamp(path).ok()),
                     Err(ScanError::Cancelled | ScanError::Unstable) => return None,
@@ -214,6 +260,10 @@ impl Index {
             }
         };
         before_commit();
+        if self.refresh_mounts() {
+            // No certification across a change in mount topology.
+            return None;
+        }
         match self.watches.poll() {
             Events::Lost => {
                 self.reset();
@@ -260,6 +310,9 @@ impl Index {
                 last_used: self.clock,
             },
         );
+        // The freshly reconciled root must not be queued as stale again
+        // just because an older generation was invalidated during the pass.
+        self.dirty.remove(path);
         if evicted || !complete || self.clock.is_multiple_of(256) {
             self.collect();
         }
@@ -289,17 +342,26 @@ impl Index {
         cancel: &AtomicBool,
         deps: &mut HashSet<Id>,
         covered: &mut bool,
+        work: &mut scan::Work,
     ) -> Result<(u64, Stamp), ScanError> {
-        let root = open(path, DIRECTORY_FLAGS, Mode::empty())?;
+        let root =
+            open(path, DIRECTORY_FLAGS, Mode::empty()).map_err(|_| ScanError::RootUnavailable)?;
         let stamp = Stamp::from(fstat(&root)?);
+        if self.virtual_devs.contains(&stamp.id().0) {
+            return Err(ScanError::Virtual);
+        }
         let mut stack = vec![(PathBuf::new(), stamp.id())];
         let mut blocks = 0u64;
+        let mut partial = false;
         let mut pending_path_bytes = 0usize;
         while let Some((relative, id)) = stack.pop() {
             pending_path_bytes -= relative.as_os_str().len();
             if cancel.load(Ordering::Relaxed) {
                 return Err(ScanError::Cancelled);
             }
+            work.charge(blocks)?;
+            work.base = blocks;
+            work.report(blocks);
             if !deps.insert(id) {
                 continue;
             }
@@ -309,13 +371,33 @@ impl Index {
             let page = if let Some(page) = self.pages.get(&id) {
                 page.clone()
             } else {
-                let fd = pages::open_directory(&root, &relative)?;
+                let fd = match pages::open_directory(&root, &relative) {
+                    Ok(fd) => fd,
+                    Err(rustix::io::Errno::ACCESS | rustix::io::Errno::PERM) => {
+                        partial = true;
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
                 #[cfg(test)]
                 {
                     self.page_reads += 1;
                 }
-                let page = Arc::new(pages::read(fd, id, &mut self.watches, cancel)?);
-                if page.covered && self.weight + page.weight <= MAX_PAGE_BYTES {
+                let page = match pages::read(
+                    fd,
+                    id,
+                    &mut self.watches,
+                    cancel,
+                    &self.virtual_devs,
+                    work,
+                ) {
+                    Ok(page) => Arc::new(page),
+                    Err(ScanError::Deferred(part)) => {
+                        return Err(ScanError::Deferred(blocks.saturating_add(part)));
+                    }
+                    Err(error) => return Err(error),
+                };
+                if page.covered && !page.partial && self.weight + page.weight <= MAX_PAGE_BYTES {
                     self.weight += page.weight;
                     self.pages.insert(id, page.clone());
                 } else {
@@ -323,6 +405,7 @@ impl Index {
                 }
                 page
             };
+            partial |= page.partial;
             blocks = blocks
                 .checked_add(page.blocks)
                 .ok_or(ScanError::Unavailable)?;
@@ -346,9 +429,71 @@ impl Index {
         if directory_stamp(path)? != stamp {
             return Err(ScanError::Unstable);
         }
-        Ok((
-            blocks.checked_mul(512).ok_or(ScanError::Unavailable)?,
-            stamp,
-        ))
+        let bytes = blocks.checked_mul(512).ok_or(ScanError::Unavailable)?;
+        if partial {
+            Err(ScanError::Partial(bytes))
+        } else {
+            Ok((bytes, stamp))
+        }
+    }
+}
+
+#[cfg(test)]
+mod virtual_tests {
+    use super::*;
+    #[test]
+    fn virtual_roots_return_no_disk_size_without_enumerating() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        let dev = directory_stamp(path).unwrap().id().0;
+        let mut index = Index::default();
+        index.virtual_devs.insert(dev); // deterministic synthetic kernel mount
+        let live = AtomicBool::new(false);
+        assert_eq!(index.measure(path, &live).unwrap().0, Value::Virtual);
+        assert_eq!(index.page_reads, 0);
+        let mut publish = |_| {};
+        assert_eq!(
+            scan::scan_on(
+                path,
+                &live,
+                &index.virtual_devs,
+                &mut scan::Work::new(false, &mut publish)
+            ),
+            Err(ScanError::Virtual)
+        );
+    }
+
+    #[test]
+    fn changed_real_mount_invalidates_index_without_changing_virtual_devices() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        let mut index = Index::default();
+        let live = AtomicBool::new(false);
+        assert!(matches!(
+            index.measure(path, &live).unwrap().0,
+            Value::Measured(_)
+        ));
+        let original = index.mountinfo.clone();
+        let devices = index.virtual_devs.clone();
+        let reads = index.page_reads;
+        assert!(!index.update_mounts(original.clone()));
+        assert!(index.hint(path).is_some());
+        assert!(index.changes().is_empty());
+        let mut changed = original.clone();
+        changed
+            .extend_from_slice(b"\n90000 1 8:77 / /synthetic-mount rw - ext4 /dev/synthetic rw\n");
+        assert!(index.update_mounts(changed.clone()));
+        assert_eq!(index.virtual_devs, devices);
+        assert_eq!(index.changes(), HashSet::from([path.to_owned()]));
+        assert!(index.hint(path).is_none());
+        assert!(index.pages.is_empty());
+        assert!(!index.update_mounts(changed));
+        assert!(index.changes().is_empty());
+        assert!(index.update_mounts(original));
+        assert!(matches!(
+            index.measure(path, &live).unwrap().0,
+            Value::Measured(_)
+        ));
+        assert_eq!(index.page_reads, 2 * reads);
     }
 }

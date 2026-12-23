@@ -11,7 +11,7 @@ use super::*;
 use mosaic_core::files::table_widths::bounded_table_widths;
 
 pub(super) const TABLE_RESIZE_MARGIN: i32 = 8;
-pub(super) const SIZE_WIDTH: i32 = 96;
+pub(super) const SIZE_WIDTH: i32 = 120;
 pub(super) const TYPE_WIDTH: i32 = 140;
 pub(super) const MODIFIED_WIDTH: i32 = 155;
 fn connect_item_actions(
@@ -97,6 +97,10 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
             name.set_xalign(0.0);
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             if mode == ViewMode::Compact {
+                // A predictable, text-scaled column width keeps compact mode
+                // readable with short names and bounded with long names.
+                name.set_width_chars(17);
+                name.set_max_width_chars(22);
                 row.add_css_class("files-compact-row");
             } else if mode == ViewMode::List {
                 row.add_css_class("files-ordinary-row");

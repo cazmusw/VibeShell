@@ -222,7 +222,11 @@ impl Tab {
                         (Some(bytes), format!("≈ {}", glib::format_size(bytes)))
                     }
                     Value::Measured(bytes) => (Some(bytes), glib::format_size(bytes).into()),
-                    Value::Unavailable => (None, tr("Недоступно").into()),
+                    Value::Virtual => (None, tr("Системная ФС").into()),
+                    Value::Changing => (None, tr("Меняется").into()),
+                    Value::Deferred(0) => (None, "…".into()),
+                    Value::Deferred(bytes) => (None, format!("≥ {}…", glib::format_size(bytes))),
+                    Value::Partial(0) | Value::Unavailable => (None, tr("Недоступно").into()),
                     Value::Partial(bytes) => (None, format!("≥ {}", glib::format_size(bytes))),
                 };
                 let changed = size.update(bytes, &text);

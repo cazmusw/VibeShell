@@ -170,6 +170,7 @@ fn append_entry(
     ]);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let icon = gtk::Image::from_gicon(&crate::explorer_icons::file_gicon(
+        &name,
         false,
         info.content_type().as_deref(),
         info.icon(),

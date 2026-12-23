@@ -82,7 +82,7 @@ pub(super) fn populate(body: &gtk::Box, actions: &Surface) {
             let card = cards::Card::new(
                 &crate::filesystem::display_location(&file),
                 &cards::path_label(&path),
-                crate::explorer_icons::named("folder-symbolic"),
+                crate::explorer_icons::named_folder(&file),
                 Some(&file),
                 actions,
                 true,

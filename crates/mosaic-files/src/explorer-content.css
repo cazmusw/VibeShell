@@ -47,3 +47,12 @@
     color: var(--files-text);
 }
 .mosaic-files .files-inspector .files-properties { margin: 0 16px 16px; }
+
+/* GTK 4.22 adds 12px of gallery margin to every box under a GridView
+   child. Row presentations are not gallery tiles; use just their own
+   padding and one icon-to-name gap. Leave the icon gallery untouched. */
+.mosaic-files .files-grid .files-compact-row,
+.mosaic-files .files-grid .files-ordinary-row {
+    margin: 0;
+    border-spacing: 0;
+}

@@ -4,6 +4,8 @@
     --files-muted: var(--files-secondary);
     --files-interactive-muted: var(--files-text);
     --files-danger: var(--mosaic-error);
+    --files-close-fill: #a3221a;
+    --files-close-ink: #ffffff;
     --files-folder: var(--mosaic-folder);
     --files-step: 4px;
     --files-s2: 8px;
@@ -63,7 +65,7 @@
 .mosaic-files button.flat, .mosaic-files .files-toolbar button,
 .mosaic-files .files-actions button, .mosaic-files .files-status button,
 .mosaic-files .files-titlebar button, .mosaic-files .files-places button,
-.mosaic-files .files-dashboard-open, .mosaic-files .files-dashboard-card menubutton:not(:hover) > button:not(:active),
+.mosaic-files .files-dashboard-open, .mosaic-files .files-dashboard-card menubutton > button,
 .files-context-menu button, .files-dialog button.flat {
     background: transparent;
     color: var(--files-text);
@@ -137,9 +139,23 @@ window.dialog.message button:disabled {
     padding: 0;
 }
 .mosaic-files .files-titlebar image { -gtk-icon-size: 16px; }
-.mosaic-files .files-window-controls button.close:hover {
-    background: var(--files-danger);
-    color: var(--files-title);
+/* GTK's default windowcontrols color the image node itself on hover.
+   Paint a single full-size target, not a circle on top of a rectangle. */
+.mosaic-files .files-window-controls > button {
+    margin: 0;
+    border-radius: 0;
+    border: 0;
+}
+.mosaic-files .files-window-controls > button > image {
+    background: none;
+    border: 0;
+    box-shadow: none;
+    border-radius: 0;
+    transition: none;
+}
+.mosaic-files .files-window-controls > button.close:hover {
+    background: var(--files-close-fill);
+    color: var(--files-close-ink);
 }
 
 /* Navigation and the active tab meet without a dividing line. */
@@ -164,10 +180,21 @@ window.dialog.message button:disabled {
     box-shadow: none;
 }
 .mosaic-files .files-search-field { padding: 0 10px; }
+/* These are compound fields. Only their outer edge owns the interaction
+   state; changing paint must never remeasure the entry, icon or clear action. */
+.mosaic-files .files-address:hover, .mosaic-files .files-search-field:hover {
+    border-color: var(--files-secondary);
+}
+.mosaic-files .files-address.files-address-editing:focus-within,
+.mosaic-files .files-search-field:focus-within {
+    border-color: var(--files-focus);
+    /* Inset ring complements the reserved border without changing allocation. */
+    box-shadow: inset 0 0 0 2px var(--files-focus);
+}
 .mosaic-files .files-search-field .files-search {
     padding: 0;
     border: 0;
-    outline-offset: -2px;
+    outline: none;
     box-shadow: none;
     background: transparent;
     color: var(--files-text);
@@ -185,6 +212,12 @@ window.dialog.message button:disabled {
     box-shadow: none;
     border: 0;
     padding: 0;
+}
+.mosaic-files .files-address.files-address-editing entry:focus-within,
+.mosaic-files .files-search-field .files-search:focus-within,
+.mosaic-files .files-address entry text, .mosaic-files .files-search-field .files-search text {
+    outline: none;
+    box-shadow: none;
 }
 .mosaic-files entry placeholder, .mosaic-files searchentry placeholder, .files-dialog entry placeholder {
     color: var(--files-muted);
@@ -261,8 +294,17 @@ window.dialog.message button:disabled {
 }
 .mosaic-files .files-dashboard-card .files-dashboard-open:not(:active):hover { background: transparent; }
 .mosaic-files .files-dashboard-pin { margin: 0 var(--files-step); }
+/* Reserve identical metrics in rest, hover, pressed, checked and focus states.
+   Dropping the border only in :not(:hover) lets GTK reflow the FlowBox at a
+   column boundary when the pointer enters a menu button. */
 .mosaic-files .files-dashboard-card menubutton > button {
     min-height: 28px; min-width: 28px; padding: 0; margin-right: var(--files-step);
+    border: 0;
+    transition: none;
+}
+.mosaic-files .files-dashboard-card menubutton > button:not(:disabled):hover,
+.mosaic-files .files-dashboard-card .files-dashboard-pin:not(:disabled):hover {
+    background: var(--files-selected);
 }
 .mosaic-files button.files-dashboard-pin { min-width: 28px; min-height: 28px; padding: 0; }
 .mosaic-files .files-dashboard-secondary, .mosaic-files .files-dashboard-table-heading {

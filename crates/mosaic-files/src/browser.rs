@@ -24,7 +24,7 @@ use std::{
 };
 use tab::{Clipboard, Command, Tab, unparent_popup};
 
-pub(crate) const PLACES_WIDTH: i32 = 190;
+pub(crate) const PLACES_WIDTH: i32 = 266;
 
 pub(crate) fn browser_window(
     app: &gtk::Application,

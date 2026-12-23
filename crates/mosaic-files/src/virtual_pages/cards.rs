@@ -79,7 +79,7 @@ pub(super) fn favorites(body: &gtk::Box, actions: &Surface) {
         let card = Card::new(
             &name,
             &path_label(&path),
-            crate::explorer_icons::named("folder-symbolic"),
+            crate::explorer_icons::named_folder(&file),
             Some(&file),
             actions,
             true,

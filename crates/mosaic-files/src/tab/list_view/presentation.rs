@@ -84,8 +84,10 @@ impl Tab {
                 ViewMode::Compact => self.grid.add_css_class("files-compact"),
                 _ => {}
             }
+            // The ordinary list is one full-width row per file. Compact
+            // flows dense text cells into columns as room permits.
             self.grid
-                .set_max_columns(if mode.is_tile() { 14 } else { 1 });
+                .set_max_columns(if mode == ViewMode::List { 1 } else { 14 });
             self.grid
                 .set_factory(Some(&file_factory(mode, &self.item_context)));
         }

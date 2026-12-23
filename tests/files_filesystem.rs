@@ -112,6 +112,45 @@ fn enumeration_keeps_native_filenames_and_includes_hidden_files() {
 }
 
 #[test]
+fn actual_folder_names_select_distinguishable_art_without_relabeling_files() {
+    let dir = TestDirectory::new();
+    for name in [
+        "Documents",
+        "Документы",
+        "fonts",
+        "RustroverProjects",
+        "Unknown",
+    ] {
+        fs::create_dir(dir.0.join(name)).unwrap();
+    }
+    fs::write(dir.0.join("Downloads"), "not a directory").unwrap();
+    let files = glib::MainContext::new()
+        .block_on(read_directory(&dir.file()))
+        .unwrap();
+    let icon = |name| {
+        files
+            .iter()
+            .find(|f| f.name.as_str() == name)
+            .unwrap()
+            .icon
+            .as_ref()
+            .unwrap()
+    };
+    assert_eq!(
+        icon("Documents"),
+        &explorer_icons::gicon("folder-documents-symbolic")
+    );
+    assert_eq!(icon("Documents"), icon("Документы"));
+    assert_ne!(icon("fonts"), icon("Unknown"));
+    assert_ne!(icon("RustroverProjects"), icon("fonts"));
+    assert_eq!(icon("Unknown"), &explorer_icons::gicon("folder-symbolic"));
+    assert_ne!(
+        icon("Downloads"),
+        &explorer_icons::gicon("folder-download-symbolic")
+    );
+}
+
+#[test]
 fn address_round_trips_percent_escaped_local_paths() {
     let directory = TestDirectory::new();
     let file = directory.file().child("100% # ready");
