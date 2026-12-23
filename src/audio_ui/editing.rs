@@ -108,10 +108,8 @@ impl AudioPane {
         let previous = self.cancel_volume();
         let replaced = previous.is_some_and(|previous| previous != target);
         let weak = Rc::downgrade(self);
-        // The popup can be dismissed immediately after adjusting the slider.
-        let keep_alive = self.quick.then(|| self.clone());
         let timer = glib::timeout_add_local_once(Duration::from_millis(125), move || {
-            let Some(pane) = keep_alive.or_else(|| weak.upgrade()) else {
+            let Some(pane) = weak.upgrade() else {
                 return;
             };
             let Some(edit) = pane.volume_timer.borrow_mut().take() else {

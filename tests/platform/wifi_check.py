@@ -2,11 +2,11 @@
 
 import json
 from pathlib import Path
-import select
 import subprocess
 import sys
 import time
 import tomllib
+from native_device_actions import Actions
 
 
 def run(args, env, children, ctl, wait, spawn):
@@ -34,26 +34,8 @@ def run(args, env, children, ctl, wait, spawn):
     assert not status()["available"]
     ctl("control-center")
     wait(lambda: dialog()["kind"] == "control-center")
-    pointer = subprocess.Popen(
-        [args.pointer, "1280", "720"], env=env,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-    )
-    children.append(pointer)
-
-    def send(command):
-        pointer.stdin.write(command + "\n")
-        pointer.stdin.flush()
-        assert select.select([pointer.stdout], [], [], 3)[0]
-        assert pointer.stdout.readline().strip() == "ok"
-
-    def click(x, y):
-        send(f"move {x} {y}")
-        time.sleep(.12)
-        send("button 272 1")
-        send("button 272 0")
-
-    time.sleep(.4)  # Let GTK map the popover and bind the virtual pointer.
-    click(1040, 65)  # Network tile in the panel popover.
+    ui = Actions(env, wait)
+    ui.press("Wi-Fi")
     wait(lambda: dialog()["kind"] == "wifi" and dialog()["mapped"])
     fixture = spawn(args.wifi_fixture)
     wait(lambda: status()["available"])
@@ -71,7 +53,7 @@ def run(args, env, children, ctl, wait, spawn):
     # The already open dialog picks up NetworkManager without reopening.
     time.sleep(2.1)
     screenshot("preview-wifi-before.png")
-    click(801, 168)
+    ui.press(("Обновить", "Refresh"))
     wait(lambda: status()["adapters"][0]["last_scan"] >= 0)
     repeated = ctl("wifi", "scan", main["path"], ok=False)
     assert repeated.returncode and "Conflict" in repeated.stderr
@@ -83,12 +65,12 @@ def run(args, env, children, ctl, wait, spawn):
     previous = status()["adapters"][0]["active_connection"]
     refused = ctl("wifi", "disconnect", main["path"], previous + "0", ok=False)
     assert refused.returncode and "Conflict" in refused.stderr
-    click(798, 243)
+    ui.press(("Отключить", "Disconnect"), within="Mosaic Lab")
     wait(lambda: status()["adapters"][0]["state"] == 110)
     wait(lambda: not status()["adapters"][0]["active_connection"])
     time.sleep(2.1)
     screenshot("preview-wifi-disconnected.png")
-    click(798, 295)
+    ui.press(("Подключить", "Connect"), within="New Test Network")
     waiting = wait(lambda: (adapter if (adapter := status()["adapters"][0])["state"] == 40 else None))
     assert not any(network["connected"] for network in waiting["networks"])
     wait(lambda: any(network["connected"] and network["name"] == "New Test Network"
@@ -117,16 +99,16 @@ def run(args, env, children, ctl, wait, spawn):
 
     refused = join("Personal Test", "sae", ok=False)
     assert refused.returncode and "security changed" in refused.stderr
-    click(798, 425)
+    ui.press(("Подключить", "Connect"), within="Personal Test")
     time.sleep(.7)
     screenshot("preview-wifi-profile.png")
     assert status()["adapters"][0]["active_connection"] == active
-    click(615, 281)
+    ui.press(("Отмена", "Cancel"))
     time.sleep(.4)
     assert status()["adapters"][0]["active_connection"] == active
-    click(798, 425)
+    ui.press(("Подключить", "Connect"), within="Personal Test")
     time.sleep(.7)
-    click(500, 281)
+    ui.press(("Создать профиль", "Create profile"))
     time.sleep(.25)
     screenshot("preview-wifi-profile-pending.png")
     wait(lambda: status()["adapters"][0]["state"] == 60)
@@ -141,10 +123,10 @@ def run(args, env, children, ctl, wait, spawn):
     wait(lambda: any(network["connected"] and network["name"] == "Personal Test"
                      for network in status()["adapters"][0]["networks"]))
     time.sleep(2.1)
-    click(798, 489)
+    ui.press(("Подключить", "Connect"), within="Needs Agent")
     time.sleep(.7)
     screenshot("preview-wifi-agent-offer.png")
-    click(500, 281)
+    ui.press(("Создать профиль", "Create profile"))
     wait(lambda: status()["adapters"][0]["state"] == 60)
     failed = wait(lambda: (adapter if (adapter := status()["adapters"][0])["state"] == 30
                            and "activation_failure" in adapter else None))
@@ -156,7 +138,7 @@ def run(args, env, children, ctl, wait, spawn):
          "/org/freedesktop/NetworkManager", "org.mosaic.WifiFixture", "EnableAgent"],
         env=env, check=True, timeout=4,
     )
-    click(798, 491)  # Stay above the Ethernet expander.
+    ui.press(("Подключить", "Connect"), within="Needs Agent")
     wait(lambda: any(network["connected"] and network["name"] == "Needs Agent"
                      for network in status()["adapters"][0]["networks"]))
     assert "activation_failure" not in status()["adapters"][0]
@@ -193,7 +175,7 @@ def run(args, env, children, ctl, wait, spawn):
     spawn(args.wifi_fixture)
     wait(lambda: status()["available"] and status()["enabled"])
     scan_and_check_baseline()
-    subprocess.run([args.wtype, "-s", "100", "-k", "Escape"], env=env, check=True, timeout=5)
+    ctl("dialog", "close")
     wait(lambda: not dialog()["mapped"])
     ctl("wifi", "show", "HEADLESS-1")
     wait(lambda: dialog()["kind"] == "wifi" and dialog()["connector"] == "HEADLESS-1")
@@ -232,22 +214,14 @@ def run(args, env, children, ctl, wait, spawn):
         assert result.returncode and ("restarted" in result.stderr or "profile changed" in result.stderr)
     assert profiles() == snapshot
 
-    def open_profiles(*, reopened=False):
+    def open_profiles():
         wait(lambda: dialog()["kind"] == "wifi" and dialog()["mapped"])
-        if reopened:
-            # Move off the newly mapped surface before clicking to establish pointer focus.
-            send("move 950 120")
-            time.sleep(.25)
-        click(710, 166)
-        if reopened:
-            # The same position is the refresh control once Profiles is visible.
-            time.sleep(.5)
-            click(710, 166)
-        time.sleep(.8)
+        ui.press(("Профили", "Profiles"))
+        wait(lambda: ui.has(("Сохранённые профили Wi-Fi", "Saved Wi-Fi profiles")))
 
     open_profiles()
     screenshot("preview-wifi-profiles.png")
-    click(690, 254)
+    ui.press(("Изменить…", "Edit…", "Изменить профиль Enterprise Lab", "Edit profile Enterprise Lab"), within="Enterprise Lab")
     apps = Path(env["XDG_DATA_HOME"]) / "applications"
     marker = apps.parent / "editor-argv.json"
     assert not marker.exists()
@@ -260,29 +234,26 @@ def run(args, env, children, ctl, wait, spawn):
     (apps / "nm-connection-editor.desktop").write_text(
         f"[Desktop Entry]\nType=Application\nName=Fixture Editor\nExec={editor}\n"
     )
-    click(690, 254)
+    ui.press(("Изменить…", "Edit…", "Изменить профиль Enterprise Lab", "Edit profile Enterprise Lab"), within="Enterprise Lab")
     wait(marker.exists)
     assert json.loads(marker.read_text()) == ["--edit", first["uuid"]]
-    wait(lambda: not dialog()["mapped"])
+    assert dialog()["mapped"] and dialog()["kind"] == "wifi"
     marker.unlink()
-    ctl("wifi", "show", "HEADLESS-1")
-    open_profiles(reopened=True)
-    click(601, 166)
+    ui.press(("Внешний редактор", "External editor"))
     wait(marker.exists)
     assert json.loads(marker.read_text()) == []
-    wait(lambda: not dialog()["mapped"])
-    ctl("wifi", "show", "HEADLESS-1")
-    open_profiles(reopened=True)
+    assert dialog()["mapped"] and dialog()["kind"] == "wifi"
 
-    click(801, 254)
+    ui.press(("Удалить…", "Delete…", "Удалить профиль Enterprise Lab", "Delete profile Enterprise Lab"), within="Enterprise Lab")
     time.sleep(.5)
     screenshot("preview-wifi-forget.png")
-    click(470, 308)
+    ui.press(("Отмена", "Cancel"))
+    wait(lambda: not ui.has(("Удалить профиль", "Delete profile"), role=43))
     assert dialog()["mapped"] and dialog()["kind"] == "wifi"
     assert profiles() == snapshot
-    click(801, 254)
+    ui.press(("Удалить…", "Delete…", "Удалить профиль Enterprise Lab", "Delete profile Enterprise Lab"), within="Enterprise Lab")
     time.sleep(.5)
-    click(579, 308)
+    ui.press(("Удалить профиль", "Delete profile"))
     wait(lambda: profiles()["profiles"] == [backup])
     remaining = subprocess.check_output(
         ["busctl", "--user", "call", "org.freedesktop.NetworkManager",
@@ -299,25 +270,19 @@ def run(args, env, children, ctl, wait, spawn):
     order = tomllib.loads(ctl("config", "get").stdout)["panel"]["order"]
     ctl("config", "set", f"panel.order={json.dumps(['wifi', *order])}")
     time.sleep(.3)
-    click(16, 16)
+    ui.press("Wi-Fi", app="org.mosaic.Shell1")
     wait(lambda: dialog()["mapped"] and dialog()["kind"] == "wifi")
     time.sleep(.45)
     screenshot("preview-wifi-panel.png")
     assert status()["enabled"]
-    click(272, 54)
+    ui.press(("Беспроводная сеть", "Wireless network"))
     wait(lambda: not status()["enabled"])
-    # The menu resizes when the radio is off. Re-enter the switch on its new surface.
-    send("move 120 55")
-    time.sleep(.5)
-    click(285, 55)
+    ui.press(("Беспроводная сеть", "Wireless network"))
     wait(lambda: status()["enabled"])
     ctl("dialog", "close")
     wait(lambda: not dialog()["mapped"])
     ctl("config", "set", f"panel.order={json.dumps(order)}")
 
-    pointer.stdin.write("quit\n")
-    pointer.stdin.flush()
-    assert pointer.wait(timeout=3) == 0
     result = {
         "passed": True, "panel_radio_toggle": True, "opens_from_control_center": True,
         "adapter_inventory": True, "connection_and_deduplication": True,

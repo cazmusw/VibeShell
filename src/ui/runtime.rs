@@ -4,7 +4,6 @@ pub fn run(
     app: &gtk::Application,
     commands: async_channel::Receiver<Command>,
     shared: Shared,
-    session_socket: Option<PathBuf>,
     bus: zbus::Connection,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !gtk4_layer_shell::is_supported() {
@@ -43,10 +42,8 @@ pub fn run(
             primary: RefCell::new(DockView::new(app)),
             additional: RefCell::default(),
         },
-        panes: Default::default(),
         thermal: Default::default(),
         app: app.clone(),
-        session_socket,
         publisher: config_bus::Publisher::new(bus.clone()),
         appearance_css,
         appearance_style: RefCell::default(),
@@ -74,12 +71,7 @@ pub fn run(
         preview_cache: RefCell::default(),
         shared,
         pending: RefCell::new(Launches::default()),
-        preferences: RefCell::new(None),
-        quick_appearance: RefCell::new(None),
-        status_popup: RefCell::new(None),
-        notification_preferences: RefCell::new(None),
         dialog: RefCell::new(None),
-        syncing: Cell::new(false),
         dropping_file: Cell::new(false),
     });
     view.wire_dock(&view.primary_dock());

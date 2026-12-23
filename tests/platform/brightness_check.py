@@ -2,10 +2,11 @@
 
 import json
 from pathlib import Path
-import select
 import subprocess
 import time
 import tomllib
+
+from native_device_actions import Actions
 
 
 RAW = "intel_backlight"
@@ -71,16 +72,9 @@ def run(args, env, children, ctl, wait, spawn):
         return call(SERVICES, "/org/mosaic/Services1", SERVICES, "SetBrightness", "ssssuu",
                     owner, session, name, identity, str(maximum), str(percent), ok=ok)
 
-    def close():
-        ctl("dialog", "close")
-        wait(lambda: not dialog()["mapped"])
-
-    def dialog():
-        return tomllib.loads(ctl("dialog", "state").stdout)
-
-    def showing(kind):
-        info = dialog()
-        return info["mapped"] and info["kind"] == kind and info["connector"] == output
+    ui = Actions(env, wait)
+    slider = ("Screen brightness", "Яркость экрана")
+    close = ("Close", "Закрыть")
 
     def screenshot(name):
         if args.grim:
@@ -88,11 +82,6 @@ def run(args, env, children, ctl, wait, spawn):
                 [args.grim, "-o", output, str(Path(args.report).with_name(name))],
                 env=env, check=True, timeout=5,
             )
-
-    def pane_image():
-        return subprocess.check_output(
-            [args.grim, "-g", "415,122 450x390", "-"], env=env, timeout=5,
-        )
 
     def keys(*names):
         command = [args.wtype, "-s", "100"]
@@ -149,41 +138,25 @@ def run(args, env, children, ctl, wait, spawn):
         old_raw.rename(raw)
     assert fixture_call("Writes") == [2, 2, FIRMWARE, 1]
 
-    pointer = subprocess.Popen(
-        [args.pointer, "1280", "720"], env=env,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-    )
-    children.append(pointer)
-
-    def send(command):
-        pointer.stdin.write(command + "\n")
-        pointer.stdin.flush()
-        assert select.select([pointer.stdout], [], [], 3)[0]
-        assert pointer.stdout.readline().strip() == "ok"
-
-    def click(x, y):
-        send(f"move {x} {y}")
-        time.sleep(.12)
-        send("button 272 1")
-        time.sleep(.06)
-        send("button 272 0")
-
     ctl("control-center", output)
-    wait(lambda: showing("control-center"))
-    time.sleep(.4)
-    click(1020, 160)  # Brightness tile in the panel popover.
-    wait(lambda: showing("brightness"))
-    time.sleep(.4)
+    ui.press(("Brightness", "Яркость"))
+    wait(lambda: ui.has("75%"))
     screenshot("preview-brightness.png")
 
-    send("move 650 246")
-    time.sleep(.12)
-    send("axis v 15")
-    wait(lambda: level() < 703)
+    ui.value(slider, 70)
+    wait(lambda: device()["percent"] == 70)
     assert fixture_call("Writes")[:3] == [3, 3, RAW]
     assert device()["level"] == level()
 
-    click(650, 246)
+    # GTK4 may reject AT-SPI GrabFocus. Traverse its native keyboard order and
+    # read STATE_FOCUSED (12) rather than assuming a screen position or tab index.
+    bus, path = ui.find(slider, "org.a11y.atspi.Value")
+    for _ in range(64):
+        if ui.call(bus, path, "org.a11y.atspi.Accessible", "GetState")[0] & (1 << 12):
+            break
+        keys("Tab")
+    else:
+        raise AssertionError("The brightness slider is not keyboard reachable")
     keys("Home")
     wait(lambda: level() == 9)
     assert device()["percent"] == 1
@@ -196,32 +169,27 @@ def run(args, env, children, ctl, wait, spawn):
     wait(lambda: level() == MAX_RAW)
     assert device()["percent"] == 100 and level(FIRMWARE) == 1
 
-    time.sleep(.35)
-    if args.grim:
-        before = pane_image()
     (raw / "actual_brightness").write_text("0\n", encoding="ascii")
     wait(lambda: device()["level"] == 0 and device()["percent"] == 0)
-    if args.grim:
-        wait(lambda: pane_image() != before)
+    wait(lambda: ui.has("0%"))
     assert int((raw / "brightness").read_text()) == MAX_RAW
 
     # Select a confirmed mid-range brightness, then refuse the next UI write.
     (raw / "actual_brightness").write_text("375\n", encoding="ascii")
     wait(lambda: device()["percent"] == 40)
-    time.sleep(1.4)
-    if args.grim:
-        before = pane_image()
+    wait(lambda: ui.has("40%"))
     accepted = fixture_call("Writes")
     fixture_call("SetDenied", "b", "true")
-    send("axis v 15")
+    ui.value(slider, 45)
     wait(lambda: fixture_call("Writes")[0] == accepted[0] + 1)
     assert fixture_call("Writes")[1:] == accepted[1:]
     assert level() == 375 and device()["percent"] == 40
-    if args.grim:
-        wait(lambda: pane_image() != before)
-    time.sleep(.35)
+    wait(lambda: ui.has((
+        "Permission denied when changing brightness. Current level: 40%",
+        "Нет разрешения на изменение яркости. Текущий уровень 40%",
+    )))
     blocked = fixture_call("Writes")
-    send("axis v 15")
+    assert not ui.has(slider)
     keys("Home", "End")
     time.sleep(.5)
     assert fixture_call("Writes") == blocked and level() == 375
@@ -244,13 +212,13 @@ def run(args, env, children, ctl, wait, spawn):
         assert not missing.get("devices")
         assert set_brightness(owner, session, RAW, raw_identity, MAX_RAW, 30, ok=False).returncode
         assert fixture_call("Writes") == blocked
-        close()
+        ui.press(close)
+        wait(lambda: not ui.has(close))
         ctl("brightness", "show", output)
-        wait(lambda: showing("brightness"))
-        time.sleep(.7)
+        wait(lambda: ui.has(("No backlight devices found", "Устройства подсветки не найдены")))
         screenshot("preview-brightness-unavailable.png")
-        keys("Escape")
-        wait(lambda: not dialog()["mapped"])
+        ui.press(close)
+        wait(lambda: not ui.has(close))
     finally:
         for name in (RAW, FIRMWARE):
             (backlights.parent / name).rename(backlights / name)
@@ -263,9 +231,6 @@ def run(args, env, children, ctl, wait, spawn):
     assert set_brightness(owner, session, RAW, raw_identity, MAX_RAW, 30, ok=False).returncode
     assert fixture_call("Writes") == [0, 0, "", 0]
 
-    pointer.stdin.write("quit\n")
-    pointer.stdin.flush()
-    assert pointer.wait(timeout=3) == 0
     result = {
         "passed": True,
         "backlight_discovery_and_order": True,
@@ -275,13 +240,13 @@ def run(args, env, children, ctl, wait, spawn):
         "same_name_device_replacement_refused": True,
         "invalid_device_and_percent_refused": True,
         "opens_from_control_center_and_cli": True,
-        "gtk_scroll_and_keyboard": True,
+        "native_accessible_slider_and_keyboard": True,
         "rapid_key_edits_coalesced": True,
         "authorization_refusal_preserves_confirmed_value": True,
         "authorization_refusal_blocks_ui_writes": True,
         "inactive_and_remote_session_read_only": True,
         "missing_devices_and_logind_restart": True,
-        "escape_closes": True,
+        "native_window_closes": True,
     }
     Path(args.report).with_name("brightness.json").write_text(
         json.dumps(result, indent=2) + "\n", encoding="utf-8",

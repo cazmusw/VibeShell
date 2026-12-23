@@ -48,7 +48,10 @@ impl Notifications {
         window.init_layer_shell();
         window.set_namespace(Some("mosaic-notifications"));
         window.set_layer(Layer::Top);
-        window.set_keyboard_mode(KeyboardMode::OnDemand);
+        // A passive banner is never a keyboard surface, including on first map.
+        // Clicks still work; keyboard interaction belongs to notification history.
+        window.set_keyboard_mode(KeyboardMode::None);
+        window.set_focusable(false);
         window.set_exclusive_zone(-1);
         window.set_anchor(Edge::Top, true);
         window.set_anchor(Edge::Right, true);

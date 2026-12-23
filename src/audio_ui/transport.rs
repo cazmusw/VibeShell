@@ -1,4 +1,5 @@
 use super::*;
+use crate::device_settings::t;
 
 impl AudioPane {
     pub(super) fn connect_bus(self: &Rc<Self>) {
@@ -106,7 +107,7 @@ impl AudioPane {
         self.cancel_volume();
         self.error.set(false);
         self.controls.set_sensitive(false);
-        self.status.set_text("Применяем…");
+        self.status.set_text(t("Применяем…", "Applying…"));
         self.status.set_visible(true);
         let parameters = (self.state.borrow().revision, action, device, value).to_variant();
         let weak = Rc::downgrade(self);

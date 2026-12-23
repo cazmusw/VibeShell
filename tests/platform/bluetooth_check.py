@@ -6,6 +6,7 @@ import select
 import subprocess
 import time
 import tomllib
+from native_device_actions import Actions
 
 
 def run(args, env, children, ctl, wait, spawn):
@@ -56,27 +57,8 @@ def run(args, env, children, ctl, wait, spawn):
     assert not status()["available"]
     ctl("control-center")
     wait(lambda: dialog()["kind"] == "control-center" and dialog()["mapped"])
-    pointer = subprocess.Popen(
-        [args.pointer, "1280", "720"], env=env,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-    )
-    children.append(pointer)
-
-    def send(command):
-        pointer.stdin.write(command + "\n")
-        pointer.stdin.flush()
-        assert select.select([pointer.stdout], [], [], 3)[0]
-        assert pointer.stdout.readline().strip() == "ok"
-
-    def click(x, y):
-        send(f"move {x} {y}")
-        time.sleep(.12)
-        send("button 272 1")
-        time.sleep(.06)
-        send("button 272 0")
-
-    time.sleep(.4)
-    click(1040, 108)  # Bluetooth tile in the panel popover.
+    ui = Actions(env, wait)
+    ui.press("Bluetooth")
     wait(lambda: dialog()["kind"] == "bluetooth" and dialog()["mapped"])
     fixture = spawn(args.bluetooth_fixture)
     wait(lambda: status()["available"])
@@ -97,12 +79,12 @@ def run(args, env, children, ctl, wait, spawn):
 
     time.sleep(2.1)
     screenshot("preview-bluetooth-off.png")
-    click(659, 166)
+    ui.press(("Включить Bluetooth", "Turn on Bluetooth"))
     wait(lambda: primary()["powered"] and primary()["devices"][0]["connected"])
     assert status()["adapters"][1] == second
     time.sleep(2.1)
     fixture_call("SetExternalSearch", "b", "true")
-    click(793, 166)
+    ui.press(("Найти устройства", "Find devices"))
     wait(lambda: primary()["searching"] and len(primary()["devices"]) == 2)
     assert counters() == [1, 0, 1]
     assert data(fixture_call("LastTransport")) == "auto"
@@ -110,12 +92,12 @@ def run(args, env, children, ctl, wait, spawn):
     assert repeat.returncode and "already running" in repeat.stderr
     time.sleep(2.1)
     screenshot("preview-bluetooth.png")
-    click(793, 166)
+    ui.press(("Остановить поиск", "Stop discovery"))
     wait(lambda: not primary()["searching"] and counters() == [1, 1, 0])
     assert primary()["discovering"]
     time.sleep(2.1)
 
-    click(793, 166)
+    ui.press(("Найти устройства", "Find devices"))
     wait(lambda: primary()["searching"] and counters() == [2, 1, 1])
     ctl("dialog", "close")
     wait(lambda: not dialog()["mapped"])
@@ -134,6 +116,9 @@ def run(args, env, children, ctl, wait, spawn):
 
     keyboard_path = adapter + "/dev_00_11_22_33_44_66"
     keyboard_address = "00:11:22:33:44:66"
+
+    def key_action(ru, en):
+        ui.press((ru, en), within="Discovered Keyboard")
 
     def keyboard():
         return next((device for device in primary()["devices"]
@@ -186,7 +171,7 @@ def run(args, env, children, ctl, wait, spawn):
     ctl("bluetooth", "show", "HEADLESS-1")
     wait(lambda: dialog()["kind"] == "bluetooth" and dialog()["mapped"])
     time.sleep(.4)
-    click(823, 285)  # Сопрячь
+    key_action("Сопрячь", "Pair")
     wait(lambda: pairing_state() == [True, 1])
     ctl("dialog", "close")
     wait(lambda: not dialog()["mapped"] and pairing_state() == [False, 0])
@@ -196,20 +181,20 @@ def run(args, env, children, ctl, wait, spawn):
     ctl("bluetooth", "show", "HEADLESS-1")
     wait(lambda: dialog()["kind"] == "bluetooth" and dialog()["mapped"])
     time.sleep(.4)
-    click(823, 285)  # Сопрячь
+    key_action("Сопрячь", "Pair")
     wait(lambda: pairing_state() == [True, 1])
     time.sleep(.6)
-    click(707, 273)  # Отклонить
+    ui.press(("Отклонить", "Reject"))
     wait(lambda: pairing_state() == [False, 0])
     assert device_counters() == [4, 2, 4, 0, 2, 2, 0, 0, 0, 0]
     assert not keyboard()["paired"]
 
     time.sleep(.4)
-    click(823, 285)  # Сопрячь
+    key_action("Сопрячь", "Pair")
     wait(lambda: pairing_state() == [True, 1])
     time.sleep(.6)
     screenshot("preview-bluetooth-pairing.png")
-    click(804, 273)  # Подтвердить
+    ui.press(("Подтвердить", "Confirm"))
     wait(lambda: keyboard().get("paired") and pairing_state() == [False, 0])
     assert not keyboard()["connected"]
     trusted = bus_call("org.bluez", keyboard_path, "org.freedesktop.DBus.Properties", "Get",
@@ -228,21 +213,21 @@ def run(args, env, children, ctl, wait, spawn):
     assert stalled.returncode and "still did not connect" in stalled.stderr, stalled.stderr
     assert not keyboard()["connected"]
     time.sleep(.3)
-    click(723, 285)  # Подключить
+    key_action("Подключить", "Connect")
     wait(lambda: keyboard().get("connected"))
     time.sleep(.3)
-    click(723, 236)  # Отключить, the connected keyboard sorts first
+    key_action("Отключить", "Disconnect")
     wait(lambda: not keyboard().get("connected"))
     time.sleep(.3)
-    click(823, 285)  # Удалить
+    key_action("Удалить", "Remove")
     time.sleep(.3)
     assert keyboard().get("paired") and device_counters()[8] == 0
     screenshot("preview-bluetooth-remove.png")
-    click(737, 273)  # Отмена
+    ui.press(("Отмена", "Cancel"))
     time.sleep(.3)
-    click(823, 285)  # Удалить
+    key_action("Удалить", "Remove")
     time.sleep(.3)
-    click(822, 273)  # Удалить in confirmation
+    ui.press(("Удалить", "Remove"))
     wait(lambda: not keyboard())
     assert device_counters() == [5, 3, 5, 1, 2, 2, 2, 2, 1, 0]
     ctl("dialog", "close")
@@ -262,46 +247,42 @@ def run(args, env, children, ctl, wait, spawn):
     assert refused.returncode and "restarted" in refused.stderr
     action("SetBluetoothPower", "ssb", resumed["owner"], adapter, "true")
     time.sleep(2.2)
-    click(764, 108)  # Поиск колонок
+    ui.press(("Поиск колонок", "Find speakers"))
     wait(lambda: any(device["name"] == "Fixture Bluetooth Speaker"
                     for device in primary()["devices"]), seconds=4)
     assert data(fixture_call("LastTransport")) == "bredr"
     action("StopBluetoothScan", "ss", resumed["owner"], adapter)
     time.sleep(.4)
-    subprocess.run([args.wtype, "-s", "100", "-k", "Escape"], env=env, check=True, timeout=5)
+    ctl("dialog", "close")
     wait(lambda: not dialog()["mapped"])
 
     # Use the first panel button on the private output, then toggle the fixture radio.
     order = tomllib.loads(ctl("config", "get").stdout)["panel"]["order"]
     ctl("config", "set", f"panel.order={json.dumps(['bluetooth', *order])}")
     time.sleep(.3)
-    click(16, 16)
+    ui.press("Bluetooth", app="org.mosaic.Shell1")
     wait(lambda: dialog()["mapped"] and dialog()["kind"] == "bluetooth")
     time.sleep(.45)
     screenshot("preview-bluetooth-panel.png")
     assert primary()["powered"]
-    # The compact Connect action continues only after explicit pairing confirmation.
-    click(238, 207)
+    # Pairing, confirmation and connecting remain distinct commands on the native page.
+    key_action("Сопрячь", "Pair")
     wait(lambda: pairing_state() == [True, 1])
     time.sleep(.65)
     screenshot("preview-bluetooth-connect.png")
-    click(235, 228)
+    ui.press(("Подтвердить", "Confirm"))
+    wait(lambda: keyboard().get("paired") and not keyboard().get("connected"))
+    key_action("Подключить", "Connect")
     wait(lambda: keyboard().get("paired") and keyboard().get("connected"))
     time.sleep(.5)
-    click(272, 54)
+    ui.press(("Выключить Bluetooth", "Turn off Bluetooth"))
     wait(lambda: not primary()["powered"])
-    # The menu resizes when the radio is off. Re-enter the switch on its new surface.
-    send("move 120 55")
-    time.sleep(.5)
-    click(285, 55)
+    ui.press(("Включить Bluetooth", "Turn on Bluetooth"))
     wait(lambda: primary()["powered"])
     ctl("dialog", "close")
     wait(lambda: not dialog()["mapped"])
     ctl("config", "set", f"panel.order={json.dumps(order)}")
 
-    pointer.stdin.write("quit\n")
-    pointer.stdin.flush()
-    assert pointer.wait(timeout=3) == 0
     result = {
         "passed": True, "panel_radio_toggle": True, "opens_from_control_center": True, "opens_from_cli": True,
         "adapter_inventory": True, "zero_battery": True, "gtk_adapter_power": True,
@@ -317,7 +298,7 @@ def run(args, env, children, ctl, wait, spawn):
         "pairing_cancelled_when_requester_leaves": True,
         "gtk_rejection_and_pane_close_cancellation": True,
         "gtk_pairing_without_auto_connect_or_trust": True,
-        "compact_connect_after_pairing_confirmation": True,
+        "native_explicit_connect_after_pairing_confirmation": True,
         "gtk_connect_disconnect_and_confirm_removal": True,
         "concurrent_reconnect_confirmed": True, "stalled_reconnect_times_out": True,
         "opt_in_pairing_enabled": True, "incoming_agent_request_rejected": True,

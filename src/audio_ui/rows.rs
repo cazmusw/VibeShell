@@ -1,4 +1,5 @@
 use super::*;
+use crate::device_settings::{device_format, t};
 
 pub(super) struct StreamRow {
     index: u32,
@@ -65,7 +66,7 @@ impl AudioPane {
                 items.push((
                     "card-profile",
                     card.name.as_str(),
-                    format!("Профиль · {}", card.description),
+                    device_format!("Профиль · {}", "Profile · {}", card.description),
                     card.profiles.as_slice(),
                     card.active_profile.as_str(),
                 ));
@@ -74,13 +75,13 @@ impl AudioPane {
         for (action, title, devices, active) in [
             (
                 "sink-port",
-                "Порт выхода",
+                t("Порт выхода", "Output port"),
                 state.sinks.as_slice(),
                 &state.default_sink,
             ),
             (
                 "source-port",
-                "Порт входа",
+                t("Порт входа", "Input port"),
                 state.sources.as_slice(),
                 &state.default_source,
             ),
@@ -182,7 +183,7 @@ impl HardwareRow {
                 if choice.available {
                     choice.description.clone()
                 } else {
-                    format!("{} (недоступен)", choice.description)
+                    device_format!("{} (недоступен)", "{} (unavailable)", choice.description)
                 }
             })
             .collect();
@@ -228,9 +229,9 @@ impl StreamRow {
         widget.append(&output);
 
         let level = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-        let volume = AudioPane::volume_scale("Громкость приложения");
+        let volume = AudioPane::volume_scale(t("Громкость приложения", "Application volume"));
         level.append(&volume);
-        let mute = gtk::CheckButton::with_label("Без звука");
+        let mute = gtk::CheckButton::with_label(t("Без звука", "Mute"));
         level.append(&mute);
         widget.append(&level);
 
@@ -280,7 +281,7 @@ impl StreamRow {
 
     fn sync(&self, stream: &Playback, sinks: &[Device], volume_pending: bool) {
         let label = match (stream.application.as_str(), stream.media.as_str()) {
-            ("", "") => format!("Поток {}", stream.index),
+            ("", "") => device_format!("Поток {}", "Stream {}", stream.index),
             (app, "") | ("", app) => app.to_owned(),
             (app, media) if app == media => app.to_owned(),
             (app, media) => format!("{app} — {media}"),
@@ -289,16 +290,19 @@ impl StreamRow {
             self.title.set_label(&label);
             self.title.set_tooltip_text(Some(&label));
             self.output
-                .update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Выход — {label}"
+                .update_property(&[gtk::accessible::Property::Label(&device_format!(
+                    "Выход — {label}",
+                    "Output · {label}"
                 ))]);
             self.volume
-                .update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Громкость — {label}"
+                .update_property(&[gtk::accessible::Property::Label(&device_format!(
+                    "Громкость — {label}",
+                    "Volume · {label}"
                 ))]);
             self.mute
-                .update_property(&[gtk::accessible::Property::Label(&format!(
-                    "Без звука — {label}"
+                .update_property(&[gtk::accessible::Property::Label(&device_format!(
+                    "Без звука — {label}",
+                    "Mute · {label}"
                 ))]);
         }
         AudioPane::sync_dropdown(&self.output, sinks, &stream.output);

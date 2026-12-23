@@ -291,7 +291,7 @@ window.dialog.message button:disabled {
 }
 .mosaic-files .files-dashboard-card:hover { background: var(--files-hover); }
 .mosaic-files .files-dashboard-card .files-dashboard-open {
-    padding: var(--files-s4);
+    padding: var(--files-s2) var(--files-s3);
     border-radius: var(--files-card-radius);
 }
 .mosaic-files .files-dashboard-card .files-dashboard-open:not(:active):hover { background: transparent; }
@@ -351,6 +351,9 @@ window.dialog.message button:disabled {
     background: var(--files-hover);
     color: var(--files-text);
 }
+/* Enlarge the actual GTK row, not just its label or the painted highlight.
+   The target spans all columns, including whitespace beyond the last value. */
+.mosaic-files .files-list > listview > row { min-height: 42px; }
 .mosaic-files .files-list > listview > row > cell {
     padding: var(--files-step) var(--files-s2);
     border: 0;
@@ -364,13 +367,18 @@ window.dialog.message button:disabled {
 .mosaic-files .files-list > listview > row:hover, .mosaic-files .files-grid > child:hover {
     background: var(--files-hover);
 }
+/* GTK marks intersecting virtual rows ACTIVE as its native rubber band moves.
+   SELECTED is committed on release. Style both without intercepting drag,
+   autoscroll, modifier keys, file transfer or keyboard selection. */
+.mosaic-files .files-list > listview > row:active, .mosaic-files .files-grid > child:active,
 .mosaic-files .files-list > listview > row:selected, .mosaic-files .files-grid > child:selected {
     background: var(--files-selected);
     color: var(--files-text);
     border-color: var(--files-accent);
 }
 .mosaic-files .files-list .files-detail { color: var(--files-muted); }
-.mosaic-files .files-list row:hover .files-detail, .mosaic-files .files-list row:selected .files-detail {
+.mosaic-files .files-list row:hover .files-detail, .mosaic-files .files-list row:active .files-detail,
+.mosaic-files .files-list row:selected .files-detail {
     color: var(--files-interactive-muted);
 }
 .mosaic-files .files-grid { padding: var(--files-s2); }

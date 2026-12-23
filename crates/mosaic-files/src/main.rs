@@ -16,6 +16,7 @@ mod live_labels;
 mod photos;
 mod system_search;
 mod tab;
+mod user_folders;
 mod virtual_pages;
 
 use browser::{Browser, PLACES_WIDTH, settings_button};

@@ -115,6 +115,7 @@ let
   } ''
     mkdir -p $out
     python3 ${src}/tests/platform/vertical.py \
+      --atspi-registry ${pkgs.at-spi2-core}/libexec/at-spi2-registryd \
       --labwc ${headlessLabwc}/bin/labwc \
       --shell ${tools}/bin/mosaic-shell --services ${tools}/bin/mosaic-services \
       --session ${tools}/bin/mosaic-session --ctl ${tools}/bin/shellctl \
@@ -131,6 +132,7 @@ let
   } ''
     mkdir -p $out
     python3 ${src}/tests/platform/vertical.py \
+      --atspi-registry ${pkgs.at-spi2-core}/libexec/at-spi2-registryd \
       --labwc ${headlessLabwc}/bin/labwc \
       --shell ${tools}/bin/mosaic-shell --services ${tools}/bin/mosaic-services \
       --ctl ${tools}/bin/shellctl --probe ${layerProbe}/bin/layer-smoke \
@@ -142,11 +144,13 @@ let
   notificationHistoryCheck = desktopBusCheck "notification-history";
   sessionActionsCheck = desktopBusCheck "session-actions";
   audioCheck = pkgs.runCommand "mosaic-audio-and-interrupt" {
-    nativeBuildInputs = [ pkgs.python3 pkgs.dbus pkgs.systemd ];
+    nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) pkgs.gobject-introspection pkgs.dbus pkgs.systemd ];
+    buildInputs = [ pkgs.glib ];
     FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
   } ''
     mkdir -p $out
     python3 ${src}/tests/platform/vertical.py \
+      --atspi-registry ${pkgs.at-spi2-core}/libexec/at-spi2-registryd \
       --labwc ${headlessLabwc}/bin/labwc \
       --shell ${tools}/bin/mosaic-shell --services ${tools}/bin/mosaic-services \
       --session ${tools}/bin/mosaic-session --ctl ${tools}/bin/shellctl \
@@ -156,11 +160,13 @@ let
       --interrupt-session --grim ${pkgs.grim}/bin/grim --report $out/vertical.json
   '';
   systemCheck = kind: pkgs.runCommand "mosaic-${kind}" {
-    nativeBuildInputs = [ pkgs.python3 pkgs.dbus pkgs.systemd ];
+    nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pygobject3 ])) pkgs.gobject-introspection pkgs.dbus pkgs.systemd ];
+    buildInputs = [ pkgs.glib ];
     FONTCONFIG_FILE = pkgs.makeFontsConf { fontDirectories = [ pkgs.dejavu_fonts ]; };
   } ''
     mkdir -p $out
     python3 ${src}/tests/platform/vertical.py \
+      --atspi-registry ${pkgs.at-spi2-core}/libexec/at-spi2-registryd \
       --labwc ${headlessLabwc}/bin/labwc \
       --shell ${tools}/bin/mosaic-shell --services ${tools}/bin/mosaic-services \
       --session ${tools}/bin/mosaic-session --ctl ${tools}/bin/shellctl \

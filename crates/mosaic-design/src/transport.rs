@@ -33,6 +33,7 @@ fn refresh(bus: &gio::DBusConnection, state: &Rc<Design>, generation: &Rc<Cell<u
             && version == generation.get()
             && let Some(s) = state.upgrade()
         {
+            s.online.set(true);
             s.receive(&reply);
         }
     });
@@ -47,11 +48,11 @@ fn accent(payload: &glib::Variant) -> Option<String> {
     let [r, g, b] = rgb.map(|n| (255.0 * n).round() as u8);
     Some(format!("#{r:02X}{g:02X}{b:02X}"))
 }
-pub(super) fn connect(app: &gtk::Application, state: &Rc<Design>) {
+pub(super) fn connect(state: &Rc<Design>) -> Rc<RefCell<Vec<gio::SignalSubscription>>> {
     let subs = Rc::new(RefCell::new(Vec::new()));
     let guards = subs.clone();
     let state = state.clone();
-    app.connect_shutdown(move |_| guards.borrow_mut().clear());
+
     glib::spawn_future_local(async move {
         let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
             return;
@@ -68,6 +69,7 @@ pub(super) fn connect(app: &gtk::Application, state: &Rc<Design>) {
             gio::DBusSignalFlags::NONE,
             move |signal| {
                 g.set(g.get().wrapping_add(1));
+                s.online.set(true);
                 s.receive(signal.parameters);
             },
         );
@@ -103,6 +105,7 @@ pub(super) fn connect(app: &gtk::Application, state: &Rc<Design>) {
             gio::DBusSignalFlags::NONE,
             move |signal| {
                 g.set(g.get().wrapping_add(1));
+                s.online.set(false);
                 if signal
                     .parameters
                     .get::<(String, String, String)>()
@@ -111,6 +114,8 @@ pub(super) fn connect(app: &gtk::Application, state: &Rc<Design>) {
                     refresh(signal.connection, &s, &g);
                     owner_gen.set(owner_gen.get().wrapping_add(1));
                     refresh_wallpaper(signal.connection, &s, &owner_gen);
+                } else {
+                    super::config_watch::reload(&s);
                 }
             },
         );
@@ -155,6 +160,7 @@ pub(super) fn connect(app: &gtk::Application, state: &Rc<Design>) {
             state.apply();
         }
     });
+    guards
 }
 
 fn refresh_wallpaper(bus: &gio::DBusConnection, state: &Rc<Design>, generation: &Rc<Cell<u64>>) {

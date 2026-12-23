@@ -4,13 +4,17 @@ use crate::wallpaper::{
     engine::{ProjectKind, load_project},
     tr,
 };
-impl Wallpapers {
-    pub(crate) fn preview_external(self: &Rc<Self>, monitor: &gdk::Monitor, path: PathBuf) {
+impl Editor {
+    pub(super) fn preview_external(self: &Rc<Self>, monitor: &gdk::Monitor, path: PathBuf) {
         let Some(connector) = monitor.connector().map(|n| n.to_string()) else {
             return;
         };
-        let window = gtk::ApplicationWindow::builder()
-            .application(&self.app)
+        let Some(parent) = self.parent.upgrade() else {
+            return;
+        };
+        let window = gtk::Window::builder()
+            .transient_for(&parent)
+            .destroy_with_parent(true)
             .title(tr("Предпросмотр обоев", "Wallpaper preview"))
             .default_width(650)
             .default_height(440)
@@ -62,8 +66,10 @@ impl Wallpapers {
             }
         });
         window.connect_destroy({
+            let editor = self.clone();
             let preview = preview.clone();
             move |_| {
+                let _ = &editor;
                 preview.set_source(None);
             }
         });
@@ -129,13 +135,13 @@ impl Wallpapers {
             let Some(state) = weak.upgrade() else {
                 return;
             };
-            let mut value = state
-                .settings
-                .borrow()
-                .outputs
-                .get(&connector)
-                .cloned()
-                .unwrap_or_default();
+            let mut value = match Settings::load(&state.path) {
+                Ok(cfg) => cfg.outputs.get(&connector).cloned().unwrap_or_default(),
+                Err(error) => {
+                    status.set_text(&error.to_string());
+                    return;
+                }
+            };
             value.video = is_video(&path).then(|| path.clone());
             value.image = (!is_video(&path)).then_some(path);
             preview.set_color(value.color);
@@ -171,12 +177,7 @@ impl Wallpapers {
                 let Some(state) = weak.upgrade() else {
                     return;
                 };
-                if !state
-                    .monitors
-                    .borrow()
-                    .iter()
-                    .any(|m| m.connector().as_deref() == Some(connector.as_str()))
-                {
+                if state.attached(&connector).is_none() {
                     status.set_text(tr("Монитор отключён", "Display disconnected"));
                     return;
                 }
@@ -189,7 +190,7 @@ impl Wallpapers {
                     window.clone(),
                 );
                 glib::spawn_future_local(async move {
-                    match state.save(connector, Some(value)).await {
+                    match state.save_targets(vec![connector], Some(value)).await {
                         Ok(()) => {
                             if let Some(w) = window.upgrade() {
                                 w.close();

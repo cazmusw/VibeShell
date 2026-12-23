@@ -8,16 +8,6 @@ impl Browser {
                 browser.refresh_folder_sizes();
             }
         });
-        let browser = Rc::downgrade(self);
-        glib::timeout_add_local(folder_sizes::REFRESH_INTERVAL, move || {
-            let Some(browser) = browser.upgrade() else {
-                return glib::ControlFlow::Break;
-            };
-            if !browser.folder_sizes.busy() {
-                browser.refresh_folder_sizes();
-            }
-            glib::ControlFlow::Continue
-        });
     }
 
     pub(crate) fn refresh_folder_sizes(&self) {

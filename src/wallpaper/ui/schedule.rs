@@ -156,6 +156,8 @@ mod smoke {
         let c = glib::MainContext::default();
         let bus = c.block_on(zbus::Connection::session()).unwrap();
         let shells = Wallpapers::new(&app, bus);
+        let parent = gtk::Window::builder().application(&app).build();
+        let client = super::super::settings_editor::Editor::new(&parent);
         let list = gdk::Display::default().unwrap().monitors();
         let output = list.item(0).and_downcast::<gdk::Monitor>().unwrap();
         let name = output.connector().unwrap().to_string();
@@ -183,7 +185,7 @@ mod smoke {
                 playlist: editor.get(),
                 ..Default::default()
             };
-            c.block_on(shells.save_targets(vec![name.clone()], Some(v)))
+            c.block_on(client.save_targets(vec![name.clone()], Some(v)))
                 .unwrap();
             wait(|| {
                 shells
@@ -235,7 +237,7 @@ mod smoke {
             evening_minute: 1,
         };
         assert!(
-            c.block_on(shells.save_targets(
+            c.block_on(client.save_targets(
                 vec![name.clone()],
                 Some(Preference {
                     playlist: cfg,

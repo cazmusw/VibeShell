@@ -244,7 +244,15 @@ impl Center {
                     Box::new(move |v| {
                         let s = v.as_str().unwrap_or("");
                         caption.set_text(if s.is_empty() { default } else { s });
-                        if let Ok(c) = gdk::RGBA::parse(if s.is_empty() { "#91b5ff" } else { s }) {
+                        let role = match f.key {
+                            "panel.background_color" => mosaic_design::Swatch::Panel,
+                            "dock.background_color" => mosaic_design::Swatch::Dock,
+                            _ => mosaic_design::Swatch::Accent,
+                        };
+                        if let Some(c) = gdk::RGBA::parse(s)
+                            .ok()
+                            .or_else(|| mosaic_design::swatch(role))
+                        {
                             x.set_rgba(&c);
                         }
                     }),

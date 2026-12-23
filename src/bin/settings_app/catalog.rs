@@ -125,6 +125,46 @@ pub const CATEGORIES: &[Category] = &[
 ];
 pub const PAGES: &[Page] = &[
     Page {
+        category: "system",
+        id: "control-center",
+        name: Text("Центр управления", "Control center"),
+        desc: Text(
+            "Быстрые действия и настройки устройств",
+            "Quick actions and device settings",
+        ),
+        words: "quick settings быстрые",
+    },
+    Page {
+        category: "system",
+        id: "brightness",
+        name: Text("Яркость", "Brightness"),
+        desc: Text(
+            "Подсветка подключённых экранов",
+            "Connected display backlights",
+        ),
+        words: "яркость экран backlight monitor",
+    },
+    Page {
+        category: "system",
+        id: "temperatures",
+        name: Text("Температуры", "Temperatures"),
+        desc: Text(
+            "Показания датчиков и история CPU",
+            "Hardware sensors and CPU history",
+        ),
+        words: "температура датчики cpu thermal sensor",
+    },
+    Page {
+        category: "system",
+        id: "media",
+        name: Text("Медиа", "Media"),
+        desc: Text(
+            "Проигрыватели и управление воспроизведением",
+            "Media players and playback controls",
+        ),
+        words: "музыка mpris проигрыватель music",
+    },
+    Page {
         category: "apps",
         id: "archive",
         name: Text("Архиватор", "Archive Manager"),

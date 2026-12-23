@@ -1,9 +1,9 @@
 """Find notification backgrounds in a fixture frame instead of hard-coding button positions."""
 import subprocess
 
-DARK_CARD = (27, 37, 50)
-LIGHT_CARD = (240, 243, 248)
-LIGHT_FOCUS = (0, 81, 169)
+DARK_CARD = (40, 43, 51)
+LIGHT_CARD = (255, 255, 255)
+LIGHT_FOCUS = (13, 51, 104)
 
 
 def ppm(args, env, geometry):
@@ -22,7 +22,7 @@ def cards(args, env, geometry, color):
     width, height, pixels = ppm(args, env, geometry)
     rgb = bytes(color)
     result = []
-    top = None
+    top = last = None
     left, right = width, 0
     for row in range(height + 1):
         start = row * width * 3
@@ -32,10 +32,15 @@ def cards(args, env, geometry, color):
             indices = [i // 3 for i in range(0, len(line), 3) if line[i:i + 3] == rgb]
             if indices:
                 top = row if top is None else top
+                last = row
                 left, right = min(left, indices[0]), max(right, indices[-1] + 1)
                 continue
-        if top is not None and row - top >= 48:
-            result.append((x + left, y + top, right - left, row - top))
+        # A one-pixel internal action border is not the end of the card.
+        # Distinct cards still have the real layout's wider inter-card gap.
+        if top is not None and row < height and row - last <= 2:
+            continue
+        if top is not None and last - top + 1 >= 48:
+            result.append((x + left, y + top, right - left, last - top + 1))
         top = None
         left, right = width, 0
     return result

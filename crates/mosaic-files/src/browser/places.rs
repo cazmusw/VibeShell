@@ -53,9 +53,8 @@ impl Browser {
             &Page::Home.location(),
             Kind::Location,
         );
-        if let Some(path) = glib::user_special_dir(glib::UserDirectory::Pictures)
-            .filter(|p| p.is_absolute() && p != &glib::home_dir())
-        {
+        crate::user_folders::prepare();
+        if let Some(path) = crate::user_folders::location(glib::UserDirectory::Pictures) {
             // XDG may point to a not-yet-created directory or a disconnected home mount.
             let slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
             places.append(&slot);
@@ -63,6 +62,7 @@ impl Browser {
             let sidebar = sidebar.clone();
             let file = gio::File::for_path(path);
             glib::spawn_future_local(async move {
+                crate::user_folders::when_ready().await;
                 let info = file
                     .query_info_future(
                         "standard::type",
@@ -125,7 +125,7 @@ impl Browser {
                 "folder-videos-symbolic",
             ),
         ] {
-            if let Some(path) = glib::user_special_dir(dir).filter(|path| path.is_absolute())
+            if let Some(path) = crate::user_folders::location(dir)
                 && let file = gio::File::for_path(path)
                 && seen.insert(file.uri())
             {

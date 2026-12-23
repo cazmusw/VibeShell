@@ -1,3 +1,4 @@
+use crate::device_settings::t;
 mod artwork;
 mod transport;
 
@@ -15,8 +16,7 @@ const COVER_ICON: &str = "audio-x-generic-symbolic";
 
 pub struct MediaPane {
     pub widget: gtk::Box,
-    pub selector: gtk::DropDown,
-    compact: bool,
+    selector: gtk::DropDown,
     names: gtk::StringList,
     details: gtk::Box,
     cover: gtk::Image,
@@ -40,50 +40,36 @@ pub struct MediaPane {
 
 impl MediaPane {
     pub fn new() -> Rc<Self> {
-        Self::build(false)
-    }
-
-    pub fn compact() -> Rc<Self> {
-        Self::build(true)
-    }
-
-    fn build(compact: bool) -> Rc<Self> {
-        let widget = gtk::Box::new(gtk::Orientation::Vertical, if compact { 3 } else { 14 });
-        if !compact {
-            widget.set_margin_top(16);
-            widget.set_margin_bottom(16);
-            widget.set_margin_start(20);
-            widget.set_margin_end(20);
-        }
+        let widget = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let names = gtk::StringList::new(&[]);
         let selector = gtk::DropDown::new(Some(names.clone()), None::<gtk::Expression>);
-        selector.update_property(&[gtk::accessible::Property::Label("Медиаплеер")]);
+        selector.update_property(&[gtk::accessible::Property::Label(t(
+            "Медиаплеер",
+            "Media player",
+        ))]);
         selector.set_sensitive(false);
-        if !compact {
-            widget.append(&selector);
-        }
+        widget.append(&selector);
 
         let details = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        details.add_css_class("mosaic-card");
         details.set_visible(false);
         let track = gtk::Box::new(gtk::Orientation::Horizontal, 14);
         let cover = gtk::Image::from_icon_name(COVER_ICON);
         cover.set_pixel_size(72);
-        if !compact {
-            track.append(&cover);
-        }
+        track.append(&cover);
         let labels = gtk::Box::new(gtk::Orientation::Vertical, 4);
         labels.set_hexpand(true);
         labels.set_valign(gtk::Align::Center);
         let title = gtk::Label::new(None);
-        title.add_css_class("heading");
+        title.add_css_class("mosaic-section-title");
         let artist = gtk::Label::new(None);
-        artist.add_css_class("dim-label");
+        artist.add_css_class("mosaic-muted");
         for label in [&title, &artist] {
             label.set_xalign(0.);
-            label.set_wrap(!compact);
-            label.set_lines(if compact { 1 } else { 2 });
+            label.set_wrap(true);
+            label.set_lines(2);
             label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            label.set_max_width_chars(if compact { 12 } else { 36 });
+            label.set_max_width_chars(36);
             labels.append(label);
         }
         track.append(&labels);
@@ -91,32 +77,28 @@ impl MediaPane {
 
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         controls.set_halign(gtk::Align::Center);
-        let previous = button("media-skip-backward-symbolic", "Предыдущий трек");
-        let playback = button("media-playback-start-symbolic", "Воспроизвести");
-        let next = button("media-skip-forward-symbolic", "Следующий трек");
-        if compact {
-            details.set_orientation(gtk::Orientation::Horizontal);
-            details.set_spacing(4);
-            controls.set_spacing(2);
-            controls.set_valign(gtk::Align::Center);
-        } else {
-            controls.append(&previous);
-        }
+        let previous = button(
+            "media-skip-backward-symbolic",
+            t("Предыдущий трек", "Previous track"),
+        );
+        let playback = button("media-playback-start-symbolic", t("Воспроизвести", "Play"));
+        let next = button(
+            "media-skip-forward-symbolic",
+            t("Следующий трек", "Next track"),
+        );
+        controls.append(&previous);
         controls.append(&playback);
         controls.append(&next);
         details.append(&controls);
         widget.append(&details);
-        let status = gtk::Label::new(Some("Поиск медиаплееров…"));
+        let status = gtk::Label::new(Some(t("Поиск медиаплееров…", "Looking for media players…")));
         status.set_xalign(0.);
         status.set_wrap(true);
-        if compact {
-            status.add_css_class("shell-style-muted");
-        }
+        status.add_css_class("mosaic-muted");
         widget.append(&status);
 
         let pane = Rc::new(Self {
             widget,
-            compact,
             selector,
             names,
             details,
@@ -178,12 +160,12 @@ impl MediaPane {
         self.details.set_visible(player.is_some());
         self.selector.set_visible(player.is_some());
         let Some(player) = player else {
-            self.set_status("Медиаплееры не найдены");
+            self.set_status(t("Медиаплееры не найдены", "No media players found"));
             self.set_artwork(None);
             return;
         };
         let title = if player.title.is_empty() {
-            "Трек не выбран"
+            t("Трек не выбран", "No track selected")
         } else {
             &player.title
         };
@@ -191,9 +173,9 @@ impl MediaPane {
         self.artist.set_text(&player.artist);
         self.artist.set_visible(!player.artist.is_empty());
         let (icon, label) = if player.playing {
-            ("media-playback-pause-symbolic", "Пауза")
+            ("media-playback-pause-symbolic", t("Пауза", "Pause"))
         } else {
-            ("media-playback-start-symbolic", "Воспроизвести")
+            ("media-playback-start-symbolic", t("Воспроизвести", "Play"))
         };
         self.playback.set_icon_name(icon);
         self.playback.set_tooltip_text(Some(label));
@@ -207,9 +189,6 @@ impl MediaPane {
             widget.set_sensitive(player.allows(action));
         }
         self.set_status("");
-        if self.compact {
-            return;
-        }
         self.set_artwork(player.art.map(|path| Artwork {
             path,
             owner: player.owner,

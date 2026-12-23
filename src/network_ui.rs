@@ -1,3 +1,4 @@
+use crate::device_settings::t;
 mod operation;
 mod presentation;
 mod requests;
@@ -19,10 +20,8 @@ use std::{
 };
 
 pub struct WifiPane {
-    compact: bool,
-    pub(crate) power: gtk::Switch,
+    power: gtk::Switch,
     switching: Cell<bool>,
-    results_scroll: gtk::ScrolledWindow,
     widget: gtk::Box,
     status: gtk::Label,
     adapters: gtk::DropDown,
@@ -44,19 +43,7 @@ pub struct WifiPane {
 
 impl WifiPane {
     pub fn new() -> Rc<Self> {
-        Self::build(false)
-    }
-
-    pub fn menu() -> Rc<Self> {
-        Self::build(true)
-    }
-
-    fn build(compact: bool) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        widget.set_margin_top(16);
-        widget.set_margin_bottom(16);
-        widget.set_margin_start(20);
-        widget.set_margin_end(20);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let networks = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let stack = gtk::Stack::new();
@@ -66,39 +53,50 @@ impl WifiPane {
         power.set_sensitive(false);
         power.set_valign(gtk::Align::Center);
         power.set_tooltip_text(Some("Wi-Fi"));
-        if compact {
-            widget.append(&crate::shell_style::radio_header(
-                "Беспроводная сеть",
-                &power,
-            ));
-        }
+        let wireless = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        wireless.add_css_class("mosaic-card");
+        let caption = gtk::Label::new(Some(t("Беспроводная сеть", "Wireless network")));
+        caption.set_hexpand(true);
+        caption.set_xalign(0.);
+        caption.set_wrap(true);
+        caption.add_css_class("mosaic-section-title");
+        power.update_property(&[gtk::accessible::Property::Label(t(
+            "Беспроводная сеть",
+            "Wireless network",
+        ))]);
+        wireless.append(&caption);
+        wireless.append(&power);
+        widget.append(&wireless);
         widget.append(&stack);
         let adapters = gtk::DropDown::from_strings(&[]);
         adapters.set_hexpand(true);
-        adapters.update_property(&[gtk::accessible::Property::Label("Адаптер Wi-Fi")]);
-        let scan = gtk::Button::with_label("Обновить");
+        adapters.update_property(&[gtk::accessible::Property::Label(t(
+            "Адаптер Wi-Fi",
+            "Wi-Fi adapter",
+        ))]);
+        let scan = gtk::Button::with_label(t("Обновить", "Refresh"));
         scan.set_sensitive(false);
-        let profiles_button = gtk::Button::with_label("Профили");
-        row.append(&adapters);
-        if !compact {
-            row.append(&profiles_button);
-        }
+        let profiles_button = gtk::Button::with_label(t("Профили", "Profiles"));
+        networks.append(&adapters);
+        row.append(&profiles_button);
         row.append(&scan);
         networks.append(&row);
 
-        let status = gtk::Label::new(Some("Загрузка…"));
+        let status = gtk::Label::new(Some(t("Загрузка…", "Loading…")));
+        status.add_css_class("mosaic-muted");
         status.set_xalign(0.);
         status.set_wrap(true);
         networks.append(&status);
         let offer_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        offer_box.add_css_class("mosaic-card");
         offer_box.set_visible(false);
         let offer_title = gtk::Label::new(None);
         offer_title.set_wrap(true);
         offer_title.set_xalign(0.);
         offer_box.append(&offer_title);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let confirm = gtk::Button::with_label("Создать профиль");
-        let cancel = gtk::Button::with_label("Отмена");
+        let confirm = gtk::Button::with_label(t("Создать профиль", "Create profile"));
+        let cancel = gtk::Button::with_label(t("Отмена", "Cancel"));
         actions.append(&confirm);
         actions.append(&cancel);
         offer_box.append(&actions);
@@ -110,13 +108,12 @@ impl WifiPane {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&results)
             .build();
-        if compact {
-            scroll.set_max_content_height(245);
-            scroll.set_propagate_natural_height(true);
-        }
+        scroll.set_min_content_height(120);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_max_content_height(420);
         networks.append(&scroll);
 
-        let ethernet = gtk::Label::new(Some("Загрузка…"));
+        let ethernet = gtk::Label::new(Some(t("Загрузка…", "Loading…")));
         ethernet.set_xalign(0.);
         ethernet.set_wrap(true);
         let ethernet_scroll = gtk::ScrolledWindow::builder()
@@ -127,11 +124,9 @@ impl WifiPane {
             .build();
         let ethernet_section = gtk::Expander::new(Some("Ethernet"));
         ethernet_section.set_child(Some(&ethernet_scroll));
-        if !compact {
-            networks.append(&ethernet_section);
-        }
+        networks.append(&ethernet_section);
 
-        if !compact {
+        {
             let profiles = profiles::ProfilePane::new();
             stack.add_named(&profiles.widget, Some("profiles"));
             let weak_stack = stack.downgrade();
@@ -150,10 +145,8 @@ impl WifiPane {
         }
 
         let pane = Rc::new(Self {
-            compact,
             power,
             switching: Cell::new(false),
-            results_scroll: scroll,
             widget,
             status,
             adapters,

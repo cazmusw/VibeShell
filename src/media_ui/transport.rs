@@ -1,4 +1,5 @@
 use super::*;
+use crate::device_settings::t;
 
 impl MediaPane {
     pub(super) fn connect(self: &Rc<Self>) {
@@ -7,7 +8,7 @@ impl MediaPane {
             let result = gio::bus_get_future(gio::BusType::Session).await;
             let Some(pane) = weak.upgrade() else { return };
             let Ok(connection) = result else {
-                pane.set_status("Служба D-Bus недоступна");
+                pane.set_status(t("Служба D-Bus недоступна", "D-Bus service unavailable"));
                 return;
             };
             let weak = Rc::downgrade(&pane);
@@ -68,7 +69,10 @@ impl MediaPane {
             let error = snapshot.is_none();
             pane.receive(snapshot.unwrap_or_default());
             if error {
-                pane.set_status("Не удалось получить список медиаплееров");
+                pane.set_status(t(
+                    "Не удалось получить список медиаплееров",
+                    "Could not list media players",
+                ));
             }
             if pane.dirty.replace(false) {
                 pane.refresh();
@@ -137,7 +141,10 @@ impl MediaPane {
             let Some(pane) = weak.upgrade() else { return };
             pane.acting.set(false);
             if !succeeded {
-                pane.set_status("Медиаплеер не выполнил команду");
+                pane.set_status(t(
+                    "Медиаплеер не выполнил команду",
+                    "The media player did not complete the command",
+                ));
             }
             pane.refresh();
         });

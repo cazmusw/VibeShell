@@ -24,6 +24,7 @@ p.add_argument('--tray-external',action='store_true')
 p.add_argument('--overflow',action='store_true')
 p.add_argument('--calendar',action='store_true')
 p.add_argument('--control-center',action='store_true')
+p.add_argument('--atspi-registry', type=Path, help='Private registry executable for semantic GUI fixtures')
 p.add_argument('--notifications',action='store_true')
 p.add_argument('--notification-history',action='store_true')
 p.add_argument('--session-actions',action='store_true')
@@ -164,6 +165,10 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
     (root / 'empty').mkdir()
     env = fixture_environment(os.environ, root, a.fixture_bus_dir,
                               outputs=2 if (a.monitors or a.wallpaper) else 1)
+    if a.atspi_registry:
+        # Keep accessibility events off the login session's bus just like the test compositor.
+        env["AT_SPI_BUS_ADDRESS"] = env["DBUS_SESSION_BUS_ADDRESS"]
+        env["GTK_A11Y"] = "atspi"
     if a.files:
         env['PATH'] = f'{Path(a.files).parent}:{env["PATH"]}'
     if a.bluetooth_fixture:
@@ -200,6 +205,11 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
     def bus(name,path,interface,method):
         return subprocess.run(['busctl','--user','--timeout=2s','call',name,path,interface,method],env=env,capture_output=True,text=True,timeout=4)
     try:
+        if a.atspi_registry:
+            registry = spawn(a.atspi_registry)
+            wait(lambda: registry.poll() is None and
+                 'org.a11y.atspi.Registry' in bus('org.freedesktop.DBus','/org/freedesktop/DBus',
+                                                   'org.freedesktop.DBus','ListNames').stdout)
         log=(root/'labwc.log').open('w+');logs.append(log)
         compositor=subprocess.Popen([a.labwc,'--config-dir',str(cfg)],env=env,stdout=log,stderr=log);children.append(compositor)
         def compositor_ready():

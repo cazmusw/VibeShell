@@ -32,28 +32,6 @@ impl View {
             .map_err(|_| ApiError::InvalidArgument("invalid config patch".into()))?;
         self.commit(next)
     }
-    pub(super) fn change(self: &Rc<Self>, patch: &str) {
-        if self.syncing.get() {
-            return;
-        }
-        let revision = self.settings.borrow().revision;
-        if let Err(error) = self.patch(revision, patch) {
-            self.show_error(&error);
-            self.sync_preferences();
-            if let Some(prefs) = self.preferences.borrow().as_ref() {
-                prefs.error.set_text(&self.status_text.borrow());
-                prefs.error.set_visible(true);
-            }
-            if let Some(quick) = self.quick_appearance.borrow().as_ref() {
-                quick.error.set_text(&self.status_text.borrow());
-                quick.error.set_visible(true);
-            }
-            if let Some(prefs) = self.notification_preferences.borrow().as_ref() {
-                prefs.error.set_text(&self.status_text.borrow());
-                prefs.error.set_visible(true);
-            }
-        }
-    }
     pub(super) fn pin(self: &Rc<Self>, id: &str, pinned: bool) {
         let mut next = self.settings.borrow().clone();
         if pinned {

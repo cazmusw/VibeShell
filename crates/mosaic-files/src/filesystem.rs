@@ -41,10 +41,11 @@ impl FolderSize {
     pub fn update(&self, bytes: Option<u64>, text: &str) -> bool {
         use glib::subclass::prelude::ObjectSubclassIsExt;
         let changed = self.imp().bytes.replace(bytes) != bytes;
-        if self.text() != text {
+        let label_changed = self.text() != text;
+        if label_changed {
             self.set_text(text);
         }
-        changed
+        changed || label_changed
     }
 }
 

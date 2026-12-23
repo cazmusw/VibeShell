@@ -51,6 +51,7 @@ pub fn pick(offered: Option<Vec<Source>>) -> Result<Option<String>, Box<dyn std:
     if let Some(icons) = option_env!("MOSAIC_GTK_ICON_DIR") {
         gtk::IconTheme::for_display(&display).add_search_path(icons);
     }
+    let _theme = mosaic_design::attach_display(&display);
     let provider = gtk::CssProvider::new();
     provider.load_from_string(include_str!("../assets/share-picker.css"));
     gtk::style_context_add_provider_for_display(
@@ -84,7 +85,7 @@ pub fn pick(offered: Option<Vec<Source>>) -> Result<Option<String>, Box<dyn std:
         .decorated(false)
         .default_width(696)
         .default_height(500)
-        .css_classes(["share-picker"])
+        .css_classes(["share-picker", "mosaic-surface"])
         .build();
     if gtk4_layer_shell::is_supported() {
         dialog.init_layer_shell();

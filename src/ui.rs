@@ -1,10 +1,8 @@
 use crate::{
     desktop::{self, Application as Desktop, Window},
     ipc::{ApiError, Command, DialogInfo, Shared},
-    panel::{LayoutEdit, LayoutEditor},
-    settings::{self, DockEdge, IconFilter, PanelItem, Settings, SymbolicIconWeight, ThemeMode},
-    shell_style,
-    temperatures::{self, Kind as SensorKind, Reading, Snapshot as Temperatures},
+    settings::{self, DockEdge, PanelItem, Settings, SymbolicIconWeight, ThemeMode},
+    temperatures::{self, Kind as SensorKind, Snapshot as Temperatures},
     toplevel::Tracker,
 };
 use crate::{
@@ -39,28 +37,19 @@ mod icon_assets;
 mod launcher;
 mod outputs;
 mod preferences;
-mod preferences_state;
-mod quick_settings;
 mod runtime;
 mod state;
-mod status_popup;
 
 use app_catalog::{AppCatalog, AppEntry};
 use dialog_state::{DialogKind, ShellDialog};
 use dock_view::{CachedFrame, CardPreview, DockMenu, DockView, WindowCard, WindowCards};
 use icon_assets::{image, pixbuf_image};
-use preferences_state::{
-    Appearance, HOVER_EASINGS, HOVER_VALUES, ICON_FILTERS, NotificationPreferences, Preferences,
-    PreferencesSection, QuickAppearance, SYMBOLIC_WEIGHTS,
-};
 pub use runtime::run;
 
 struct View {
     outputs: state::OutputViews,
-    panes: state::DevicePanes,
     thermal: state::ThermalView,
     app: gtk::Application,
-    session_socket: Option<PathBuf>,
     publisher: config_bus::Publisher,
     appearance_css: gtk::CssProvider,
     appearance_style: RefCell<Option<(settings::Panel, settings::Dock, SymbolicIconWeight)>>,
@@ -80,12 +69,7 @@ struct View {
     preview_cache: RefCell<std::collections::VecDeque<CachedFrame>>,
     shared: Shared,
     pending: RefCell<Launches>,
-    preferences: RefCell<Option<Preferences>>,
-    quick_appearance: RefCell<Option<QuickAppearance>>,
-    status_popup: RefCell<Option<status_popup::StatusPopup>>,
-    notification_preferences: RefCell<Option<NotificationPreferences>>,
     dialog: RefCell<Option<ShellDialog>>,
-    syncing: Cell<bool>,
     dropping_file: Cell<bool>,
 }
 fn config_path() -> PathBuf {

@@ -5,7 +5,7 @@ pkgs.rustPlatform.buildRustPackage {
   # Python integration scripts are check inputs, not Rust compilation inputs.
   src = lib.cleanSourceWith {
     inherit src;
-    filter = path: type: !(lib.hasInfix "/tests/platform" path);
+    filter = path: _: !(lib.hasInfix "/tests/platform" path || lib.hasSuffix "/nix/platform-checks.nix" path);
   };
   cargoLock.lockFile = ../Cargo.lock;
   nativeBuildInputs = [ pkgs.rustfmt pkgs.clippy pkgs.pkg-config ];

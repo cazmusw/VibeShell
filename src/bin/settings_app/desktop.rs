@@ -26,7 +26,7 @@ fn installed(list: &str, id: &str) -> bool {
         .any(|token| token == id)
 }
 impl Center {
-    fn route_link(self: &Rc<Self>, id: &'static str) {
+    pub(super) fn route_link(self: &Rc<Self>, id: &'static str) {
         if let Some(p) = catalog::page(id) {
             self.link(id, self.tr(p.name), self.tr(p.desc), None);
         }

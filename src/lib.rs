@@ -22,6 +22,8 @@ mod desktop_icons;
 #[cfg(feature = "desktop")]
 pub mod desktop_layout;
 #[cfg(feature = "desktop")]
+pub mod device_settings;
+#[cfg(feature = "desktop")]
 pub mod dock;
 pub mod dock_icons;
 pub mod dock_preview;

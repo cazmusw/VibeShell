@@ -31,8 +31,7 @@ pub(super) fn user_folders(grid: &gtk::FlowBox, actions: &Actions) {
         (Videos, "Видео", "folder-videos-symbolic"),
     ] {
         // The XDG convention maps disabled directories to HOME. Never route six shortcuts there.
-        let path =
-            glib::user_special_dir(kind).filter(|p| p.is_absolute() && *p != glib::home_dir());
+        let path = crate::user_folders::location(kind);
         let target = path.as_ref().map(gio::File::for_path);
         let description = path
             .as_deref()
@@ -101,7 +100,7 @@ impl Card {
         show_pin: bool,
     ) -> Self {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-        row.set_height_request(76);
+        row.set_height_request(64);
         row.add_css_class("files-dashboard-card");
         let primary = gtk::Button::new();
         primary.add_css_class("flat");
@@ -112,7 +111,7 @@ impl Card {
             gtk::accessible::Property::Description(description),
         ]);
         let inner = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        image.set_pixel_size(44);
+        image.set_pixel_size(36);
         image.add_css_class("files-dashboard-icon");
         inner.append(&image);
         let detail = gtk::Box::new(gtk::Orientation::Vertical, 3);
@@ -192,6 +191,7 @@ impl Card {
         let subtitle = self.subtitle.downgrade();
         let row = self.row.downgrade();
         glib::spawn_future_local(async move {
+            crate::user_folders::when_ready().await;
             let found = file
                 .query_info_future(
                     "standard::type",

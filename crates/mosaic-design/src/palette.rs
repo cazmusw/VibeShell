@@ -76,7 +76,13 @@ fn blend(a: [u8; 3], b: [u8; 3], percent_b: u32) -> [u8; 3] {
 }
 /// Only backgrounds are translucent. Foreground colors stay fully opaque and meet
 /// the text contrast target on both an all-white and an all-black desktop backdrop.
-pub(super) fn css(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity: u32) -> String {
+pub(super) struct Palette {
+    pub css: String,
+    pub accent: String,
+    pub panel: String,
+    pub dock: String,
+}
+pub(super) fn resolve(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity: u32) -> Palette {
     let mut css = String::from(":root {\n");
     let values = if light { LIGHT } else { DARK };
     let mut resolved = values.map(|hex| rgb(hex).expect("constant palette"));
@@ -84,6 +90,23 @@ pub(super) fn css(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity: u32
         for color in &mut resolved[..=4] {
             *color = blend(*color, tint, 8);
         }
+    }
+    let accent = rgb(accent).unwrap_or(if light {
+        [40, 92, 166]
+    } else {
+        [145, 181, 255]
+    });
+    // Neutral foundations preserve the chosen mode. All applications use the same
+    // accent-tinted selection, hover, outlines and actionable foreground.
+    resolved[5] = blend(resolved[5], accent, 10);
+    resolved[6] = blend(resolved[6], accent, 20);
+    resolved[13] = blend(resolved[13], accent, 50);
+    // A very bright accent on a dark selection (or the reverse) can make a
+    // 7:1 foreground mathematically impossible. Adjust only that background
+    // before resolving its ink; manual accents retain their raw brand value.
+    for background in &mut resolved[5..=6] {
+        let lightest_ink = if light { 0 } else { 255 };
+        *background = readable_tone(*background, [lightest_ink; 3], 255 - lightest_ink);
     }
     let opacity = opacity.clamp(88, 100);
     let backdrop_extreme = [if light { 0 } else { 255 }; 3];
@@ -109,19 +132,13 @@ pub(super) fn css(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity: u32
         "--mosaic-window-material: rgba({r},{g},{b},{:.2});\n",
         f64::from(opacity) / 100.0
     ));
-    let accent = if rgb(accent).is_some() {
-        accent
-    } else if light {
-        "#285CA6"
-    } else {
-        "#91B5FF"
-    };
-    let on = if luminance(rgb(accent).unwrap()) > 0.179 {
+    let raw = accent;
+    let accent = hex(raw);
+    let on = if luminance(raw) > 0.179 {
         "#000000"
     } else {
         "#FFFFFF"
     };
-    let raw = rgb(accent).unwrap();
     let ink = hex(readable_tone(raw, worst, if light { 0 } else { 255 }));
     let fill = hex(readable_tone(
         raw,
@@ -132,9 +149,20 @@ pub(super) fn css(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity: u32
         "--mosaic-accent-ink: {ink}; --mosaic-action-fill: {fill};\n"
     ));
     css.push_str(&format!(
-        "--mosaic-accent: {accent}; --mosaic-on-accent: {on};\n}}\n"
+        "--mosaic-accent: {accent}; --mosaic-on-accent: {on};\n\
+         --accent-color: var(--mosaic-accent-ink); --accent-bg-color: var(--mosaic-action-fill); \
+         --accent-fg-color: var(--mosaic-on-accent);\n}}\n"
     ));
-    css
+    Palette {
+        css,
+        accent,
+        panel: hex(resolved[2]),
+        dock: hex(resolved[3]),
+    }
+}
+#[cfg(test)]
+fn css(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity: u32) -> String {
+    resolve(light, accent, tint, opacity).css
 }
 #[cfg(test)]
 mod tests {
@@ -184,6 +212,33 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn notification_and_selection_roles_remain_readable_after_live_accent_changes() {
+        for light in [false, true] {
+            for accent in ["#F93B11", "#007F84", "#000000", "#FFFFFF"] {
+                let out = css(light, accent, None, 100);
+                let read = |key: &str| {
+                    rgb(out
+                        .split_once(&format!("--mosaic-{key}: "))
+                        .unwrap()
+                        .1
+                        .split(';')
+                        .next()
+                        .unwrap())
+                    .unwrap()
+                };
+                for bg in ["card", "hover", "selected"] {
+                    for fg in ["text", "secondary", "warning", "focus", "accent-ink"] {
+                        assert!(contrast(read(bg), read(fg)) >= 7.0, "{accent} {fg}/{bg}");
+                    }
+                }
+            }
+            assert_ne!(
+                css(light, "#AA0022", None, 100),
+                css(light, "#22AA00", None, 100)
+            );
         }
     }
     #[test]

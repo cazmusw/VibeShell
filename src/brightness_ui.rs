@@ -1,3 +1,4 @@
+use crate::device_settings::{device_format, t};
 mod transport;
 
 use crate::{
@@ -62,22 +63,25 @@ pub struct BrightnessPane {
 impl BrightnessPane {
     pub fn new() -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        widget.set_margin_top(16);
-        widget.set_margin_bottom(16);
-        widget.set_margin_start(20);
-        widget.set_margin_end(20);
         let devices = gtk::DropDown::from_strings(&[]);
-        devices.update_property(&[gtk::accessible::Property::Label("Устройство подсветки")]);
+        devices.update_property(&[gtk::accessible::Property::Label(t(
+            "Устройство подсветки",
+            "Backlight device",
+        ))]);
         devices.set_visible(false);
         widget.append(&devices);
 
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        controls.add_css_class("mosaic-card");
         let slider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 1., 100., 1.);
         slider.set_draw_value(false);
         slider.set_increments(1., 10.);
         slider.set_round_digits(0);
         slider.set_hexpand(true);
-        slider.update_property(&[gtk::accessible::Property::Label("Яркость экрана")]);
+        slider.update_property(&[gtk::accessible::Property::Label(t(
+            "Яркость экрана",
+            "Screen brightness",
+        ))]);
         let confirmed = gtk::Label::new(None);
         confirmed.set_width_chars(4);
         confirmed.set_xalign(1.);
@@ -86,8 +90,9 @@ impl BrightnessPane {
         controls.set_visible(false);
         widget.append(&controls);
 
-        let status = gtk::Label::new(Some("Проверка подсветки…"));
+        let status = gtk::Label::new(Some(t("Проверка подсветки…", "Checking backlight…")));
         status.set_xalign(0.);
+        status.add_css_class("mosaic-muted");
         status.set_wrap(true);
         widget.append(&status);
         let pane = Rc::new(Self {
@@ -179,16 +184,26 @@ impl BrightnessPane {
             .set_visible(current.is_some() && snapshot.devices.len() > 1);
         let mut status = Some(
             match snapshot.access {
-                Access::NoDevice | Access::Ready => "Устройства подсветки не найдены",
-                Access::NoSession => "Яркость доступна только в активном локальном сеансе",
-                Access::NoService => "Служба яркости недоступна",
+                Access::NoDevice | Access::Ready => t(
+                    "Устройства подсветки не найдены",
+                    "No backlight devices found",
+                ),
+                Access::NoSession => t(
+                    "Яркость доступна только в активном локальном сеансе",
+                    "Brightness is only available in an active local session",
+                ),
+                Access::NoService => t(
+                    "Служба яркости недоступна",
+                    "Brightness service unavailable",
+                ),
             }
             .to_owned(),
         );
         let show_controls = if let Some((target, percent)) = current {
             if self.denied(&target) {
-                status = Some(format!(
-                    "Нет разрешения на изменение яркости. Текущий уровень {percent}%"
+                status = Some(device_format!(
+                    "Нет разрешения на изменение яркости. Текущий уровень {percent}%",
+                    "Permission denied when changing brightness. Current level: {percent}%"
                 ));
                 false
             } else {

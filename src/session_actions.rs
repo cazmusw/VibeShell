@@ -1,3 +1,4 @@
+use crate::device_settings::t;
 mod commands;
 
 use commands::Action;
@@ -10,12 +11,15 @@ thread_local! {
     static ACTION_PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box, socket: Option<PathBuf>) {
-    // Keep the confirmation on the layer surface that already owns keyboard focus.
+pub(crate) fn attach(body: &gtk::Box, socket: Option<PathBuf>) {
+    let menu = gtk::MenuButton::builder()
+        .label(t("Сеанс", "Session"))
+        .halign(gtk::Align::Start)
+        .build();
+    body.append(&menu);
     let prompt = gtk::Box::new(gtk::Orientation::Vertical, 8);
     prompt.set_margin_top(12);
-    prompt.set_margin_start(20);
-    prompt.set_margin_end(20);
+    prompt.add_css_class("mosaic-card");
     prompt.set_visible(false);
     let question = gtk::Label::new(None);
     question.set_wrap(true);
@@ -23,9 +27,8 @@ pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box, socket: Option<Pa
     prompt.append(&question);
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     controls.set_halign(gtk::Align::End);
-    let cancel = gtk::Button::with_label("Отмена");
+    let cancel = gtk::Button::with_label(t("Отмена", "Cancel"));
     let confirm = gtk::Button::new();
-    confirm.add_css_class("session-confirm");
     controls.append(&cancel);
     controls.append(&confirm);
     prompt.append(&controls);
@@ -33,40 +36,53 @@ pub(crate) fn attach(header: &gtk::HeaderBar, body: &gtk::Box, socket: Option<Pa
 
     let notice = gtk::Label::new(None);
     notice.set_wrap(true);
-    notice.set_margin_start(20);
-    notice.set_margin_end(20);
+    notice.add_css_class("mosaic-muted");
     notice.set_visible(false);
     body.append(&notice);
 
     let selected = Rc::new(Cell::new(None::<Action>));
-    let menu = gtk::MenuButton::builder().label("Сеанс").build();
     let popover = gtk::Popover::new();
     popover.add_css_class("mosaic-popup");
     let items = gtk::Box::new(gtk::Orientation::Vertical, 4);
     popover.set_child(Some(&items));
     menu.set_popover(Some(&popover));
-    header.pack_end(&menu);
     for (action, label, title) in [
-        (Action::Lock, "Блокировка", "Заблокировать экран?"),
+        (
+            Action::Lock,
+            t("Блокировка", "Lock"),
+            t("Заблокировать экран?", "Lock the screen?"),
+        ),
         (
             Action::Sleep,
-            "Сон",
-            "Заблокировать экран и перевести компьютер в сон?",
+            t("Сон", "Sleep"),
+            t(
+                "Заблокировать экран и перевести компьютер в сон?",
+                "Lock the screen and put the computer to sleep?",
+            ),
         ),
         (
             Action::Logout,
-            "Выйти из сеанса",
-            "Завершить сеанс? Открытые приложения закроются.",
+            t("Выйти из сеанса", "Log out"),
+            t(
+                "Завершить сеанс? Открытые приложения закроются.",
+                "End this session? Open applications will close.",
+            ),
         ),
         (
             Action::Reboot,
-            "Перезагрузить",
-            "Перезагрузить компьютер? Открытые приложения закроются.",
+            t("Перезагрузить", "Restart"),
+            t(
+                "Перезагрузить компьютер? Открытые приложения закроются.",
+                "Restart the computer? Open applications will close.",
+            ),
         ),
         (
             Action::PowerOff,
-            "Выключить",
-            "Выключить компьютер? Открытые приложения закроются.",
+            t("Выключить", "Power off"),
+            t(
+                "Выключить компьютер? Открытые приложения закроются.",
+                "Power off the computer? Open applications will close.",
+            ),
         ),
     ] {
         let button = gtk::Button::with_label(label);

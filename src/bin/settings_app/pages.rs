@@ -146,32 +146,20 @@ impl Center {
             }
             "display" => {
                 self.displays();
-                self.open_action(
-                    t("Яркость экрана", "Display brightness"),
-                    "shellctl",
-                    &["brightness", "show"],
-                );
+                self.route_link("brightness");
             }
-            "audio" => self.open_action(
-                t(
-                    "Выбрать устройство и настроить громкость",
-                    "Choose device and adjust volume",
-                ),
-                "shellctl",
-                &["settings", "audio-editor"],
-            ),
+            "control-center" => self.quick_page(),
+            "wifi" | "bluetooth" | "audio" | "brightness" | "media" | "power" => {
+                if let Some(page) = mosaic_shell_tools::device_settings::page(p.id) {
+                    self.items.append(&page.widget);
+                    self.page_provider.replace(Some(page));
+                }
+            }
+            "temperatures" => self.temperatures(),
             "notifications" => self.open_action(
                 t("История уведомлений", "Notification history"),
                 "shellctl",
                 &["notifications", "show"],
-            ),
-            "power" => self.open_action(
-                t(
-                    "Показать заряд и профили питания",
-                    "View battery and power profiles",
-                ),
-                "shellctl",
-                &["power", "show"],
             ),
             "storage" => {
                 self.report_action(
@@ -191,11 +179,6 @@ impl Center {
             ),
             "about" | "input" | "usb" | "traffic" | "installed" | "startup" | "account"
             | "language" | "workspaces" | "versions" => self.local(p.id),
-            "bluetooth" => self.open_action(
-                t("Управление Bluetooth", "Manage Bluetooth devices"),
-                "shellctl",
-                &["bluetooth", "show"],
-            ),
             "printers" => {
                 self.report_action(
                     t("Принтеры и очереди CUPS", "Printers and CUPS queues"),
@@ -208,11 +191,6 @@ impl Center {
                     &[],
                 );
             }
-            "wifi" => self.open_action(
-                t("Выбрать беспроводную сеть", "Choose a wireless network"),
-                "shellctl",
-                &["wifi", "show"],
-            ),
             "connections" => {
                 self.report_action(
                     t("Активные подключения", "Active connections"),
@@ -229,14 +207,18 @@ impl Center {
                 );
                 self.report_action(t("Состояние DNS", "DNS status"), "resolvectl", &["status"]);
             }
-            "wallpaper" => self.open_action(
-                t(
-                    "Открыть обои и библиотеку Workshop",
-                    "Open wallpapers and Workshop library",
-                ),
-                "shellctl",
-                &["settings", "wallpaper-editor"],
-            ),
+            "wallpaper" => {
+                let mon = gtk::prelude::WidgetExt::display(&self.window).monitors();
+                let hint = self.output_hint.borrow();
+                let initial = (0..mon.n_items())
+                    .filter_map(|i| mon.item(i)?.downcast::<gtk::gdk::Monitor>().ok())
+                    .find(|m| m.connector().as_deref() == Some(hint.as_str()));
+                self.items
+                    .append(&mosaic_shell_tools::wallpaper::settings_page(
+                        self.window.upcast_ref(),
+                        initial.as_ref(),
+                    ));
+            }
             "fonts" => {
                 self.desktop_pref(
                     "org.gnome.desktop.interface",
@@ -259,14 +241,7 @@ impl Center {
                     &[],
                 );
             }
-            "panel" => self.open_action(
-                t(
-                    "Изменить порядок и видимость элементов",
-                    "Reorder or hide panel items",
-                ),
-                "shellctl",
-                &["settings", "panel-editor"],
-            ),
+            "panel" => self.panel_layout(),
             "defaults" => self.defaults(),
             "permissions" => {
                 self.report_action(
@@ -316,6 +291,37 @@ impl Center {
                 );
             }
             "diagnostics" => {
+                let quit = widgets::button(t("Завершить оболочку Mosaic", "Quit Mosaic Shell"));
+                self.items.append(&quit);
+                let weak = Rc::downgrade(self);
+                quit.connect_clicked(move |_| {
+                    let Some(s) = weak.upgrade() else { return };
+                    let weak = Rc::downgrade(&s);
+                    widgets::confirm(
+                        s.window.upcast_ref(),
+                        s.t("Завершить оболочку Mosaic?", "Quit Mosaic Shell?"),
+                        s.t("Панель и док перестанут работать до следующего запуска оболочки. Открытые приложения останутся в сеансе.",
+                            "The panel and dock will stop until the shell starts again. Open applications will remain in the session."),
+                        s.t("Отмена", "Cancel"), s.t("Завершить", "Quit"),
+                        move || {
+                            let Some(s) = weak.upgrade() else { return };
+                            let Some(ctl) = system::exe("shellctl") else {
+                                s.status(s.t("Команда shellctl не найдена.", "shellctl was not found."));
+                                return;
+                            };
+                            let weak = Rc::downgrade(&s);
+                            glib::spawn_future_local(async move {
+                                let result = system::report(&ctl, &["quit"]).await;
+                                if let Some(s) = weak.upgrade() {
+                                    match result {
+                                        Ok(_) => s.status(s.t("Запрос завершения отправлен.", "Quit request sent.")),
+                                        Err(e) => s.status(&e),
+                                    }
+                                }
+                            });
+                        },
+                    );
+                });
                 self.report_action(
                     t("Проверить компоненты Mosaic", "Check Mosaic components"),
                     "shellctl",

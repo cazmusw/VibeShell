@@ -1,7 +1,8 @@
+use crate::device_settings::t;
 mod presentation;
 mod transport;
 
-use transport::{action_error, call_on, read_snapshot};
+use transport::{action_error, call_on};
 
 use crate::{
     audio::{BUS, PATH},
@@ -47,22 +48,20 @@ impl DeviceAction {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Pair => "Сопрячь",
-            Self::Connect => "Подключить",
-            Self::Disconnect => "Отключить",
-            Self::Remove => "Удалить",
+            Self::Pair => t("Сопрячь", "Pair"),
+            Self::Connect => t("Подключить", "Connect"),
+            Self::Disconnect => t("Отключить", "Disconnect"),
+            Self::Remove => t("Удалить", "Remove"),
         }
     }
 }
 
 pub struct BluetoothPane {
-    radio: Option<gtk::Switch>,
-    device_scroll: gtk::ScrolledWindow,
     pub widget: gtk::Box,
     adapters: gtk::DropDown,
     power: gtk::Button,
     search: gtk::Button,
-    pub(crate) classic_search: gtk::Button,
+    classic_search: gtk::Button,
     status: gtk::Label,
     inline: gtk::Box,
     devices: gtk::Box,
@@ -79,63 +78,49 @@ pub struct BluetoothPane {
 
 impl BluetoothPane {
     pub fn new() -> Rc<Self> {
-        Self::build(false)
-    }
-
-    pub fn menu() -> Rc<Self> {
-        Self::build(true)
-    }
-
-    fn build(compact: bool) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        widget.set_margin_top(16);
-        widget.set_margin_bottom(16);
-        widget.set_margin_start(20);
-        widget.set_margin_end(20);
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let adapters = gtk::DropDown::from_strings(&[]);
-        adapters.update_property(&[gtk::accessible::Property::Label("Адаптер Bluetooth")]);
+        adapters.update_property(&[gtk::accessible::Property::Label(t(
+            "Адаптер Bluetooth",
+            "Bluetooth adapter",
+        ))]);
         adapters.set_hexpand(true);
-        let power = gtk::Button::with_label("Включить");
-        let search = gtk::Button::with_label("Найти устройства");
-        let classic_search = gtk::Button::with_label("Поиск колонок");
-        classic_search.set_tooltip_text(Some(
+        let power = gtk::Button::with_label(t("Включить", "Turn on"));
+        let search = gtk::Button::with_label(t("Найти устройства", "Find devices"));
+        let classic_search = gtk::Button::with_label(t("Поиск колонок", "Find speakers"));
+        classic_search.set_tooltip_text(Some(t(
             "Классический поиск Bluetooth. Включите режим сопряжения колонки.",
-        ));
-        controls.append(&adapters);
-        let radio = compact.then(gtk::Switch::new);
-        if let Some(toggle) = &radio {
-            widget.append(&crate::shell_style::radio_header("Bluetooth", toggle));
-        } else {
-            controls.append(&power);
-        }
+            "Classic Bluetooth discovery. Put your speaker in pairing mode.",
+        )));
+        let radio = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        radio.add_css_class("mosaic-card");
+        radio.append(&adapters);
+        radio.append(&power);
+        widget.append(&radio);
         controls.append(&search);
-        if compact {
-            classic_search.set_icon_name("audio-headphones-symbolic");
-            classic_search
-                .update_property(&[gtk::accessible::Property::Label("Поиск аудиоустройств")]);
-            controls.append(&classic_search);
-        }
+        controls.append(&classic_search);
         widget.append(&controls);
-        let status = gtk::Label::new(Some("Проверка BlueZ…"));
+        let status = gtk::Label::new(Some(t("Проверка BlueZ…", "Checking BlueZ…")));
+        status.add_css_class("mosaic-muted");
         status.set_xalign(0.);
         status.set_wrap(true);
         widget.append(&status);
         let inline = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        inline.add_css_class("mosaic-card");
         inline.set_visible(false);
         widget.append(&inline);
         let devices = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let device_scroll = gtk::ScrolledWindow::builder()
             .child(&devices)
-            .propagate_natural_height(compact)
-            .max_content_height(if compact { 255 } else { -1 })
+            .propagate_natural_height(true)
+            .min_content_height(100)
+            .max_content_height(420)
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         widget.append(&device_scroll);
         let pane = Rc::new(Self {
-            radio,
-            device_scroll,
             widget,
             adapters,
             power,
@@ -154,14 +139,6 @@ impl BluetoothPane {
             removal: RefCell::new(None),
             pairing: RefCell::new(None),
         });
-        if let Some(toggle) = &pane.radio {
-            let weak = Rc::downgrade(&pane);
-            toggle.connect_active_notify(move |_| {
-                if let Some(pane) = weak.upgrade().filter(|p| !p.syncing.get()) {
-                    pane.action("SetBluetoothPower");
-                }
-            });
-        }
         pane.adapters.set_sensitive(false);
         pane.power.set_sensitive(false);
         pane.search.set_sensitive(false);

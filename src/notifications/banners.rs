@@ -4,6 +4,9 @@ pub(super) fn image_preview(texture: &gdk::Texture) -> gtk::Picture {
     let picture = gtk::Picture::for_paintable(texture);
     picture.set_halign(gtk::Align::Start);
     picture.set_can_shrink(true);
+    // In a constrained, scrollable history GtkPicture's shrinkable minimum is zero.
+    // Keep a small visible preview; larger textures still scale down to fit.
+    picture.set_size_request(texture.width().min(96), texture.height().min(56));
     picture.set_content_fit(gtk::ContentFit::Contain);
     picture.set_alternative_text(Some("Изображение уведомления"));
     picture

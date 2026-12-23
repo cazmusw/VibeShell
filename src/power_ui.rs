@@ -1,3 +1,4 @@
+use crate::device_settings::{device_format, t};
 use crate::{
     audio::{BUS, PATH},
     power::{BatteryState, Profile, Snapshot},
@@ -24,48 +25,23 @@ pub struct PowerPane {
 
 impl PowerPane {
     pub fn new() -> Rc<Self> {
-        Self::build(false)
-    }
-
-    pub fn menu() -> Rc<Self> {
-        Self::build(true)
-    }
-
-    fn build(compact: bool) -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        if compact {
-            widget.add_css_class("profile-menu");
-            widget.set_spacing(4);
-        }
-        widget.set_margin_top(16);
-        widget.set_margin_bottom(16);
-        widget.set_margin_start(20);
-        widget.set_margin_end(20);
-        let battery = label("Проверка питания…");
+        let summary = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        summary.add_css_class("mosaic-card");
+        widget.append(&summary);
+        let battery = label(t("Проверка питания…", "Checking power…"));
         let line_power = label("");
-        widget.append(&battery);
-        widget.append(&line_power);
-        let heading = label("Профиль питания");
-        heading.add_css_class("heading");
+        summary.append(&battery);
+        summary.append(&line_power);
+        let heading = label(t("Профиль питания", "Power profile"));
+        heading.add_css_class("mosaic-section-title");
         heading.set_margin_top(8);
-        if compact {
-            widget.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        } else {
-            widget.append(&heading);
-        }
+        widget.append(&heading);
         let profile_status = label("");
         widget.append(&profile_status);
         let profiles =
             [Profile::PowerSaver, Profile::Balanced, Profile::Performance].map(|profile| {
-                let button = gtk::Button::with_label(profile.title());
-                if compact {
-                    let icon = match profile {
-                        Profile::PowerSaver => "battery-good-symbolic",
-                        Profile::Balanced => "video-display-symbolic",
-                        Profile::Performance => "applications-games-symbolic",
-                    };
-                    crate::shell_style::tile(&button, icon, profile.title());
-                }
+                let button = gtk::Button::with_label(profile_title(profile));
                 button.set_visible(false);
                 widget.append(&button);
                 (profile, button)
@@ -140,7 +116,10 @@ impl PowerPane {
             return;
         }
         self.revision.set(self.revision.get().wrapping_add(1));
-        self.notice.set_text("Запрос смены профиля…");
+        self.notice.set_text(t(
+            "Запрос смены профиля…",
+            "Requesting a power profile change…",
+        ));
         self.render();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -153,13 +132,18 @@ impl PowerPane {
                 Err(error) => {
                     let remote = gio::DBusError::remote_error(&error);
                     match remote.as_deref() {
-                        Some("org.mosaic.Error1.PermissionDenied") => {
-                            "Нет разрешения на смену профиля"
-                        }
-                        Some("org.mosaic.Error1.Conflict") => {
-                            "Состояние питания изменилось. Выберите профиль ещё раз."
-                        }
-                        _ => "Не удалось изменить профиль питания",
+                        Some("org.mosaic.Error1.PermissionDenied") => t(
+                            "Нет разрешения на смену профиля",
+                            "Permission denied when changing the power profile",
+                        ),
+                        Some("org.mosaic.Error1.Conflict") => t(
+                            "Состояние питания изменилось. Выберите профиль ещё раз.",
+                            "Power state changed. Select the profile again.",
+                        ),
+                        _ => t(
+                            "Не удалось изменить профиль питания",
+                            "Could not change the power profile",
+                        ),
                     }
                 }
             };
@@ -178,47 +162,65 @@ impl PowerPane {
         let battery = match &snapshot.battery {
             Some(battery) => {
                 let status = match battery.state {
-                    BatteryState::Unknown => "Состояние неизвестно",
-                    BatteryState::Charging => "Заряжается",
-                    BatteryState::Discharging => "Разряжается",
-                    BatteryState::Empty => "Разряжена",
-                    BatteryState::Full => "Заряжена",
-                    BatteryState::PendingCharge => "Ожидает зарядки",
-                    BatteryState::PendingDischarge => "Ожидает разрядки",
+                    BatteryState::Unknown => t("Состояние неизвестно", "Status unknown"),
+                    BatteryState::Charging => t("Заряжается", "Charging"),
+                    BatteryState::Discharging => t("Разряжается", "Discharging"),
+                    BatteryState::Empty => t("Разряжена", "Empty"),
+                    BatteryState::Full => t("Заряжена", "Fully charged"),
+                    BatteryState::PendingCharge => t("Ожидает зарядки", "Waiting to charge"),
+                    BatteryState::PendingDischarge => t("Ожидает разрядки", "Waiting to discharge"),
                 };
-                let mut message = format!("Батарея {}% · {status}", battery.percent);
+                let mut message = device_format!(
+                    "Батарея {}% · {status}",
+                    "Battery {}% · {status}",
+                    battery.percent
+                );
                 if let Some(seconds) = battery.seconds {
                     let minutes = seconds.div_ceil(60);
                     let estimate = match battery.state {
-                        BatteryState::Charging => "До полного заряда",
-                        _ => "До разрядки",
+                        BatteryState::Charging => t("До полного заряда", "Until fully charged"),
+                        _ => t("До разрядки", "Until empty"),
                     };
-                    message.push_str(&format!(
+                    message.push_str(&device_format!(
                         "\n{estimate} около {} ч {} мин",
+                        "\n{estimate}: about {} h {} min",
                         minutes / 60,
                         minutes % 60
                     ));
                 }
                 message
             }
-            None if !snapshot.upower_available => "UPower недоступен".into(),
-            None if snapshot.battery_present == Some(false) => "Батарея не обнаружена".into(),
-            None => "Показания батареи недоступны".into(),
+            None if !snapshot.upower_available => {
+                t("UPower недоступен", "UPower unavailable").into()
+            }
+            None if snapshot.battery_present == Some(false) => {
+                t("Батарея не обнаружена", "No battery detected").into()
+            }
+            None => t(
+                "Показания батареи недоступны",
+                "Battery readings unavailable",
+            )
+            .into(),
         };
         self.battery.set_text(&battery);
         self.line_power.set_text(match snapshot.on_battery {
-            Some(true) => "Питание от батареи",
-            Some(false) => "Внешнее питание",
+            Some(true) => t("Питание от батареи", "On battery power"),
+            Some(false) => t("Внешнее питание", "External power"),
             None => "",
         });
         let mode = snapshot.profiles.as_ref();
         self.profile_status.set_text(match mode {
-            None => "Служба профилей питания недоступна",
-            Some(profile) if profile.degraded => "Производительность ограничена системой",
+            None => t(
+                "Служба профилей питания недоступна",
+                "Power profile service unavailable",
+            ),
+            Some(profile) if profile.degraded => t(
+                "Производительность ограничена системой",
+                "The system is limiting performance",
+            ),
             Some(_) => "",
         });
-        let compact = self.widget.has_css_class("profile-menu");
-        if compact {
+        {
             self.notice.set_visible(!self.notice.text().is_empty());
             self.profile_status
                 .set_visible(!self.profile_status.text().is_empty());
@@ -236,15 +238,11 @@ impl PowerPane {
             button.set_visible(visible);
             button.set_sensitive(visible && !active && !self.writing.get());
             let title = if active {
-                format!("{} · Активен", profile.title())
+                device_format!("{} · Активен", "{} · Active", profile_title(*profile))
             } else {
-                profile.title().into()
+                profile_title(*profile).into()
             };
-            if compact {
-                button.update_property(&[gtk::accessible::Property::Label(&title)]);
-            } else {
-                button.set_label(&title);
-            }
+            button.set_label(&title);
         }
     }
 }
@@ -254,6 +252,14 @@ impl Drop for PowerPane {
         if let Some(timer) = self.timer.get_mut().take() {
             timer.remove();
         }
+    }
+}
+
+fn profile_title(profile: Profile) -> &'static str {
+    match profile {
+        Profile::PowerSaver => t("Экономия энергии", "Power saver"),
+        Profile::Balanced => t("Сбалансированный", "Balanced"),
+        Profile::Performance => t("Производительность", "Performance"),
     }
 }
 

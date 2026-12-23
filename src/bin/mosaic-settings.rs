@@ -6,6 +6,8 @@ mod backup;
 mod catalog;
 #[path = "settings_app/desktop.rs"]
 mod desktop;
+#[path = "settings_app/device_pages.rs"]
+mod device_pages;
 #[path = "settings_app/display.rs"]
 mod display;
 #[path = "settings_app/fields.rs"]
@@ -28,6 +30,9 @@ use std::{
 type Binding = Box<dyn Fn(Option<&Snapshot>, bool)>;
 struct Center {
     window: gtk::ApplicationWindow,
+    page_provider: RefCell<Option<mosaic_shell_tools::device_settings::DevicePage>>,
+    output_hint: RefCell<String>,
+    page_state: gio::SimpleAction,
     sidebar: gtk::Box,
     nav: Vec<(&'static str, gtk::Button, gtk::Label)>,
     search: gtk::SearchEntry,
@@ -76,6 +81,7 @@ impl Center {
     }
     fn create(app: &gtk::Application) -> Rc<Self> {
         let en = system::english();
+        mosaic_shell_tools::device_settings::set_language(en);
         let t = |a: &'static str, b: &'static str| if en { b } else { a };
         let window = gtk::ApplicationWindow::builder()
             .application(app)
@@ -175,8 +181,16 @@ impl Center {
         root.append(&column);
         window.set_child(Some(&root));
         let size = gtk::WidgetPaintable::new(Some(&window));
+        let page_state =
+            gio::SimpleAction::new_stateful("page-state", None, &(false, "", "").to_variant());
+        // Read-only observation; remote callers must not overwrite our actual window state.
+        page_state.connect_change_state(|_, _| {});
+        app.add_action(&page_state);
         let s = Rc::new(Self {
             window,
+            page_state,
+            page_provider: Default::default(),
+            output_hint: Default::default(),
             sidebar,
             nav,
             search,
@@ -209,6 +223,34 @@ impl Center {
             bus: Default::default(),
             subs: Default::default(),
             _size: size.clone(),
+        });
+        let close = gio::SimpleAction::new("close-page", None);
+        let win = s.window.downgrade();
+        close.connect_activate(move |_, _| {
+            if let Some(w) = win.upgrade() {
+                w.close();
+            }
+        });
+        app.add_action(&close);
+        let weak = Rc::downgrade(&s);
+        s.window.connect_map(move |w| {
+            if let Some(s) = weak.upgrade() {
+                s.publish_state();
+                if let Some(surf) = w.surface() {
+                    let weak = Rc::downgrade(&s);
+                    surf.connect_enter_monitor(move |_, _| {
+                        if let Some(s) = weak.upgrade() {
+                            s.publish_state();
+                        }
+                    });
+                }
+            }
+        });
+        let weak = Rc::downgrade(&s);
+        s.window.connect_unmap(move |_| {
+            if let Some(s) = weak.upgrade() {
+                s.publish_state();
+            }
         });
         let weak = Rc::downgrade(&s);
         size.connect_invalidate_size(move |_| {
@@ -295,6 +337,7 @@ impl Center {
     /// Rebuild only the page contents; the window, route, history and search entry stay alive.
     fn retranslate(self: &Rc<Self>) {
         let en = system::english();
+        mosaic_shell_tools::device_settings::set_language(en);
         if self.en.replace(en) == en {
             return;
         }
@@ -405,14 +448,24 @@ impl Center {
             self.go(&id, false, None);
         }
     }
+    fn publish_state(&self) {
+        let connector = self
+            .window
+            .surface()
+            .and_then(|surface| surface.display().monitor_at_surface(&surface))
+            .and_then(|m| m.connector())
+            .map_or(String::new(), |n| n.to_string());
+        self.page_state.set_state(
+            &(
+                self.window.is_mapped(),
+                self.route.borrow().to_string(),
+                connector,
+            )
+                .to_variant(),
+        );
+    }
     fn go(self: &Rc<Self>, id: &str, remember: bool, focus: Option<&'static str>) {
-        let id = match id {
-            "" | "general" => "home",
-            "appearance" => "theme",
-            "wallpapers" => "wallpaper",
-            "networking" => "network",
-            id => id,
-        };
+        let id = mosaic_shell_tools::device_settings::canonical(id);
         let id = if catalog::category(id).is_some() || catalog::page(id).is_some() {
             id
         } else {
@@ -442,6 +495,8 @@ impl Center {
             self.heading_focus.grab_focus();
         }
         self.bindings.borrow_mut().clear();
+        self.page_provider.borrow_mut().take();
+        self.publish_state();
         while let Some(w) = self.items.first_child() {
             self.items.remove(&w);
         }
@@ -638,6 +693,22 @@ fn main() -> glib::ExitCode {
         "Open settings page",
         Some("ID"),
     );
+    app.add_main_option(
+        "output",
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Select a connected display for this page",
+        Some("CONNECTOR"),
+    );
+    app.add_main_option(
+        "preview-wallpaper",
+        glib::Char::from(0),
+        glib::OptionFlags::NONE,
+        glib::OptionArg::String,
+        "Preview a wallpaper without applying it",
+        Some("FILE"),
+    );
     let active: Rc<RefCell<Option<Rc<Center>>>> = Default::default();
     app.connect_startup(|app| {
         mosaic_design::install(app);
@@ -669,8 +740,29 @@ fn main() -> glib::ExitCode {
             active.replace(Some(s.clone()));
             s
         });
+        let output = cmd
+            .options_dict()
+            .lookup::<String>("output")
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        s.output_hint.replace(output.clone());
         s.go(&page, false, None);
         s.window.present();
+        if let Some(path) = cmd
+            .options_dict()
+            .lookup::<String>("preview-wallpaper")
+            .ok()
+            .flatten()
+            && let Err(e) = mosaic_shell_tools::wallpaper::preview_in_settings(
+                s.window.upcast_ref(),
+                &output,
+                path.into(),
+            )
+        {
+            s.status(&e);
+            return glib::ExitCode::FAILURE;
+        }
         glib::ExitCode::SUCCESS
     });
     app.run()

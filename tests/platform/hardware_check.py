@@ -6,7 +6,8 @@ import subprocess
 import tomllib
 
 import hardware_pactl as model
-from audio_check import audio_pointer, open_audio_page
+from audio_check import audio_choice, open_audio_page, select_audio_option
+from native_device_actions import Actions
 
 
 def run(args, env, path, children, ctl, wait):
@@ -20,21 +21,11 @@ def run(args, env, path, children, ctl, wait):
     def index(options, name):
         return next(i for i, option in enumerate(options) if option["name"] == name)
 
-    def keys(*names):
-        command_line = [args.wtype, "-s", "120"]
-        for name in names:
-            command_line.extend(["-k", name])
-        subprocess.run(command_line, env=env, check=True, timeout=6)
+    ui = Actions(env, wait, args.wtype)
 
     def close():
         ctl("dialog", "close")
         wait(lambda: not tomllib.loads(ctl("dialog", "state").stdout)["mapped"])
-
-    click = audio_pointer(args, env, children)
-
-    def open_hardware():
-        open_audio_page(args, env, ctl, wait)
-        click(760, 120)
 
     wait(lambda: status()["cards"])
     card = status()["cards"][0]
@@ -42,17 +33,14 @@ def run(args, env, path, children, ctl, wait):
                           index(card["profiles"], "output:hdmi-stereo"), ok=False)
     assert unavailable.returncode and "InvalidArgument" in unavailable.stderr
 
-    open_hardware()
-    click(640, 192)
-    keys("End", "Return")
+    open_audio_page(ctl, wait)
+    ui.press(("Profiles and ports", "Профили и порты"), role=37)
+    select_audio_option(ui, args, env, ("Profile · Test audio card", "Профиль · Test audio card"), "End")
     wait(lambda: status()["cards"][0]["active_profile"] == model.output_only)
     assert not status()["sources"]
     assert model.get_state(path)["profile"] == model.output_only
 
-    close()
-    open_hardware()
-    click(640, 266)
-    keys("Home", "Return")
+    select_audio_option(ui, args, env, ("Output port · Test output", "Порт выхода · Test output"), "Home")
     wait(lambda: status()["sinks"][0]["active_port"] == model.headphones)
     assert model.get_state(path)["sink_port"] == model.headphones
     command("card-profile", model.card_name, index(card["profiles"], model.duplex))
@@ -61,6 +49,7 @@ def run(args, env, path, children, ctl, wait):
     command("source-port", model.microphone_name, index(source["ports"], model.external_mic))
     wait(lambda: status()["sources"][0]["active_port"] == model.external_mic)
     assert model.get_state(path)["source_port"] == model.external_mic
+    wait(lambda: audio_choice(ui, ("Input port · Test input", "Порт входа · Test input")) == "External mic")
 
     if args.grim:
         subprocess.run(
@@ -75,6 +64,7 @@ def run(args, env, path, children, ctl, wait):
     state["sink_port"] = model.speakers
     model.store(path, state)
     wait(lambda: status()["sinks"][0]["active_port"] == model.speakers)
+    wait(lambda: audio_choice(ui, ("Output port · Test output", "Порт выхода · Test output")) == "Speakers")
     refused = command("sink-port", model.speaker_name,
                       index(output["ports"], model.headphones), revision=stale, ok=False)
     assert refused.returncode and "Conflict" in refused.stderr

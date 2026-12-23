@@ -1,3 +1,4 @@
+use crate::device_settings::{device_format, t};
 mod operations;
 
 use crate::network::{WifiProfile, WifiProfiles};
@@ -24,9 +25,9 @@ impl ProfilePane {
     pub fn new() -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let back = gtk::Button::with_label("К сетям");
-        let editor = gtk::Button::with_label("Внешний редактор");
-        let refresh = gtk::Button::with_label("Обновить");
+        let back = gtk::Button::with_label(t("К сетям", "Back to networks"));
+        let editor = gtk::Button::with_label(t("Внешний редактор", "External editor"));
+        let refresh = gtk::Button::with_label(t("Обновить", "Refresh"));
         actions.append(&back);
         actions.append(&editor);
         actions.append(&refresh);
@@ -36,14 +37,15 @@ impl ProfilePane {
         status.set_wrap(true);
         widget.append(&status);
         let confirmation = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        confirmation.add_css_class("mosaic-card");
         confirmation.set_visible(false);
         let prompt = gtk::Label::new(None);
         prompt.set_xalign(0.);
         prompt.set_wrap(true);
         confirmation.append(&prompt);
         let choices = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let cancel = gtk::Button::with_label("Отмена");
-        let delete = gtk::Button::with_label("Удалить профиль");
+        let cancel = gtk::Button::with_label(t("Отмена", "Cancel"));
+        let delete = gtk::Button::with_label(t("Удалить профиль", "Delete profile"));
         delete.add_css_class("destructive-action");
         choices.append(&cancel);
         choices.append(&delete);
@@ -54,6 +56,9 @@ impl ProfilePane {
         widget.append(
             &gtk::ScrolledWindow::builder()
                 .vexpand(true)
+                .min_content_height(120)
+                .max_content_height(420)
+                .propagate_natural_height(true)
                 .hscrollbar_policy(gtk::PolicyType::Never)
                 .child(&list)
                 .build(),
@@ -100,13 +105,16 @@ impl ProfilePane {
 
     fn render(self: &Rc<Self>, profiles: WifiProfiles, notice: Option<&str>) {
         self.status.set_text(if profiles.truncated {
-            "Показаны первые 128 профилей Wi-Fi. Полный список доступен во внешнем редакторе"
+            t(
+                "Показаны первые 128 профилей Wi-Fi. Полный список доступен во внешнем редакторе",
+                "Showing the first 128 Wi-Fi profiles. Open the external editor to see them all.",
+            )
         } else if let Some(notice) = notice {
             notice
         } else if profiles.profiles.is_empty() {
-            "Сохранённых профилей Wi-Fi нет"
+            t("Сохранённых профилей Wi-Fi нет", "No saved Wi-Fi profiles")
         } else {
-            "Сохранённые профили Wi-Fi"
+            t("Сохранённые профили Wi-Fi", "Saved Wi-Fi profiles")
         });
         for profile in profiles.profiles {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
@@ -124,7 +132,13 @@ impl ProfilePane {
             }
             summary.set_hexpand(true);
             row.append(&summary);
-            let edit = gtk::Button::with_label("Изменить…");
+            let edit = gtk::Button::with_label(t("Изменить…", "Edit…"));
+            edit.update_property(&[gtk::accessible::Property::Label(&device_format!(
+                "Изменить профиль {}",
+                "Edit profile {}",
+                profile.name
+            ))]);
+            edit.update_property(&[gtk::accessible::Property::Description(&profile.name)]);
             edit.set_valign(gtk::Align::Center);
             row.append(&edit);
             let weak = Rc::downgrade(self);
@@ -134,11 +148,13 @@ impl ProfilePane {
                     pane.launch_editor(Some(&uuid));
                 }
             });
-            let forget = gtk::Button::with_label("Удалить…");
-            forget.update_property(&[gtk::accessible::Property::Label(&format!(
+            let forget = gtk::Button::with_label(t("Удалить…", "Delete…"));
+            forget.update_property(&[gtk::accessible::Property::Label(&device_format!(
                 "Удалить профиль {}",
+                "Delete profile {}",
                 profile.name
             ))]);
+            forget.update_property(&[gtk::accessible::Property::Description(&profile.name)]);
             forget.set_valign(gtk::Align::Center);
             row.append(&forget);
             self.list.append(&row);
@@ -166,15 +182,20 @@ impl ProfilePane {
 
     fn confirm(&self, owner: String, profile: WifiProfile) {
         let identification = if profile.ssid.is_empty() || profile.ssid == profile.name {
-            format!("Удалить профиль «{}»?", profile.name)
+            device_format!(
+                "Удалить профиль «{}»?",
+                "Delete profile “{}”?",
+                profile.name
+            )
         } else {
-            format!(
+            device_format!(
                 "Удалить профиль «{}» для сети «{}»?",
-                profile.name, profile.ssid
+                "Delete profile “{}” for network “{}”?",
+                profile.name,
+                profile.ssid
             )
         };
-        self.prompt.set_text(&format!(
-            "{identification}\nЕсли профиль используется, подключение прервётся.\nUUID: {}",
+        self.prompt.set_text(&device_format!("{identification}\nЕсли профиль используется, подключение прервётся.\nUUID: {}", "{identification}\nIf this profile is in use, its connection will be disconnected.\nUUID: {}",
             profile.uuid
         ));
         *self.offer.borrow_mut() = Some((owner, profile));
@@ -183,13 +204,18 @@ impl ProfilePane {
 
     fn launch_editor(&self, uuid: Option<&str>) {
         let Some(editor) = gio_unix::DesktopAppInfo::new("nm-connection-editor.desktop") else {
-            self.status
-                .set_text("Установите nm-connection-editor для расширенной настройки");
+            self.status.set_text(t(
+                "Установите nm-connection-editor для расширенной настройки",
+                "Install nm-connection-editor for advanced settings",
+            ));
             return;
         };
         let result = if let Some(uuid) = uuid {
             let Some(executable) = editor.executable() else {
-                self.status.set_text("Не найден исполняемый файл редактора");
+                self.status.set_text(t(
+                    "Не найден исполняемый файл редактора",
+                    "Editor executable not found",
+                ));
                 return;
             };
             gio::Subprocess::newv(
@@ -206,10 +232,10 @@ impl ProfilePane {
             editor.launch(&[], Some(&context))
         };
         if result.is_err() {
-            self.status
-                .set_text("Не удалось открыть редактор подключений");
-        } else if let Some(window) = self.widget.root().and_downcast::<gtk::Window>() {
-            window.close();
+            self.status.set_text(t(
+                "Не удалось открыть редактор подключений",
+                "Could not open the connection editor",
+            ));
         }
     }
 }

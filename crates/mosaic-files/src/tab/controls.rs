@@ -26,7 +26,14 @@ impl Tab {
         match command {
             Command::Back => self.navigate(Navigation::Back),
             Command::Forward => self.navigate(Navigation::Forward),
-            Command::Refresh => self.navigate(Navigation::Reload),
+            Command::Refresh => {
+                if let Some(browser) = self.active_browser() {
+                    browser
+                        .folder_sizes
+                        .verify_children(self.directory().path());
+                }
+                self.navigate(Navigation::Reload);
+            }
             Command::Up if self.virtual_page().is_none() => {
                 if let Some(parent) = self.directory().parent() {
                     self.open_directory(parent);

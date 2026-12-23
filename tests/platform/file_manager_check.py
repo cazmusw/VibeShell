@@ -983,8 +983,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         before_size_change = size_cell()
         preview("preview-files-folder-sizes.png")
 
+    # An external writer under a grandchild must update the visible size without F5.
     counted_file.write_bytes(b"z" * 65536)
-    send("-k", "F5")
     wait(lambda: cached_folder_bytes() == disk_usage(), seconds=5)
     if args.grim:
         wait(lambda: size_cell() != before_size_change, seconds=5)

@@ -47,38 +47,12 @@ impl View {
         })
     }
     pub(super) fn close_dialog(&self) {
-        self.close_status_popup();
-        self.close_quick_settings();
         let window = self.dialog.borrow().as_ref().map(|d| d.window.clone());
         if let Some(window) = window {
             window.close();
         }
     }
     pub(super) fn dialog_info(&self) -> DialogInfo {
-        if let Some(menu) = self
-            .status_popup
-            .borrow()
-            .as_ref()
-            .filter(|m| m.popup.is_mapped())
-        {
-            return DialogInfo {
-                kind: menu.kind.name().into(),
-                connector: menu.monitor.connector().unwrap_or_default().into(),
-                mapped: true,
-            };
-        }
-        if let Some(quick) = self
-            .quick_appearance
-            .borrow()
-            .as_ref()
-            .filter(|quick| quick.popup.is_mapped())
-        {
-            return DialogInfo {
-                kind: DialogKind::ControlCenter.name().into(),
-                connector: quick.monitor.connector().unwrap_or_default().into(),
-                mapped: true,
-            };
-        }
         let dialog = self.dialog.borrow();
         let Some(dialog) = dialog.as_ref() else {
             return DialogInfo::default();
@@ -188,51 +162,14 @@ impl View {
         window.add_controller(escape);
         let weak = Rc::downgrade(self);
         window.connect_close_request(move |window| {
-            if let Some(view) = weak.upgrade() {
-                if view
+            if let Some(view) = weak.upgrade()
+                && view
                     .dialog
                     .borrow()
                     .as_ref()
                     .is_some_and(|d| d.window == *window)
-                {
-                    let closed = view.dialog.borrow_mut().take();
-                    match closed.map(|dialog| dialog.kind) {
-                        Some(DialogKind::Wifi) => {
-                            view.panes.wifi.borrow_mut().take();
-                        }
-                        Some(DialogKind::Bluetooth) => {
-                            view.panes.bluetooth.borrow_mut().take();
-                        }
-                        Some(DialogKind::Brightness) => {
-                            view.panes.brightness.borrow_mut().take();
-                        }
-                        Some(DialogKind::Temperatures) => {
-                            view.thermal.pane.borrow_mut().take();
-                            view.sync_temperature_poll();
-                        }
-                        Some(DialogKind::Power) => {
-                            view.panes.power.borrow_mut().take();
-                        }
-                        Some(DialogKind::Audio) => {
-                            view.panes.audio.borrow_mut().take();
-                        }
-                        Some(DialogKind::Media) => {
-                            view.panes.media.borrow_mut().take();
-                        }
-                        Some(DialogKind::Notifications) => {
-                            view.notification_preferences.borrow_mut().take();
-                        }
-                        _ => (),
-                    }
-                }
-                if view
-                    .preferences
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|p| p.window == *window)
-                {
-                    view.preferences.borrow_mut().take();
-                }
+            {
+                view.dialog.borrow_mut().take();
             }
             glib::Propagation::Proceed
         });

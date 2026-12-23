@@ -1,4 +1,5 @@
 use super::*;
+use crate::device_settings::t;
 
 impl BrightnessPane {
     pub(super) fn refresh(self: &Rc<Self>) {
@@ -155,9 +156,16 @@ impl BrightnessPane {
             } else if current.is_some_and(|(target, _)| target == edit.target) {
                 self.cancel_edit();
                 self.message.set(Some(match error {
-                    WriteError::PermissionDenied => "Нет разрешения на изменение яркости",
-                    WriteError::Conflict => "Состояние подсветки изменилось",
-                    WriteError::Failed => "Не удалось изменить яркость",
+                    WriteError::PermissionDenied => t(
+                        "Нет разрешения на изменение яркости",
+                        "Permission denied when changing brightness",
+                    ),
+                    WriteError::Conflict => {
+                        t("Состояние подсветки изменилось", "Backlight state changed")
+                    }
+                    WriteError::Failed => {
+                        t("Не удалось изменить яркость", "Could not change brightness")
+                    }
                 }));
             }
             self.render();

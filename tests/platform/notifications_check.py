@@ -20,10 +20,10 @@ OBJECT = "/org/freedesktop/Notifications"
 
 
 class Client:
-    def __init__(self, address):
+    def __init__(self, address, connection=None):
         flags = (Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
                  | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION)
-        self.connection = Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
+        self.connection = connection or Gio.DBusConnection.new_for_address_sync(address, flags, None, None)
         self.events = []
 
     def call(self, method, signature=None, values=(), *, service=SERVICE):
@@ -88,7 +88,7 @@ def image_file(env, color):
 
 
 class NotificationCheck:
-    def __init__(self, address):
+    def __init__(self, address, connection=None):
         self.existing = Client(address)
         self.sender = Client(address)
         self.observer = Client(address)

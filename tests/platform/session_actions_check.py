@@ -2,12 +2,11 @@
 
 import json
 from pathlib import Path
-import select
 import subprocess
-import time
-import tomllib
 
 from gi.repository import Gio, GLib
+
+from native_device_actions import Actions
 
 
 LOGIN = "org.freedesktop.login1"
@@ -44,7 +43,9 @@ class Fixture:
         info = Gio.DBusNodeInfo.new_for_xml(
             f'<node><interface name="{interface}">{members}</interface></node>'
         )
-        self.connection.register_object(path, info.interfaces[0], self.method, self.property, None)
+        self.connection.register_object_with_closures2(
+            path, info.interfaces[0], self.method, self.property, None
+        )
 
     def register(self, name, path, members):
         self.object(path, f"{name}.Manager", members)
@@ -80,76 +81,79 @@ def run(args, env, ctl, wait, compositor_pid):
     # Neither machine power nor the user manager may reach a real bus.
     address = env["DBUS_SESSION_BUS_ADDRESS"]
     assert env["DBUS_SYSTEM_BUS_ADDRESS"] == address
+    ui = Actions(env, wait)  # Reject personal D-Bus endpoints before creating fixtures.
     fixture = Fixture(address)
     output = Path(args.report).parent
     ctl("power", "show", "HEADLESS-1")
-    wait(lambda: (state := tomllib.loads(ctl("dialog", "state").stdout))["mapped"]
-         and state["kind"] == "power")
+    menu = ("Session", "Сеанс")
+    cancel = ("Cancel", "Отмена")
+    power_off = ("Power off", "Выключить")
+    restart = ("Restart", "Перезагрузить")
+    logout = ("Log out", "Выйти из сеанса")
 
-    with subprocess.Popen([args.pointer, "1280", "720"], env=env, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, text=True, bufsize=1) as pointer:
-        def click(x, y):
-            for command in (f"move {x} {y}", "button 272 1", "button 272 0"):
-                pointer.stdin.write(command + "\n")
-                pointer.stdin.flush()
-                assert select.select([pointer.stdout], [], [], 3)[0]
-                assert pointer.stdout.readline().strip() == "ok"
-            time.sleep(.15)
-
-        def capture(name):
+    def capture(name):
+        if args.grim:
             subprocess.run([args.grim, "-o", "HEADLESS-1", output / name],
                            env=env, check=True, timeout=5)
 
-        def choose(y):
-            click(785, 154)
-            click(780, y)
+    def choose(action):
+        ui.press(menu)
+        ui.press(action)
+        wait(lambda: ui.has(cancel))
 
-        def expect(*events):
-            def reached():
-                fixture.dispatch()
-                return len(fixture.calls) >= len(events)
-
-            wait(reached, seconds=4)
-            assert fixture.calls == list(events), fixture.calls
-            fixture.calls.clear()
-
-        try:
-            click(785, 154)
-            capture("preview-session-menu.png")
-            click(780, 413)
-            capture("preview-session-confirmation.png")
-            click(681, 245)
+    def expect(*events):
+        def reached():
             fixture.dispatch()
-            assert fixture.calls == [], fixture.calls
+            return len(fixture.calls) >= len(events)
 
-            choose(366)
-            click(789, 245)
-            expect(("CanReboot", ()), ("Reboot", (False,)))
+        wait(reached, seconds=4)
+        assert fixture.calls == list(events), fixture.calls
+        fixture.calls.clear()
 
-            fixture.permission = "challenge"
-            choose(413)
-            click(789, 245)
-            expect(("CanPowerOff", ()))
-            fixture.permission = "yes"
-            choose(413)
-            click(789, 245)
-            expect(("CanPowerOff", ()), ("PowerOff", (False,)))
+    ui.press(menu)
+    wait(lambda: ui.has(power_off))
+    capture("preview-session-menu.png")
+    ui.press(power_off)
+    wait(lambda: ui.has(cancel))
+    capture("preview-session-confirmation.png")
+    ui.press(cancel)
+    wait(lambda: not ui.has(cancel))
+    fixture.dispatch()
+    assert fixture.calls == [], fixture.calls
 
-            fixture.main_pid = compositor_pid + 1
-            choose(314)
-            click(789, 245)
-            expect(("GetUnit", (COMPOSITOR,)), ("MainPID", ()))
-            fixture.main_pid = compositor_pid
-            choose(314)
-            click(789, 245)
-            expect(("GetUnit", (COMPOSITOR,)), ("MainPID", ()),
-                   ("StopUnit", (COMPOSITOR, "fail")))
-        finally:
-            pointer.stdin.write("quit\n")
-            pointer.stdin.flush()
-            assert pointer.wait(timeout=3) == 0
+    choose(restart)
+    ui.press(restart)
+    expect(("CanReboot", ()), ("Reboot", (False,)))
 
-    ctl("dialog", "close")
+    fixture.permission = "challenge"
+    choose(power_off)
+    ui.press(power_off)
+    expect(("CanPowerOff", ()))
+    wait(lambda: ui.has((
+        "The system requires additional authorization for this action",
+        "Система требует дополнительную авторизацию для этого действия",
+    )))
+    fixture.permission = "yes"
+    choose(power_off)
+    ui.press(power_off)
+    expect(("CanPowerOff", ()), ("PowerOff", (False,)))
+
+    fixture.main_pid = compositor_pid + 1
+    choose(logout)
+    ui.press(logout)
+    expect(("GetUnit", (COMPOSITOR,)), ("MainPID", ()))
+    wait(lambda: ui.has((
+        "Logout requires a Labwc session started by UWSM",
+        "Выход доступен в сеансе Labwc, запущенном через UWSM",
+    )))
+    fixture.main_pid = compositor_pid
+    choose(logout)
+    ui.press(logout)
+    expect(("GetUnit", (COMPOSITOR,)), ("MainPID", ()), ("StopUnit", (COMPOSITOR, "fail")))
+
+    close = ("Close", "Закрыть")
+    ui.press(close)
+    wait(lambda: not ui.has(close))
     result = {"passed": True, "cancel_sends_no_request": True, "confirmed_reboot": True,
               "confirmed_power_off": True, "authorization_required_blocks_power_off": True,
               "other_compositor_blocks_logout": True, "confirmed_current_labwc_logout": True}

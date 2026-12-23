@@ -104,15 +104,6 @@ impl View {
             .any(|p| !monitors.contains(&p.monitor));
         if removed {
             self.tray.menus.close();
-            self.close_status_popup();
-            if self
-                .quick_appearance
-                .borrow()
-                .as_ref()
-                .is_some_and(|quick| !monitors.contains(&quick.monitor))
-            {
-                self.close_quick_settings();
-            }
         }
         if self
             .dialog
@@ -151,26 +142,14 @@ impl View {
                 };
                 match item {
                     PanelItem::Menu => view.launcher(Some(&source), ""),
-                    PanelItem::Settings => view.settings(Some(&source)),
-                    PanelItem::Clock => view.toggle_control_center(Some(&source), ""),
-                    PanelItem::Wifi => view.status_menu(&source, item, DialogKind::Wifi),
-                    PanelItem::Bluetooth => view.status_menu(&source, item, DialogKind::Bluetooth),
-                    PanelItem::Brightness => view.show_brightness(Some(&source), ""),
-                    PanelItem::Temperatures => {
-                        view.status_menu(&source, item, DialogKind::Temperatures)
-                    }
-                    PanelItem::Power => view.status_menu(&source, item, DialogKind::Power),
-                    PanelItem::Audio => view.status_menu(&source, item, DialogKind::Audio),
-                    PanelItem::Media => view.show_media(&source),
                     PanelItem::Notifications => view.show_notifications(Some(&source), ""),
-                    PanelItem::Appearance => {
-                        view.settings_section(Some(&source), PreferencesSection::Appearance);
+                    item if crate::device_settings::panel_route(item).is_some() => {
+                        view.request_settings(
+                            crate::device_settings::panel_route(item).unwrap(),
+                            source.connector().as_deref().unwrap_or(""),
+                        );
                     }
-                    PanelItem::Dock => {
-                        view.settings_section(Some(&source), PreferencesSection::Dock);
-                    }
-                    PanelItem::Active | PanelItem::Status | PanelItem::Spacer | PanelItem::Tray => {
-                    }
+                    _ => {}
                 }
             });
             self.tray.attach(&panel.tray, monitor);
@@ -188,14 +167,6 @@ impl View {
         }
         {
             let settings = self.settings.borrow();
-            if self
-                .status_popup
-                .borrow()
-                .as_ref()
-                .is_some_and(|m| !settings.panel.is_visible(m.item))
-            {
-                self.close_status_popup();
-            }
             for panel in self.outputs.panels.borrow().iter() {
                 panel.configure(&settings.panel);
             }

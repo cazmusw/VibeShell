@@ -80,7 +80,6 @@ def run(args, env, children, ctl, wait, config_file):
     banners = "870,32 410x540"
     page = "415,85 450x470"
     history = "435,235 410x304"
-    toggle = (470, 160)
     clear = (770, 203)
 
     def first_card():
@@ -94,6 +93,14 @@ def run(args, env, children, ctl, wait, config_file):
         x, y, width, _ = first_card()
         click(x + width - 19, y - 18)
 
+    def image_in_history(color):
+        try:
+            wait(lambda: shows_color(args, env, history, color))
+        except TimeoutError:
+            Path(args.report).with_name("history-image-failure.png").write_bytes(
+                subprocess.check_output([args.grim, "-o", "HEADLESS-1", "-"], env=env, timeout=5))
+            raise
+
     def press(key):
         subprocess.run([args.wtype, "-k", key], env=env, check=True, timeout=5)
 
@@ -103,7 +110,9 @@ def run(args, env, children, ctl, wait, config_file):
                 and event[0] != "ActivationToken"]
 
     def toggle_dnd(expected):
-        click(*toggle)
+        # History contains no duplicate preference: the native Settings switch uses
+        # the same Shell1 key. Here test history and banner behaviour for both values.
+        ctl("config", "set", "general.do_not_disturb=" + str(expected).lower())
         wait(lambda: settings()["do_not_disturb"] is expected)
         assert tomllib.loads(config_file.read_text())["general"]["do_not_disturb"] is expected
 
@@ -198,7 +207,7 @@ def run(args, env, children, ctl, wait, config_file):
         sender.close(image)
         closed(image, 3)
         open_history()
-        wait(lambda: shows_color(args, env, history, color))
+        image_in_history(color)
         close_history()
 
         file_color = b"\x14\xd9\x8c"
@@ -209,7 +218,7 @@ def run(args, env, children, ctl, wait, config_file):
         closed(local, 3)
         path.unlink()
         open_history()
-        wait(lambda: shows_color(args, env, history, file_color))
+        image_in_history(file_color)
         close_history()
 
         open_history()
@@ -251,20 +260,16 @@ def run(args, env, children, ctl, wait, config_file):
         app_path = Path(env["XDG_DATA_HOME"]) / "applications" / source_id
         app_path.write_text("[Desktop Entry]\nType=Application\nName=Notification fixture\n"
                             "DBusActivatable=true\nExec=" + sys.executable + "\n")
-        source = Client(env["DBUS_SESSION_BUS_ADDRESS"])
-        source.subscribe()
-        assert source.call("RequestName", "(su)", (source_name, 4), service=BUS) == (1,)
-        interface = Gio.DBusNodeInfo.new_for_xml(
-            '<node><interface name="org.freedesktop.Application"><method name="Activate">'
-            '<arg type="a{sv}" direction="in"/></method></interface></node>'
-        ).interfaces[0]
+        # A registered GApplication owns the sender connection and exposes the
+        # actual org.freedesktop.Application.Activate implementation. No
+        # hand-built Python GClosure or autostart of an external process.
+        app = Gio.Application.new(source_name, Gio.ApplicationFlags.FLAGS_NONE)
         activates = []
+        app.connect("activate", lambda _: activates.append("Activate"))
+        assert app.register(None) and not app.get_is_remote()
+        source = Client(env["DBUS_SESSION_BUS_ADDRESS"], app.get_dbus_connection())
+        source.subscribe()
 
-        def activated(connection, sender_name, object_path, interface_name, method, params, inv):
-            activates.append(method)
-            inv.return_value(None)
-
-        registration = source.connection.register_object(source_path, interface, activated, None, None)
         spoof = sender.notify("Another sender cannot open the fixture",
                              hints={"desktop-entry": GLib.Variant("s", source_id)})
         sender.close(spoof)
@@ -290,8 +295,7 @@ def run(args, env, children, ctl, wait, config_file):
         assert activates == ["Activate"]
         assert signals(source, owned) == [("NotificationClosed", (owned, 3))]
         wait(lambda: not dialog()["mapped"])
-        source.connection.unregister_object(registration)
-        source.connection.close_sync(None)
+        app.quit()
     finally:
         if pointer.poll() is None:
             pointer.stdin.write("quit\n")

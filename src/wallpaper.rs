@@ -317,6 +317,9 @@ mod playlist;
 pub use playlist::Playlist;
 mod render_policy;
 pub(super) fn tr<'a>(ru: &'a str, en: &'a str) -> &'a str {
+    if let Some(english) = mosaic_design::language_override() {
+        return if english { en } else { ru };
+    }
     let english = gtk::glib::language_names()
         .first()
         .is_some_and(|locale| locale.starts_with("en"));
@@ -326,4 +329,9 @@ pub mod engine;
 mod engine_ui;
 mod preview;
 pub(crate) mod ui;
+pub use ui::settings_editor::{preview_in_settings, settings_page};
+
+fn config_path() -> PathBuf {
+    gtk::glib::user_config_dir().join("mosaic-shell/wallpapers.toml")
+}
 mod video;

@@ -15,6 +15,11 @@ def run(args,env,ctl,wait,fixture):
     def shown_on(kind, connector):
         state=dialog()
         return state['mapped'] and state['kind']==kind and state['connector']==connector
+    def native_page(kind):
+        # xdg-toplevel placement belongs to the compositor; the reported connector
+        # must nevertheless be a currently mapped output, never a requested fake.
+        state=dialog()
+        return state['mapped'] and state['kind']==kind and state['connector'] in {p['connector'] for p in panels()}
     def close_dialog():
         ctl('dialog','close')
         wait(lambda:not dialog()['mapped'])
@@ -69,17 +74,17 @@ def run(args,env,ctl,wait,fixture):
         # binds wl_pointer before the first press on the panel.
         send('move 20 200')
         ctl('settings','panel-editor')
-        wait(lambda:shown_on('settings',active))
+        wait(lambda:native_page('panel'))
         close_dialog()
         ctl('control-center')
-        wait(lambda:shown_on('control-center',active))
+        wait(lambda:native_page('control-center'))
         ctl('control-center',other['connector'])
-        wait(lambda:shown_on('control-center',other['connector']))
+        wait(lambda:native_page('control-center'))
         close_dialog()
         ctl('window','minimize',*w[:2])
         wait(lambda:fixture()[4]=='true')
         ctl('settings','panel-editor')
-        wait(lambda:shown_on('settings',other['connector']))
+        wait(lambda:native_page('panel'))
         close_dialog()
         ctl('window','activate',*w[:2])
         wait(lambda:fixture()[3]=='true')
@@ -97,7 +102,8 @@ def run(args,env,ctl,wait,fixture):
         ctl('settings','panel-editor')
         wait(lambda:dialog()['mapped'])
         ctl('dock','show')
-        wait(lambda:not dialog()['mapped'])
+        assert native_page('panel'), 'Showing the dock must not close independent Settings'
+        close_dialog()
         assert tomllib.loads(ctl('dock','state').stdout)['visible']
 
         def key(name):
@@ -183,8 +189,11 @@ def run(args,env,ctl,wait,fixture):
         wait(lambda:dock_state(active)['width']>dock_state(remote)['width']>0)
 
         dock = dock_state(remote)
-        grid_x = other['x']-left+(other['width']+dock['width'])//2-42
-        grid_y = other['y']-top+other['height']-12-dock['height']//2
+        # No app is pinned or running on this remote output: its visible row
+        # consists of Trash and Applications. Use the right half of the two icons,
+        # not the transparent margins in the magnification surface's allocation.
+        grid_x = other['x']-left+other['width']//2+dock['icon_size']//2
+        grid_y = other['y']-top+other['height']-8-dock['icon_size']//2
         send(f"move {grid_x} {grid_y}")
         send('button 272 1')
         send('button 272 0')
@@ -229,13 +238,15 @@ def run(args,env,ctl,wait,fixture):
         pointer.terminate()
         pointer.wait(timeout=3)
 
-    # Close shell-owned dialogs before their output disappears.
+    # A compositor-managed Settings window survives removal of a monitor.
+    # A shell-owned launcher below, in contrast, is tied to its source output.
     patch("dock.preferred_output='HEADLESS-2'")
     ctl('control-center','HEADLESS-2')
-    wait(lambda:shown_on('control-center','HEADLESS-2'))
+    wait(lambda:native_page('control-center'))
     change('--output','HEADLESS-2','--off')
     wait(lambda:len(panels())==1 and selected()==['HEADLESS-1'])
-    wait(lambda:not dialog()['mapped'])
+    wait(lambda:shown_on('control-center','HEADLESS-1'))
+    close_dialog()
     assert len(topology())==1
     assert tomllib.loads(ctl('config','get').stdout)['dock']['preferred_output']=='HEADLESS-2'
     assert tomllib.loads(ctl('config','get').stdout)['pins']==pins
@@ -243,7 +254,10 @@ def run(args,env,ctl,wait,fixture):
         change('--output','HEADLESS-2','--on','--scale','1.5','--pos','0,0')
         wait(lambda:len(panels())==2 and selected()==['HEADLESS-2'])
         wait(lambda:sum(o['dock_mapped'] for o in topology())==2)
+        ctl('launcher','HEADLESS-2')
+        wait(lambda:shown_on('launcher','HEADLESS-2'))
         change('--output','HEADLESS-2','--off');wait(lambda:len(panels())==1 and selected()==['HEADLESS-1'])
+        wait(lambda:not dialog()['mapped'])
     patch('dock.all_outputs=false')
     change('--output','HEADLESS-1','--scale','2')
     wait(lambda:topology()[0]['scale']==2.0)
@@ -259,10 +273,10 @@ def run(args,env,ctl,wait,fixture):
     assert tomllib.loads(ctl('config','get').stdout)['pins']==pins
     patch("dock.preferred_output=''")
     result={'passed':True,'two_panels_one_dock':True,'mixed_scales_negative_placement':True,
-            'preferred_fallback_reconnect':True,'pins_preserved':True,'dialog_closed_on_disconnect':True,
+            'preferred_fallback_reconnect':True,'pins_preserved':True,'launcher_closed_on_disconnect':True,'native_settings_survive_disconnect':True,
             'fullscreen_scoped_to_output':True,'zero_outputs_recovered':True,'scale_change_resized':True,
-            'cli_dialog_prefers_active_then_dock_output':True,'panel_click_uses_own_output':True,
-            'escape_closes_dialog':True,'dock_focus_dismisses_dialog':True,
+            'native_settings_report_mapped_connector':True,'panel_click_uses_own_output':True,
+            'escape_closes_dialog':True,'show_dock_preserves_native_settings':True,
             'dock_filter_follows_window_output_events':True,'dock_filter_keeps_pins':True,
             'dock_filter_scopes_cards':True,'dock_filter_restores_global_scope':True,
             'remote_only_pin_launches':True,'all_outputs_live_toggle':True,

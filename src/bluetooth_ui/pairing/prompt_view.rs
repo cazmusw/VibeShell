@@ -1,4 +1,5 @@
 use super::*;
+use crate::device_settings::{device_format, t};
 
 impl BluetoothPane {
     pub(in crate::bluetooth_ui) fn render_pairing(self: &Rc<Self>) {
@@ -11,19 +12,36 @@ impl BluetoothPane {
         let prompt = pairing.visible_prompt();
         let kind = prompt.map(|prompt| prompt.kind.as_str());
         let description = match kind {
-            Some("confirm") => format!(
+            Some("confirm") => device_format!(
                 "Подтвердите, что на устройстве «{identity}» показан код {}.",
+                "Confirm that device “{identity}” shows code {}.",
                 prompt.unwrap().code
             ),
-            Some("authorize") => format!("Разрешить сопряжение с устройством «{identity}»?"),
-            Some("pin") => format!("Введите PIN-код устройства «{identity}»."),
-            Some("passkey") => format!("Введите цифровой код устройства «{identity}»."),
-            Some("display") => format!(
+            Some("authorize") => device_format!(
+                "Разрешить сопряжение с устройством «{identity}»?",
+                "Allow pairing with “{identity}”?"
+            ),
+            Some("pin") => device_format!(
+                "Введите PIN-код устройства «{identity}».",
+                "Enter the PIN for “{identity}”."
+            ),
+            Some("passkey") => device_format!(
+                "Введите цифровой код устройства «{identity}».",
+                "Enter the numeric passkey for “{identity}”."
+            ),
+            Some("display") => device_format!(
                 "Введите код {} на устройстве «{identity}» и подтвердите ввод на нём.",
+                "Enter {} on “{identity}” and confirm on that device.",
                 prompt.unwrap().code
             ),
-            _ if pairing.cancelling => format!("Отмена сопряжения с устройством «{identity}»…"),
-            _ => format!("Сопряжение с устройством «{identity}»…"),
+            _ if pairing.cancelling => device_format!(
+                "Отмена сопряжения с устройством «{identity}»…",
+                "Cancelling pairing with “{identity}”…"
+            ),
+            _ => device_format!(
+                "Сопряжение с устройством «{identity}»…",
+                "Pairing with “{identity}”…"
+            ),
         };
         let (description, actions) = self.inline_controls(&description);
         self.inline.append(&description);
@@ -39,7 +57,7 @@ impl BluetoothPane {
             )
         }) {
             let id = prompt.id;
-            let reject = gtk::Button::with_label("Отклонить");
+            let reject = gtk::Button::with_label(t("Отклонить", "Reject"));
             let weak = Rc::downgrade(self);
             reject.connect_clicked(move |_| {
                 if let Some(pane) = weak.upgrade() {
@@ -51,9 +69,9 @@ impl BluetoothPane {
             let entry = matches!(prompt.kind.as_str(), "pin" | "passkey").then(|| {
                 let entry = gtk::Entry::new();
                 let hint = if passkey {
-                    "Цифровой код"
+                    t("Цифровой код", "Numeric passkey")
                 } else {
-                    "PIN-код"
+                    t("PIN-код", "PIN")
                 };
                 entry.set_placeholder_text(Some(hint));
                 entry.update_property(&[gtk::accessible::Property::Label(hint)]);
@@ -65,9 +83,9 @@ impl BluetoothPane {
                 entry
             });
             let accept = gtk::Button::with_label(if entry.is_some() {
-                "Отправить"
+                t("Отправить", "Send")
             } else {
-                "Подтвердить"
+                t("Подтвердить", "Confirm")
             });
             if let Some(entry) = &entry {
                 accept.set_sensitive(false);
@@ -90,7 +108,7 @@ impl BluetoothPane {
             });
             actions.append(&accept);
         } else {
-            let cancel = gtk::Button::with_label("Отмена");
+            let cancel = gtk::Button::with_label(t("Отмена", "Cancel"));
             cancel.set_sensitive(!pairing.cancelling);
             let weak = Rc::downgrade(self);
             cancel.connect_clicked(move |_| {

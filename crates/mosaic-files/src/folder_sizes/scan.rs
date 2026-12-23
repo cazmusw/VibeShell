@@ -8,6 +8,12 @@ pub(super) struct Stamp {
     changed: (i64, u64),
 }
 
+impl Stamp {
+    pub(super) fn id(self) -> (u64, u64) {
+        (self.dev, self.ino)
+    }
+}
+
 impl From<Stat> for Stamp {
     fn from(stat: Stat) -> Self {
         Self {
@@ -24,6 +30,8 @@ pub(super) enum ScanError {
     Cancelled,
     Unavailable,
     Partial(u64),
+    Unstable,
+    Unindexed,
 }
 
 impl From<rustix::io::Errno> for ScanError {

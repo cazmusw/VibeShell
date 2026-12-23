@@ -1,4 +1,5 @@
 use super::*;
+use crate::device_settings::t;
 
 impl BluetoothPane {
     pub(super) fn refresh(self: &Rc<Self>) {
@@ -139,11 +140,17 @@ impl BluetoothPane {
 pub(super) fn action_error(error: &glib::Error) -> &'static str {
     let name = gio::DBusError::remote_error(error);
     match name.as_deref().and_then(|name| name.rsplit('.').next()) {
-        Some("PermissionDenied") => "BlueZ запретил действие",
-        Some("Conflict") => "Состояние Bluetooth изменилось",
-        Some("Cancelled") => "Сопряжение отменено",
-        Some("Timeout") => "Истекло время ожидания Bluetooth",
-        _ => "Не удалось выполнить действие Bluetooth",
+        Some("PermissionDenied") => t("BlueZ запретил действие", "BlueZ denied the operation"),
+        Some("Conflict") => t("Состояние Bluetooth изменилось", "Bluetooth state changed"),
+        Some("Cancelled") => t("Сопряжение отменено", "Pairing cancelled"),
+        Some("Timeout") => t(
+            "Истекло время ожидания Bluetooth",
+            "Bluetooth request timed out",
+        ),
+        _ => t(
+            "Не удалось выполнить действие Bluetooth",
+            "Bluetooth operation failed",
+        ),
     }
 }
 

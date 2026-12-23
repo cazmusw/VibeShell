@@ -1,4 +1,5 @@
 use super::*;
+use crate::device_settings::t;
 
 impl WifiPane {
     pub(super) fn set_wireless(self: &Rc<Self>, enabled: bool) {
@@ -28,7 +29,8 @@ impl WifiPane {
             if let Some(pane) = weak.upgrade() {
                 pane.switching.set(false);
                 if result.is_err() {
-                    *pane.message.borrow_mut() = "Не удалось переключить Wi-Fi".into();
+                    *pane.message.borrow_mut() =
+                        t("Не удалось переключить Wi-Fi", "Could not switch Wi-Fi").into();
                     pane.render_status();
                 }
                 pane.refresh();
@@ -85,18 +87,20 @@ impl WifiPane {
                 };
                 let outcome =
                     if !snapshot.available || !snapshot.enabled || !snapshot.hardware_enabled {
-                        Some("Wi-Fi недоступен")
+                        Some(t("Wi-Fi недоступен", "Wi-Fi unavailable"))
                     } else if let Some(adapter) = adapter {
                         if operation.accepted {
                             operation.operation.outcome(adapter).or_else(|| {
-                                (operation.started.elapsed() >= deadline)
-                                    .then_some("NetworkManager не подтвердил завершение операции")
+                                (operation.started.elapsed() >= deadline).then_some(t(
+                                    "NetworkManager не подтвердил завершение операции",
+                                    "NetworkManager did not confirm the operation",
+                                ))
                             })
                         } else {
                             None
                         }
                     } else {
-                        Some("Адаптер отключён")
+                        Some(t("Адаптер отключён", "Adapter disconnected"))
                     };
                 if let Some(outcome) = outcome {
                     *self.message.borrow_mut() = outcome.into();
@@ -286,7 +290,7 @@ impl WifiPane {
                         pending.accepted = true;
                         pending.started = Instant::now();
                         matches!(pending.operation, Operation::Scan(None))
-                            .then_some("Не удалось подтвердить запрос NetworkManager")
+                            .then_some(t("Не удалось подтвердить запрос NetworkManager", "Could not confirm the NetworkManager request"))
                     }
                     Err(error) => {
                         let detail = error.to_string();
@@ -301,15 +305,15 @@ impl WifiPane {
                                     mode,
                                 });
                             }
-                            "Для этой сети нет сохранённого профиля"
+                            t("Для этой сети нет сохранённого профиля", "No saved profile for this network")
                         } else if detail.contains("SecretsUnavailable") {
-                            "NetworkManager не получил пароль. Проверьте агент секретов."
+                            t("NetworkManager не получил пароль. Проверьте агент секретов.", "NetworkManager did not receive a password. Check the secrets agent.")
                         } else if detail.contains("PermissionDenied") {
-                            "NetworkManager запретил операцию"
+                            t("NetworkManager запретил операцию", "NetworkManager denied the operation")
                         } else if detail.contains("Conflict") {
-                            "Состояние изменилось или операция уже выполняется"
+                            t("Состояние изменилось или операция уже выполняется", "State changed or another operation is already in progress")
                         } else {
-                            "Не удалось подтвердить запрос NetworkManager"
+                            t("Не удалось подтвердить запрос NetworkManager", "Could not confirm the NetworkManager request")
                         };
                         Some(message)
                     }

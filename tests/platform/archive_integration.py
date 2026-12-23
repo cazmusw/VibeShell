@@ -12,6 +12,7 @@ def main():
     parser.add_argument("--registry", type=Path, required=True)
     parser.add_argument("--schema", type=Path)
     parser.add_argument("--inner", action="store_true")
+    parser.add_argument("--appearance-focus", action="store_true", help="Run the independent palette and notification checks in the same private harness.")
     a = parser.parse_args()
     if os.getuid() == 0:
         raise SystemExit("Use an unprivileged user.")
@@ -67,6 +68,10 @@ def main():
             schema = a.schema.resolve()
             outer.extend(["--ro-bind", str(schema), str(schema)])
             cli = ["--schema", str(schema)]
+        if a.appearance_focus:
+            cli += ["--appearance-focus"]
+            outer += ["--ro-bind", str(Path(__file__).with_name("appearance_focus.py").resolve()), "/appearance_focus.py"]
+        work = "/tmp/mosaic-appearance-focus" if a.appearance_focus else "/work"
         outer += [
             "--ro-bind",
             str(a.bin.resolve()),
@@ -76,14 +81,14 @@ def main():
             "/check.py",
             "--bind",
             str(a.out.resolve()),
-            "/work",
+            work,
             "--chdir",
-            "/work",
+            work,
             "--",
             os.path.realpath(sys.executable),
             "/check.py",
             "/apps",
-            "/work",
+            work,
             "--registry",
             str(a.registry.resolve()),
             "--inner",
@@ -106,7 +111,10 @@ def main():
         (root / d).mkdir(mode=0o700)
     for f in ("autostart", "environment"):
         (root / "labwc" / f).write_text("")
-    (root / "labwc/rc.xml").write_text("<labwc_config/>")
+    (root / "labwc/rc.xml").write_text(
+        '<labwc_config><windowRules><windowRule identifier="org.mosaic.Files"><action name="ToggleFullscreen"/></windowRule></windowRules></labwc_config>'
+        if a.appearance_focus else "<labwc_config/>"
+    )
     addr = "unix:path=" + str(root / "run/bus")
     (root / "dbus.conf").write_text(
         "<busconfig><type>session</type><auth>EXTERNAL</auth><listen>"
@@ -238,6 +246,11 @@ def main():
                 lambda: find(name, "push button", scope) or find(name, "button", scope),
                 name,
             )
+
+        if a.appearance_focus:
+            from appearance_focus import verify
+            verify(a.bin,root,launch,wait,walk,find,owner)
+            return
 
         # Start through Mosaic Files. No Archive Manager was running beforehand.
         assert not owner("org.mosaic.Archive")

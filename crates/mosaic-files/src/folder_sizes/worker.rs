@@ -1,80 +1,223 @@
+//! One worker for the process. Windows subscribe to roots, never to a timer
+//! that walks the whole view. Only this thread touches the index or disk cache.
 use super::{
-    MAX_CACHE_AGE, MAX_PATH_BYTES, Value,
-    cache::{Record, affected, read_cache, save, timestamp},
-    scan::{ScanError, directory_stamp, scan},
+    cache::{Record, timestamp},
+    index::Index,
+    *,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
-};
+use std::{collections::VecDeque, sync::mpsc, time::Instant};
 
-// A parent timestamp cannot detect writes deep inside an existing subtree.
-pub(super) const RECHECK_AFTER: u64 = 180;
+type Sink = async_channel::Sender<(PathBuf, Value)>;
+pub(super) enum Command {
+    Show(u64, Vec<PathBuf>, bool, Arc<AtomicBool>, Sink),
+    Hide(u64),
+    Verify(PathBuf),
+    Invalidate(HashSet<PathBuf>),
+}
 
-pub(super) fn work(
-    path: &Path,
-    folders: Vec<PathBuf>,
-    force: bool,
-    mut invalidations: HashSet<PathBuf>,
-    cancel: &AtomicBool,
-    mut publish: impl FnMut(PathBuf, Value),
-) {
-    let records = read_cache(path);
-    let now = timestamp();
-    let mut pending = Vec::new();
-    let mut stale = Vec::new();
-    for folder in &folders {
-        if cancel.load(Ordering::Relaxed) {
-            break;
-        }
-        if let Some(record) = records.get(folder)
-            && !affected(folder, &invalidations)
-            && now.saturating_sub(record.measured_at) <= MAX_CACHE_AGE
-            && directory_stamp(folder) == Ok(record.stamp)
-        {
-            let age = now.saturating_sub(record.measured_at);
-            if !force && record.measured_at <= now && age < RECHECK_AFTER {
-                publish(folder.clone(), Value::Measured(record.bytes));
-            } else {
-                publish(folder.clone(), Value::Cached(record.bytes));
-                stale.push(folder.clone());
-            }
-        } else {
-            pending.push(folder.clone());
+struct Subscriber {
+    folders: HashSet<PathBuf>,
+    seen: HashMap<PathBuf, Value>,
+    cancel: Arc<AtomicBool>,
+    send: Sink,
+}
+impl Subscriber {
+    fn emit(&mut self, path: &Path, value: Value) {
+        if self.seen.get(path) != Some(&value) && !self.cancel.load(Ordering::Relaxed) {
+            self.seen.insert(path.to_owned(), value);
+            let _ = self.send.send_blocking((path.to_owned(), value));
         }
     }
+}
 
+#[derive(Default)]
+struct Pending {
+    queue: VecDeque<PathBuf>,
+    known: HashSet<PathBuf>,
+}
+impl Pending {
+    fn push(&mut self, p: PathBuf) {
+        if self.known.insert(p.clone()) {
+            self.queue.push_back(p);
+        }
+    }
+    fn pop(&mut self) -> Option<PathBuf> {
+        let p = self.queue.pop_front()?;
+        self.known.remove(&p);
+        Some(p)
+    }
+}
+
+pub(super) fn serve(cache_file: &Path, commands: mpsc::Receiver<Command>) {
+    let mut index = Index::default();
+    let mut disk = cache::read_cache(cache_file);
     let mut updates = HashMap::new();
-    let mut saved = Instant::now();
-    for folder in pending.into_iter().chain(stale) {
-        if cancel.load(Ordering::Relaxed) {
+    let mut subscribers: HashMap<u64, Subscriber> = HashMap::new();
+    let mut pending = Pending::default();
+    let mut retry = HashSet::new();
+    let mut last_probe = Instant::now();
+    let mut last_fallback = Instant::now();
+    let mut last_save = Instant::now();
+    loop {
+        let delay = if pending.queue.is_empty() {
+            Duration::from_millis(250)
+        } else {
+            Duration::ZERO
+        };
+        let received = if subscribers.is_empty() && updates.is_empty() {
+            commands
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+        } else {
+            commands.recv_timeout(delay)
+        };
+        if matches!(received, Err(mpsc::RecvTimeoutError::Disconnected)) {
             break;
         }
-        let (value, record) = match scan(&folder, cancel) {
-            Ok((bytes, stamp)) => (
-                Value::Measured(bytes),
-                Some(Record {
-                    path: folder.as_os_str().as_encoded_bytes().to_vec(),
-                    stamp,
-                    bytes,
-                    measured_at: timestamp(),
-                }),
-            ),
-            Err(ScanError::Cancelled) => break,
-            Err(ScanError::Unavailable) => (Value::Unavailable, None),
-            Err(ScanError::Partial(bytes)) => (Value::Partial(bytes), None),
-        };
-        publish(folder.clone(), value);
-        if folder.as_os_str().as_encoded_bytes().len() <= MAX_PATH_BYTES {
-            updates.insert(folder, record);
-            if saved.elapsed() >= Duration::from_secs(2) {
-                save(path, &invalidations, std::mem::take(&mut updates));
-                invalidations.clear();
-                saved = Instant::now();
+        index.events();
+        for command in received.into_iter().chain(commands.try_iter()) {
+            match command {
+                Command::Show(id, folders, force, cancel, send) => {
+                    if cancel.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let mut sub = Subscriber {
+                        folders: folders.iter().cloned().collect(),
+                        seen: HashMap::new(),
+                        cancel,
+                        send,
+                    };
+                    for p in folders {
+                        if let Some(value) = index.fresh(&p, force) {
+                            sub.emit(&p, value);
+                            continue;
+                        }
+                        if let Some(row) = disk.get(&p)
+                            && timestamp().saturating_sub(row.measured_at) <= MAX_CACHE_AGE
+                            && directory_matches(&p, row)
+                        {
+                            sub.emit(&p, Value::Cached(row.bytes));
+                        }
+                        pending.push(p);
+                    }
+                    subscribers.insert(id, sub);
+                }
+                Command::Verify(parent) => index.verify_children(&parent),
+                Command::Hide(id) => {
+                    subscribers.remove(&id);
+                }
+                Command::Invalidate(paths) => {
+                    index.invalidate_paths(&paths);
+                }
             }
         }
+        // A visible row outside the LRU/watch budget no longer has a live
+        // guarantee: retain its last value, but show it as approximate.
+        for p in index.evictions() {
+            if index.hint(&p).is_none() {
+                for sub in subscribers.values_mut() {
+                    if let Some(Value::Measured(n)) = sub.seen.get(&p).copied() {
+                        sub.emit(&p, Value::Cached(n));
+                    }
+                }
+            }
+        }
+        let changed = index.changes();
+        for p in changed {
+            if subscribers.values().any(|s| s.folders.contains(&p)) {
+                pending.push(p);
+            }
+        }
+        if last_probe.elapsed() >= Duration::from_secs(15) {
+            let fallback = last_fallback.elapsed() >= Duration::from_secs(180);
+            let mut active = HashSet::new();
+            for s in subscribers.values() {
+                active.extend(s.folders.iter());
+            }
+            for p in active {
+                if index.hint(p).is_some() {
+                    if index.fresh(p, false).is_none() {
+                        pending.push(p.clone());
+                    }
+                } else if fallback {
+                    pending.push(p.clone());
+                }
+            }
+            if fallback {
+                last_fallback = Instant::now();
+            }
+            last_probe = Instant::now();
+        }
+        if pending.queue.is_empty() {
+            for p in retry.drain() {
+                pending.push(p);
+            }
+        }
+        if let Some(p) = pending.pop()
+            && let Some(s) = subscribers
+                .values()
+                .find(|s| s.folders.contains(&p) && !s.cancel.load(Ordering::Relaxed))
+        {
+            let measured = if let Some(value) = index.fresh(&p, false) {
+                Some((value, None))
+            } else {
+                index.measure(&p, &s.cancel)
+            };
+            if let Some((value, stamp)) = measured {
+                for sub in subscribers.values_mut().filter(|s| s.folders.contains(&p)) {
+                    sub.emit(&p, value);
+                }
+                if !cache_file.starts_with(&p)
+                    && p.as_os_str().as_encoded_bytes().len() <= MAX_PATH_BYTES
+                {
+                    match (value, stamp) {
+                        (Value::Measured(bytes) | Value::Cached(bytes), Some(stamp))
+                            if disk.get(&p).is_none_or(|r| {
+                                r.stamp != stamp
+                                    || r.bytes != bytes
+                                    || timestamp().saturating_sub(r.measured_at) >= MAX_CACHE_AGE
+                            }) =>
+                        {
+                            let record = Record {
+                                path: p.as_os_str().as_encoded_bytes().to_vec(),
+                                bytes,
+                                stamp,
+                                measured_at: timestamp(),
+                            };
+                            disk.insert(p.clone(), record.clone());
+                            updates.insert(p, Some(record));
+                        }
+                        (Value::Partial(_) | Value::Unavailable, _)
+                            if disk.remove(&p).is_some() =>
+                        {
+                            updates.insert(p, None);
+                        }
+                        _ => {}
+                    }
+                }
+            } else if subscribers
+                .values()
+                .any(|other| other.folders.contains(&p) && !other.cancel.load(Ordering::Relaxed))
+            {
+                retry.insert(p);
+            }
+        }
+        // Do not repeatedly rewrite the cache file just because rows are visible.
+        if !updates.is_empty()
+            && (pending.queue.is_empty() || last_save.elapsed() >= Duration::from_secs(2))
+        {
+            cache::save(cache_file, &HashSet::new(), std::mem::take(&mut updates));
+            if disk.len() > MAX_RECORDS {
+                disk = cache::read_cache(cache_file);
+            }
+            last_save = Instant::now();
+        }
     }
-    save(path, &invalidations, updates);
+    cache::save(cache_file, &HashSet::new(), updates);
+}
+
+fn directory_matches(p: &Path, r: &Record) -> bool {
+    // A restart missed events. The root inode is enough for a *provisional*
+    // display only; even unchanged parent mtimes cannot certify descendants.
+    scan::directory_stamp(p).is_ok_and(|s| s.id() == r.stamp.id())
 }

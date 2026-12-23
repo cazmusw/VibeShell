@@ -16,7 +16,6 @@ pub struct Panel {
     pub status: gtk::Label,
     pub tray: gtk::Box,
     temperatures: gtk::Label,
-    quick: gtk::Button,
     clock: gtk::MenuButton,
     clock_format: Rc<std::cell::Cell<settings::ClockFormat>>,
     row: gtk::Box,
@@ -83,7 +82,6 @@ impl Panel {
         quick.add_css_class("panel-button");
         quick.set_tooltip_text(Some("Центр управления"));
         quick.update_property(&[gtk::accessible::Property::Label("Центр управления")]);
-        quick.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
         let action = activate.clone();
         quick.connect_clicked(move |_| action(PanelItem::Clock));
         let clock_group = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -146,7 +144,6 @@ impl Panel {
             status,
             tray,
             temperatures,
-            quick,
             clock,
             clock_format,
             row,
@@ -155,19 +152,6 @@ impl Panel {
     }
     pub fn close_calendar(&self) {
         self.clock.popdown();
-    }
-    pub fn anchor(&self, item: PanelItem) -> Option<gtk::Widget> {
-        self.items
-            .iter()
-            .find(|(key, widget)| *key == item && widget.is_mapped())
-            .map(|(_, widget)| widget.clone())
-    }
-    pub fn quick_anchor(&self) -> gtk::Widget {
-        if self.quick.is_mapped() {
-            self.quick.clone().upcast()
-        } else {
-            self.window.clone().upcast()
-        }
     }
     pub fn configure(&self, layout: &settings::Panel) {
         let bottom = layout.edge == settings::PanelEdge::Bottom;

@@ -7,6 +7,8 @@ mod preferences;
 mod rotation;
 mod runtime_stats;
 mod schedule;
+pub(super) mod settings_editor;
+use settings_editor::Editor;
 mod session_events;
 mod watches;
 
@@ -89,7 +91,7 @@ fn viewport(monitor: &gdk::Monitor) -> Option<(u32, u32)> {
 
 impl Wallpapers {
     pub(crate) fn new(app: &gtk::Application, accent_bus: zbus::Connection) -> Rc<Self> {
-        let path = glib::user_config_dir().join("mosaic-shell/wallpapers.toml");
+        let path = super::config_path();
         let settings = Settings::load(&path).unwrap_or_else(|_| {
             diagnostics::event("shell", "wallpaper_settings_load_failed", 1);
             Settings::default()
@@ -385,111 +387,6 @@ impl Wallpapers {
             });
         }
     }
-
-    async fn save(self: &Rc<Self>, name: String, value: Option<Preference>) -> std::io::Result<()> {
-        self.save_targets(vec![name], value).await
-    }
-
-    async fn save_targets(
-        self: &Rc<Self>,
-        names: Vec<String>,
-        value: Option<Preference>,
-    ) -> std::io::Result<()> {
-        if names.is_empty() {
-            return Err(std::io::Error::other(super::tr(
-                "Нет подключённых дисплеев",
-                "No connected displays",
-            )));
-        }
-        // Decode before committing; a bad file must never replace a working background.
-        let mut media = match value.clone() {
-            Some(mut preference) => {
-                preference.live_connector = Some(names[0].clone());
-                preference.live_viewport = self
-                    .monitors
-                    .borrow()
-                    .iter()
-                    .find(|m| m.connector().as_deref() == Some(&names[0]))
-                    .and_then(viewport);
-                if preference.span_displays {
-                    let list = self.monitors.borrow();
-                    if let Some(r) = list
-                        .iter()
-                        .find(|m| m.connector().as_deref() == Some(&names[0]))
-                        .and_then(|m| panorama::region(&list, m))
-                    {
-                        preference.live_viewport = Some((r.pixel_w, r.pixel_h));
-                        preference.live_connector = None;
-                    }
-                }
-                let refresh = self
-                    .monitors
-                    .borrow()
-                    .iter()
-                    .find(|m| m.connector().as_deref() == Some(&names[0]))
-                    .map_or(0, |m| m.refresh_rate());
-                preference.fps = super::render_policy::Rate::display_cap(
-                    preference.fps,
-                    preference.match_monitor_rate,
-                    refresh,
-                );
-                preference.playlist.validate()?;
-                let slot = if matches!(
-                    preference.playlist.timing,
-                    super::playlist::Timing::Daily { .. }
-                ) {
-                    let now = super::playlist::local_minute()
-                        .ok_or_else(|| std::io::Error::other("Local time unavailable"))?;
-                    let slot = preference
-                        .playlist
-                        .timing
-                        .daily_slot(now)
-                        .ok_or_else(|| std::io::Error::other("Invalid local schedule"))?;
-                    rotation::use_entry(&mut preference, slot);
-                    Some(slot)
-                } else {
-                    None
-                };
-                prepare(preference).await?.map(|media| (media, slot))
-            }
-            None => None,
-        };
-        let attached = self.monitors.borrow().clone();
-        if names.iter().any(|name| {
-            !attached
-                .iter()
-                .any(|m| m.connector().as_deref() == Some(name))
-        }) {
-            return Err(std::io::Error::other(super::tr(
-                "Набор мониторов изменился; повторите применение.",
-                "Connected displays changed; apply again.",
-            )));
-        }
-        let mut next = Settings::load(&self.path)?;
-        for name in &names {
-            if let Some(p) = &value {
-                next.outputs.insert(name.clone(), p.clone());
-            } else {
-                next.outputs.remove(name);
-            }
-        }
-        next.save(&self.path)?;
-        self.settings.replace(next);
-        self.sync_power_watch();
-        for name in names {
-            self.layers.borrow_mut().remove(&name);
-            if let Some(m) = attached
-                .iter()
-                .find(|m| m.connector().as_deref() == Some(&name))
-                && let Some(p) = value.clone()
-            {
-                self.mount(name, m, p, media.take());
-            }
-        }
-        // An external writer may also have changed an output not in this transaction.
-        self.sync(&attached);
-        Ok(())
-    }
 }
 
 pub(super) fn content_fit(fit: Fit) -> gtk::ContentFit {
@@ -564,15 +461,8 @@ pub(super) async fn pick_file(
         .root()
         .and_downcast::<gtk::Window>()
         .filter(|window| window.is_visible());
-    if let Some(parent) = &parent {
-        parent.set_visible(false);
-    }
-    let result = dialog.open_future(None::<&gtk::Window>).await;
-    if let Some(parent) = parent
-        && anchor.root().is_some()
-    {
-        parent.set_visible(true);
-    }
+    // A native Settings child has a real parent. Do not hide its window or steal focus.
+    let result = dialog.open_future(parent.as_ref()).await;
     match result {
         Ok(file) => file
             .path()

@@ -5,7 +5,8 @@ from pathlib import Path
 import subprocess
 import tomllib
 
-from audio_check import audio_pointer, open_audio_page
+from audio_check import audio_choice, native_key, open_audio_page, select_audio_option
+from native_device_actions import Actions
 
 
 def run(args, env, children, ctl, wait):
@@ -18,13 +19,9 @@ def run(args, env, children, ctl, wait):
     def set_audio(action, target, value, *, ok=True):
         return ctl("audio", "set", str(status()["revision"]), action, str(target), str(value), ok=ok)
 
-    def keys(*names):
-        command = [args.wtype, "-s", "100"]
-        for name in names:
-            command.extend(["-k", name])
-        subprocess.run(command, env=env, check=True, timeout=6)
-
+    ui = Actions(env, wait, args.wtype)
     wait(lambda: status()["available"])
+
     def start(application):
         with open("/dev/zero", "rb") as silence:
             client = subprocess.Popen(
@@ -42,17 +39,17 @@ def run(args, env, children, ctl, wait):
     game_id = stream(game_name)["index"]
     assert game_id != stream(music_name)["index"]
     assert stream(game_name)["output"] == stream(music_name)["output"] == "mosaic_alpha"
-    click = audio_pointer(args, env, children)
+    title = game_name + " — Test playback"
 
-    def open_applications():
-        open_audio_page(args, env, ctl, wait)
-        click(610, 120)
+    def control(en, ru):
+        return f"{en} · {title}", f"{ru} — {title}"
 
     default_output = status()["default_sink"]
-    open_applications()
-    click(640, 198)  # Output chooser for the game stream.
-    keys("End", "Return")
+    open_audio_page(ctl, wait)
+    ui.press(("Applications", "Приложения"), role=37)
+    select_audio_option(ui, args, env, title, "End")
     wait(lambda: stream(game_name)["output"] == "mosaic_beta")
+    wait(lambda: audio_choice(ui, title) == "Beta")
     assert stream(music_name)["output"] == "mosaic_alpha"
     assert status()["default_sink"] == default_output
     if args.grim:
@@ -63,16 +60,11 @@ def run(args, env, children, ctl, wait):
         )
 
     old_music = stream(music_name)
-    ctl("dialog", "close")
-    open_applications()
-    click(448, 266)
-    keys("Home")
+    ui.value(control("Volume", "Громкость"), 0)
     wait(lambda: stream(game_name)["volume"] == 0)
     set_audio("stream-volume", game_id, 37)
     wait(lambda: stream(game_name)["volume"] == 37)
-    ctl("dialog", "close")
-    open_applications()
-    click(762, 252)
+    native_key(ui, args, env, control("Mute", "Без звука"), 7, "space")
     wait(lambda: stream(game_name)["muted"])
     assert stream(music_name) == old_music
 
@@ -82,6 +74,7 @@ def run(args, env, children, ctl, wait):
         env=env, check=True, timeout=4,
     )
     wait(lambda: stream(game_name)["output"] == "mosaic_alpha")
+    wait(lambda: audio_choice(ui, title) == "Alpha")
     game.terminate()
     game.wait(timeout=4)
     wait(lambda: stream(game_name) is None)

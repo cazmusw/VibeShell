@@ -1,3 +1,4 @@
+use crate::device_settings::t;
 mod lock_client;
 mod logind;
 mod logout_client;
@@ -43,17 +44,41 @@ pub(super) enum Failure {
 impl Failure {
     pub(super) fn message(self) -> &'static str {
         match self {
-            Self::LockerUnavailable => "Не удалось запустить swaylock",
-            Self::LockInProgress => "Предыдущий запрос блокировки ещё выполняется",
-            Self::LockUnconfirmed => "swaylock не подтвердил блокировку",
-            Self::PowerUnavailable => "Действие недоступно в текущем сеансе",
-            Self::PowerNeedsAuthorization => {
-                "Система требует дополнительную авторизацию для этого действия"
+            Self::LockerUnavailable => {
+                t("Не удалось запустить swaylock", "Could not start swaylock")
             }
-            Self::PowerInhibited => "Действие заблокировано приложением или системной службой",
-            Self::PowerRejected => "Система отклонила запрос или не подтвердила его",
-            Self::LogoutUnavailable => "Выход доступен в сеансе Labwc, запущенном через UWSM",
-            Self::LogoutRejected => "Не удалось завершить сеанс Labwc",
+            Self::LockInProgress => t(
+                "Предыдущий запрос блокировки ещё выполняется",
+                "The previous lock request is still in progress",
+            ),
+            Self::LockUnconfirmed => t(
+                "swaylock не подтвердил блокировку",
+                "swaylock did not confirm the lock",
+            ),
+            Self::PowerUnavailable => t(
+                "Действие недоступно в текущем сеансе",
+                "This action is unavailable in this session",
+            ),
+            Self::PowerNeedsAuthorization => t(
+                "Система требует дополнительную авторизацию для этого действия",
+                "The system requires additional authorization for this action",
+            ),
+            Self::PowerInhibited => t(
+                "Действие заблокировано приложением или системной службой",
+                "An application or system service is blocking this action",
+            ),
+            Self::PowerRejected => t(
+                "Система отклонила запрос или не подтвердила его",
+                "The system rejected or did not confirm the request",
+            ),
+            Self::LogoutUnavailable => t(
+                "Выход доступен в сеансе Labwc, запущенном через UWSM",
+                "Logout requires a Labwc session started by UWSM",
+            ),
+            Self::LogoutRejected => t(
+                "Не удалось завершить сеанс Labwc",
+                "Could not end the Labwc session",
+            ),
         }
     }
 }

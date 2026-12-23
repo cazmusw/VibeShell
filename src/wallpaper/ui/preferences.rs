@@ -3,54 +3,23 @@ use super::editor_widgets::{slider, slider_row};
 use super::*;
 use crate::wallpaper::tr;
 
-impl Wallpapers {
-    pub(crate) fn page(self: &Rc<Self>, initial: &gdk::Monitor) -> gtk::Box {
+impl Editor {
+    pub(super) fn page(self: &Rc<Self>, initial: Option<&gdk::Monitor>) -> gtk::Box {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        let stats =
-            gtk::Button::with_label(tr("Производительность рендерера", "Renderer performance"));
-        stats.set_halign(gtk::Align::Start);
-        stats.connect_clicked(|_| {
-            if let Ok(exe) = std::env::current_exe()
-                && let Some(base) = exe.parent()
-            {
-                let _ = gio::Subprocess::newv(
-                    &[
-                        base.join("mosaic-settings").as_os_str(),
-                        std::ffi::OsStr::new("--page"),
-                        std::ffi::OsStr::new("wallpaper-performance"),
-                    ],
-                    gio::SubprocessFlags::NONE,
-                );
-            }
-        });
-        root.append(&stats);
-        let columns = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        columns.set_vexpand(true);
+        let columns = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        body.set_margin_end(6);
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .overlay_scrolling(false)
-            .hexpand(true)
-            .child(&body)
-            .build();
         let names = gtk::StringList::new(&[]);
-        for name in self
-            .monitors
-            .borrow()
-            .iter()
-            .filter_map(gdk::Monitor::connector)
-        {
+        for name in self.monitors().iter().filter_map(gdk::Monitor::connector) {
             names.append(&name);
         }
         let monitor = gtk::DropDown::new(Some(names.clone()), gtk::Expression::NONE);
-        if let Some(name) = initial.connector()
+        if let Some(name) = initial.and_then(gdk::Monitor::connector)
             && let Some(index) =
                 (0..names.n_items()).find(|&index| names.string(index).as_ref() == Some(&name))
         {
             monitor.set_selected(index);
         }
-        let display_model = initial.display().monitors();
+        let display_model = self.display.monitors();
         let changed = display_model.connect_items_changed({
             let monitor = monitor.downgrade();
             let names = names.downgrade();
@@ -104,6 +73,15 @@ impl Wallpapers {
             "Панорама всех мониторов (общий холст и свойства)",
             "Span all displays (shared canvas and properties)",
         ));
+        // Long privacy and panorama labels must reflow inside the Settings sidebar layout.
+        // Keep the native toggle and its accessible name; only change label wrapping.
+        for toggle in [&all, &audio, &span] {
+            if let Some(label) = toggle.last_child().and_downcast::<gtk::Label>() {
+                label.set_wrap(true);
+                label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                label.set_xalign(0.);
+            }
+        }
         let battery = gtk::Switch::new();
         let saver = gtk::Switch::new();
         let metrics = gtk::Switch::new();
@@ -119,7 +97,7 @@ impl Wallpapers {
         selected.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         selected.set_xalign(0.);
         let apply = gtk::Button::with_label(tr("Применить", "Apply"));
-        apply.add_css_class("wallpaper-apply");
+        apply.add_css_class("suggested-action");
         let reset =
             gtk::Button::with_label(tr("Вернуть системный фон", "Restore system background"));
         let status = gtk::Label::new(None);
@@ -131,9 +109,12 @@ impl Wallpapers {
         root.append(&row(tr("Монитор", "Display"), None, &monitor));
         root.append(&all);
         let card = gtk::Box::new(gtk::Orientation::Vertical, 9);
-        card.add_css_class("wallpaper-settings-card");
+        card.add_css_class("mosaic-card");
+        card.add_css_class("settings-card");
         card.set_valign(gtk::Align::Start);
-        card.set_width_request(225);
+        card.set_halign(gtk::Align::Fill);
+        preview.widget.set_halign(gtk::Align::Start);
+        preview.widget.set_size_request(224, 126);
         card.append(&preview.widget);
         card.append(&preview.play);
         let expand = gtk::Button::with_label(tr("Открыть предпросмотр…", "Open preview…"));
@@ -154,8 +135,7 @@ impl Wallpapers {
                     (root.upgrade(), monitor.upgrade(), names.upgrade())
                     && let Some(n) = names.string(sel.selected())
                     && let Some(m) = state
-                        .monitors
-                        .borrow()
+                        .monitors()
                         .iter()
                         .find(|m| m.connector().as_ref() == Some(&n))
                         .cloned()
@@ -190,7 +170,7 @@ impl Wallpapers {
         source.append(&clear);
         card.append(&source);
         columns.append(&card);
-        columns.append(&scroll);
+        columns.append(&body);
         root.append(&columns);
 
         let appearance = section(tr("Оформление", "Appearance"));
@@ -308,8 +288,7 @@ impl Wallpapers {
                         .and_then(|name| {
                             manager
                                 .upgrade()?
-                                .monitors
-                                .borrow()
+                                .monitors()
                                 .iter()
                                 .find(|m| m.connector().as_ref() == Some(&name))
                                 .map(|m| m.refresh_rate())
@@ -418,13 +397,30 @@ impl Wallpapers {
             let source_file = source_file.clone();
             let selected = selected.clone();
             let reset = reset.downgrade();
+            let apply = apply.downgrade();
             let status = status.clone();
             let preview = preview.clone();
             move |index| {
                 let Some(wallpapers) = wallpapers.upgrade() else {
                     return;
                 };
-                let settings = wallpapers.settings.borrow();
+                let writable = names.string(index).is_some() && !wallpapers.path.is_symlink();
+                if let Some(apply) = apply.upgrade() {
+                    apply.set_sensitive(writable);
+                }
+                if let Some(reset) = reset.upgrade() {
+                    reset.set_sensitive(false);
+                }
+                let settings = match Settings::load(&wallpapers.path) {
+                    Ok(cfg) => cfg,
+                    Err(error) => {
+                        if let Some(apply) = apply.upgrade() {
+                            apply.set_sensitive(false)
+                        }
+                        status.set_text(&error.to_string());
+                        return;
+                    }
+                };
                 let preference = names
                     .string(index)
                     .and_then(|name| settings.outputs.get(name.as_str()));
@@ -469,7 +465,16 @@ impl Wallpapers {
                 show_source(&selected, selected_path(&value));
                 preview.set_source(selected_path(&value).map(PathBuf::as_path));
                 source_file.replace(value.video.or(value.image));
-                status.set_text("");
+                status.set_text(if names.n_items() == 0 {
+                    tr("Нет подключённых дисплеев.", "No connected displays.")
+                } else if wallpapers.path.is_symlink() {
+                    tr(
+                        "Настройки управляются внешней конфигурацией.",
+                        "Wallpaper settings are managed externally.",
+                    )
+                } else {
+                    ""
+                });
             }
         };
         refresh(monitor.selected());
@@ -526,9 +531,6 @@ impl Wallpapers {
             }
         });
         for (button, remove) in [(apply, false), (reset, true)] {
-            if self.path.is_symlink() || names.n_items() == 0 {
-                button.set_sensitive(false);
-            }
             let context = Rc::downgrade(self);
             let names = names.clone();
             let all = all.clone();
@@ -626,7 +628,6 @@ impl Wallpapers {
                 } else {
                     vec![name.to_string()]
                 };
-                let index = monitor.selected();
                 monitor.set_sensitive(false);
                 let columns = columns.clone();
                 if let Some(columns) = columns.upgrade() {
@@ -641,11 +642,11 @@ impl Wallpapers {
                     }
                     match result {
                         Ok(()) => {
-                            refresh(index);
+                            refresh(monitor.selected());
                             status.set_text(tr("Обои сохранены", "Wallpaper saved"));
                         }
                         Err(error) => {
-                            diagnostics::event("shell", "wallpaper_apply_failed", 1);
+                            diagnostics::event("settings", "wallpaper_apply_failed", 1);
                             status.set_text(&format!(
                                 "{}: {error}",
                                 tr("Не удалось применить обои", "Could not apply wallpaper")
@@ -661,9 +662,10 @@ impl Wallpapers {
 
 fn section(title: &str) -> gtk::Box {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    content.add_css_class("wallpaper-settings-card");
+    content.add_css_class("mosaic-card");
+    content.add_css_class("settings-card");
     let heading = gtk::Label::builder().label(title).xalign(0.).build();
-    heading.add_css_class("wallpaper-source");
+    heading.add_css_class("heading");
     content.append(&heading);
     content
 }

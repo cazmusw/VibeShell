@@ -61,10 +61,10 @@ pub(crate) fn build(page: Page, actions: Actions) -> gtk::ScrolledWindow {
     cards::user_folders(&folders, &actions);
     match page {
         Page::Home => {
-            heading(&body, tr("Недавние файлы"), "files-dashboard-section");
-            recent::append(&body, &actions);
             heading(&body, tr("Избранное"), "files-dashboard-section");
             cards::favorites(&body, &actions);
+            heading(&body, tr("Недавние файлы"), "files-dashboard-section");
+            recent::append(&body, &actions);
         }
         Page::Computer => {
             heading(&body, tr("Устройства и диски"), "files-dashboard-section");
@@ -114,8 +114,8 @@ fn card_grid() -> gtk::FlowBox {
         .homogeneous(true)
         .min_children_per_line(1)
         .max_children_per_line(3)
-        .column_spacing(12)
-        .row_spacing(12)
+        .column_spacing(10)
+        .row_spacing(8)
         .valign(gtk::Align::Start)
         .hexpand(true)
         .build();

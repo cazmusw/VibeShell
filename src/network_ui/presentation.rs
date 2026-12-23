@@ -1,4 +1,5 @@
 use super::*;
+use crate::device_settings::{device_format, t};
 
 impl WifiPane {
     pub(super) fn render_networks(self: &Rc<Self>) {
@@ -13,61 +14,56 @@ impl WifiPane {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             row.set_margin_top(5);
             row.set_margin_bottom(5);
-            let title = gtk::Label::new(Some(&network.name));
+            let name = if network.ssid.is_empty() {
+                t("Скрытая сеть", "Hidden network")
+            } else {
+                network.name.as_str()
+            };
+            let title = gtk::Label::new(Some(name));
             title.set_hexpand(true);
             title.set_xalign(0.);
             title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            title.set_tooltip_text(Some(&network.name));
-            if self.compact {
-                let icon =
-                    gtk::Image::from_icon_name(if network.protection == Protection::Secured {
-                        "network-wireless-encrypted-symbolic"
-                    } else {
-                        "network-wireless-symbolic"
-                    });
-                icon.add_css_class("device-icon");
-                if network.connected {
-                    icon.add_css_class("connected");
-                }
-                row.append(&icon);
-            }
-            row.append(&title);
+            title.set_tooltip_text(Some(name));
+            let icon = gtk::Image::from_icon_name(if network.protection == Protection::Secured {
+                "network-wireless-encrypted-symbolic"
+            } else {
+                "network-wireless-symbolic"
+            });
+            row.append(&icon);
+            let labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            labels.set_hexpand(true);
+            labels.append(&title);
             let protection = match network.protection {
-                Protection::Open => "Открытая",
-                Protection::Secured => "Защищённая",
+                Protection::Open => t("Открытая", "Open"),
+                Protection::Secured => t("Защищённая", "Secured"),
             };
             let detail = if network.connected {
-                "Подключено"
+                format!("{} · {protection}", t("Подключено", "Connected"))
             } else {
-                protection
+                protection.to_owned()
             };
-            let detail = gtk::Label::new(Some(detail));
-            detail.add_css_class("dim-label");
-            if !self.compact {
-                row.append(&detail);
-            }
+            let detail = gtk::Label::new(Some(&detail));
+            detail.set_xalign(0.);
+            detail.add_css_class("mosaic-muted");
+            labels.append(&detail);
+            row.append(&labels);
             let signal = gtk::Label::new(Some(&format!("{}%", network.strength)));
             signal.set_width_chars(4);
             signal.set_xalign(1.);
             row.append(&signal);
             if adapter.managed && (network.connected || !network.ssid.is_empty()) {
                 let action = if network.connected {
-                    "Отключить"
+                    t("Отключить", "Disconnect")
                 } else {
-                    "Подключить"
+                    t("Подключить", "Connect")
                 };
-                let button = if self.compact {
-                    let icon = if network.connected {
-                        "object-select-symbolic"
-                    } else {
-                        "go-next-symbolic"
-                    };
-                    crate::shell_style::icon_button(icon, action)
-                } else {
-                    gtk::Button::with_label(action)
-                };
-                let accessible_name = format!("{action} — {}", network.name);
-                button.update_property(&[gtk::accessible::Property::Label(&accessible_name)]);
+                let button = gtk::Button::with_label(action);
+                let accessible_name = format!("{action} — {name}");
+                button.update_property(&[
+                    gtk::accessible::Property::Label(&accessible_name),
+                    gtk::accessible::Property::Description(name),
+                ]);
+                button.set_tooltip_text(Some(&accessible_name));
                 let weak = Rc::downgrade(self);
                 let network = network.clone();
                 button.connect_clicked(move |_| {
@@ -110,14 +106,6 @@ impl WifiPane {
             );
             self.syncing.set(false);
         }
-        if self.compact {
-            self.adapters
-                .set_visible(snapshot.enabled && snapshot.adapters.len() > 1);
-            self.scan
-                .set_visible(snapshot.enabled && !snapshot.adapters.is_empty());
-            self.results_scroll
-                .set_visible(snapshot.enabled && adapter.is_some_and(|a| !a.networks.is_empty()));
-        }
         let usable = !self.switching.get()
             && snapshot.enabled
             && snapshot.hardware_enabled
@@ -130,8 +118,9 @@ impl WifiPane {
             usable && pending.is_none() && adapter.is_some_and(|adapter| adapter.path == offer.path)
         });
         if let Some(offer) = active_offer {
-            self.offer_title.set_text(&format!(
+            self.offer_title.set_text(&device_format!(
                 "Создать профиль для «{}»? Пароль запросит агент NetworkManager.",
+                "Create a profile for “{}”? The NetworkManager agent will request the password.",
                 offer.network.name,
             ));
         }
@@ -144,25 +133,31 @@ impl WifiPane {
                 && pending.is_none(),
         );
         let text = if !snapshot.available {
-            "NetworkManager недоступен"
+            t("NetworkManager недоступен", "NetworkManager unavailable")
         } else if snapshot.adapters.is_empty() {
-            "Система не обнаружила адаптер Wi-Fi"
+            t(
+                "Система не обнаружила адаптер Wi-Fi",
+                "No Wi-Fi adapter detected",
+            )
         } else if !snapshot.hardware_enabled {
-            "Wi-Fi отключён аппаратно"
+            t("Wi-Fi отключён аппаратно", "Wi-Fi is disabled by hardware")
         } else if self.switching.get() {
-            "Переключение Wi-Fi…"
+            t("Переключение Wi-Fi…", "Switching Wi-Fi…")
         } else if !snapshot.enabled && !message.is_empty() {
             message.as_str()
         } else if !snapshot.enabled {
-            "Wi-Fi выключен"
+            t("Wi-Fi выключен", "Wi-Fi is off")
         } else if adapter.is_some_and(|adapter| !adapter.managed) {
-            "NetworkManager не управляет этим адаптером"
+            t(
+                "NetworkManager не управляет этим адаптером",
+                "NetworkManager is not managing this adapter",
+            )
         } else if let Some(pending) = pending.as_ref() {
             pending.operation.busy_message()
         } else if !message.is_empty() {
             message.as_str()
         } else if adapter.is_some_and(|adapter| adapter.networks.is_empty()) {
-            "Сети не найдены"
+            t("Сети не найдены", "No networks found")
         } else {
             ""
         };
@@ -173,29 +168,37 @@ impl WifiPane {
 
 pub(super) fn ethernet_summary(snapshot: &WifiSnapshot) -> String {
     if !snapshot.available {
-        return "NetworkManager недоступен".into();
+        return t("NetworkManager недоступен", "NetworkManager unavailable").into();
     }
     if snapshot.ethernet.is_empty() {
-        return "Проводные адаптеры не найдены".into();
+        return t("Проводные адаптеры не найдены", "No wired adapters found").into();
     }
     snapshot
         .ethernet
         .iter()
         .map(|adapter| {
             let status = match adapter.link {
-                EthernetLink::Connected => "Подключён",
-                EthernetLink::Connecting => "Подключается…",
-                EthernetLink::Disconnecting => "Отключается…",
-                EthernetLink::Disconnected => "Отключён",
-                EthernetLink::NoCarrier => "Нет сигнала кабеля",
-                EthernetLink::Unmanaged => "Не управляется NetworkManager",
-                EthernetLink::Unavailable => "Недоступен",
-                EthernetLink::Failed => "Ошибка подключения",
+                EthernetLink::Connected => t("Подключён", "Connected"),
+                EthernetLink::Connecting => t("Подключается…", "Connecting…"),
+                EthernetLink::Disconnecting => t("Отключается…", "Disconnecting…"),
+                EthernetLink::Disconnected => t("Отключён", "Disconnected"),
+                EthernetLink::NoCarrier => t("Нет сигнала кабеля", "No cable carrier"),
+                EthernetLink::Unmanaged => t(
+                    "Не управляется NetworkManager",
+                    "Not managed by NetworkManager",
+                ),
+                EthernetLink::Unavailable => t("Недоступен", "Unavailable"),
+                EthernetLink::Failed => t("Ошибка подключения", "Connection failed"),
             };
             if adapter.speed_mbps == 0 {
                 format!("{} — {status}", adapter.name)
             } else {
-                format!("{} — {status}, {} Мбит/с", adapter.name, adapter.speed_mbps)
+                device_format!(
+                    "{} — {status}, {} Мбит/с",
+                    "{} · {status}, {} Mbps",
+                    adapter.name,
+                    adapter.speed_mbps
+                )
             }
         })
         .collect::<Vec<_>>()

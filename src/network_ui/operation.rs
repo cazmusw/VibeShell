@@ -1,4 +1,5 @@
 use super::*;
+use crate::device_settings::t;
 
 pub(super) enum Operation {
     Scan(Option<i64>),
@@ -12,16 +13,16 @@ pub(super) enum Operation {
 impl Operation {
     pub(super) fn busy_message(&self) -> &'static str {
         match self {
-            Self::Scan(_) => "Поиск сетей…",
-            Self::Connect { .. } => "Подключение…",
-            Self::Disconnect => "Отключение…",
+            Self::Scan(_) => t("Поиск сетей…", "Scanning for networks…"),
+            Self::Connect { .. } => t("Подключение…", "Connecting…"),
+            Self::Disconnect => t("Отключение…", "Disconnecting…"),
         }
     }
 
     pub(super) fn outcome(&self, adapter: &WifiAdapter) -> Option<&'static str> {
         match self {
             Self::Scan(Some(previous)) if adapter.last_scan > *previous => {
-                Some("Список сетей обновлён")
+                Some(t("Список сетей обновлён", "Network list refreshed"))
             }
             Self::Connect {
                 active,
@@ -34,20 +35,28 @@ impl Operation {
                             && network.protection == target.protection
                     })
                 {
-                    Some("Подключено")
+                    Some(t("Подключено", "Connected"))
                 } else if let Some(failure) = &adapter.activation_failure
                     && failure.active == *active
                 {
                     if failure.reason == 7 {
-                        Some("NetworkManager не получил пароль. Проверьте агент секретов.")
+                        Some(t(
+                            "NetworkManager не получил пароль. Проверьте агент секретов.",
+                            "NetworkManager did not receive a password. Check the secrets agent.",
+                        ))
                     } else {
-                        Some("NetworkManager не смог подключиться")
+                        Some(t(
+                            "NetworkManager не смог подключиться",
+                            "NetworkManager could not connect",
+                        ))
                     }
                 } else {
                     None
                 }
             }
-            Self::Disconnect if adapter.active_connection.is_empty() => Some("Отключено"),
+            Self::Disconnect if adapter.active_connection.is_empty() => {
+                Some(t("Отключено", "Disconnected"))
+            }
             _ => None,
         }
     }

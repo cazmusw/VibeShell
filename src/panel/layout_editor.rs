@@ -22,15 +22,43 @@ struct LayoutRow {
     later: gtk::Button,
 }
 
+fn tr<'a>(ru: &'a str, en: &'a str) -> &'a str {
+    crate::device_settings::t(ru, en)
+}
+fn item_name(item: PanelItem) -> &'static str {
+    let (a, b) = match item {
+        PanelItem::Menu => ("Меню Mosaic", "Mosaic menu"),
+        PanelItem::Active => ("Активное окно", "Active window"),
+        PanelItem::Status => ("Строка состояния", "Status"),
+        PanelItem::Spacer => ("Свободное место", "Spacer"),
+        PanelItem::Tray => ("Системный трей", "System tray"),
+        PanelItem::Clock => ("Центр управления и часы", "Control center and clock"),
+        PanelItem::Settings => ("Настройки", "Settings"),
+        PanelItem::Wifi => ("Wi-Fi", "Wi-Fi"),
+        PanelItem::Bluetooth => ("Bluetooth", "Bluetooth"),
+        PanelItem::Brightness => ("Яркость", "Brightness"),
+        PanelItem::Audio => ("Звук", "Audio"),
+        PanelItem::Appearance => ("Оформление", "Appearance"),
+        PanelItem::Dock => ("Настройки Dock", "Dock settings"),
+        PanelItem::Temperatures => ("Температуры", "Temperatures"),
+        PanelItem::Power => ("Питание", "Power"),
+        PanelItem::Media => ("Медиа", "Media"),
+        PanelItem::Notifications => ("Уведомления", "Notifications"),
+    };
+    tr(a, b)
+}
 impl LayoutEditor {
     pub fn new(edit: impl Fn(LayoutEdit) + 'static) -> Self {
         let edit = Rc::new(edit);
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let title = gtk::Label::new(Some("Верхняя панель"));
+        let title = gtk::Label::new(Some(tr("Верхняя панель", "Panel layout")));
         title.set_xalign(0.);
         title.add_css_class("heading");
         widget.append(&title);
-        let compact = gtk::CheckButton::with_label("Показывать в трее только два значка");
+        let compact = gtk::CheckButton::with_label(tr(
+            "Показывать в трее только два значка",
+            "Show only two tray icons",
+        ));
         let change = edit.clone();
         compact.connect_toggled(move |toggle| change(LayoutEdit::CompactTray(toggle.is_active())));
         widget.append(&compact);
@@ -40,27 +68,18 @@ impl LayoutEditor {
             .into_iter()
             .chain(PanelItem::SHORTCUTS)
             .map(|item| {
-                let shortcut = shortcut(item);
-                let name = match item {
-                    PanelItem::Menu => "Меню Mosaic",
-                    PanelItem::Active => "Активное окно",
-                    PanelItem::Status => "Строка состояния",
-                    PanelItem::Spacer => "Свободное место",
-                    PanelItem::Tray => "Системный трей",
-                    PanelItem::Clock => "Центр управления и часы",
-                    PanelItem::Settings => "Настройки",
-                    _ => shortcut.unwrap().0,
-                };
+                let shortcut = PanelItem::SHORTCUTS.contains(&item);
+                let name = item_name(item);
                 let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
                 let title = gtk::Label::new(Some(name));
                 title.set_xalign(0.);
                 title.set_hexpand(true);
                 row.append(&title);
                 let visible = item.can_hide().then(|| {
-                    let action = if shortcut.is_some() {
-                        "Закрепить"
+                    let action = if shortcut {
+                        tr("Закрепить", "Pin")
                     } else {
-                        "Показывать"
+                        tr("Показывать", "Show")
                     };
                     let toggle = gtk::CheckButton::with_label(action);
                     let accessible_name = format!("{action}: {name}");
@@ -72,22 +91,20 @@ impl LayoutEditor {
                     row.append(&toggle);
                     toggle
                 });
-                let [earlier, later] =
-                    [("↑", "Переместить выше", -1), ("↓", "Переместить ниже", 1)].map(
-                        |(label, action, direction)| {
-                            let button = gtk::Button::with_label(label);
-                            let accessible_name = format!("{action}: {name}");
-                            button.set_tooltip_text(Some(&accessible_name));
-                            button.update_property(&[gtk::accessible::Property::Label(
-                                &accessible_name,
-                            )]);
-                            let edit = edit.clone();
-                            button
-                                .connect_clicked(move |_| edit(LayoutEdit::Move(item, direction)));
-                            row.append(&button);
-                            button
-                        },
-                    );
+                let [earlier, later] = [
+                    ("go-up-symbolic", tr("Переместить выше", "Move up"), -1),
+                    ("go-down-symbolic", tr("Переместить ниже", "Move down"), 1),
+                ]
+                .map(|(label, action, direction)| {
+                    let button = gtk::Button::from_icon_name(label);
+                    let accessible_name = format!("{action}: {name}");
+                    button.set_tooltip_text(Some(&accessible_name));
+                    button.update_property(&[gtk::accessible::Property::Label(&accessible_name)]);
+                    let edit = edit.clone();
+                    button.connect_clicked(move |_| edit(LayoutEdit::Move(item, direction)));
+                    row.append(&button);
+                    button
+                });
                 list.append(&row);
                 LayoutRow {
                     item,
@@ -98,7 +115,10 @@ impl LayoutEditor {
                 }
             })
             .collect();
-        let reset = gtk::Button::with_label("Восстановить раскладку панели");
+        let reset = gtk::Button::with_label(tr(
+            "Восстановить раскладку панели",
+            "Restore default panel layout",
+        ));
         reset.set_halign(gtk::Align::Start);
         reset.connect_clicked(move |_| edit(LayoutEdit::Reset));
         widget.append(&reset);

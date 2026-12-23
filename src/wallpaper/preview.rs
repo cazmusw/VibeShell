@@ -49,7 +49,8 @@ impl Preview {
         let shade = dimmer(0);
         let message = gtk::Label::new(None);
         message.set_can_target(false);
-        message.add_css_class("wallpaper-preview-message");
+        message.add_css_class("mosaic-card");
+        message.set_wrap(true);
         message.set_halign(gtk::Align::Center);
         message.set_valign(gtk::Align::Center);
         message.set_visible(false);

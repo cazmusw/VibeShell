@@ -1,23 +1,14 @@
-#[path = "folder_sizes/worker.rs"]
-mod worker;
-
-use worker::work;
-
-#[path = "folder_sizes/cache.rs"]
 mod cache;
-#[path = "folder_sizes/scan.rs"]
+mod index;
+mod pages;
 mod scan;
-
-#[cfg(test)]
-use cache::{read_cache, write_cache};
-#[cfg(test)]
-use scan::{DIRECTORY_FLAGS, ScanError, directory_stamp, scan};
-#[cfg(test)]
-use worker::RECHECK_AFTER;
-
-use gtk::{gio, glib};
+mod watch;
+mod worker;
+use gtk::glib;
 use mosaic_platform::diagnostics;
 use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, Stat, fstat, open, openat, statat};
+#[cfg(test)]
+use scan::{DIRECTORY_FLAGS, ScanError, scan};
 use serde::{Deserialize, Serialize};
 use std::{
     cell::{Cell, RefCell},
@@ -35,7 +26,6 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-pub const REFRESH_INTERVAL: Duration = Duration::from_secs(45);
 const MAX_CACHE_AGE: u64 = 7 * 24 * 60 * 60;
 const MAX_RECORDS: usize = 512;
 const MAX_PATH_BYTES: usize = 4096;
@@ -50,121 +40,108 @@ pub enum Value {
     Partial(u64),
 }
 
-type Publish = Box<dyn Fn(&Path, Value)>;
+struct Driver(std::sync::mpsc::Sender<worker::Command>);
 
-struct Job {
-    folders: Vec<PathBuf>,
-    force: bool,
-    publish: Publish,
+thread_local! {
+    static DRIVER: RefCell<std::rc::Weak<Driver>> = RefCell::default();
+    static NEXT_ID: Cell<u64> = const { Cell::new(1) };
 }
 
 pub struct Queue {
-    cache_file: PathBuf,
-    running: Cell<bool>,
-    cancel: RefCell<Option<Arc<AtomicBool>>>,
-    next: RefCell<Option<Job>>,
-    invalidations: RefCell<HashSet<PathBuf>>,
+    driver: Rc<Driver>,
+    client: u64,
+    active: RefCell<Option<(Arc<AtomicBool>, glib::JoinHandle<()>)>>,
 }
 
 impl Queue {
     pub fn new() -> Rc<Self> {
+        let driver = DRIVER.with(|slot| {
+            if let Some(driver) = slot.borrow().upgrade() {
+                return driver;
+            }
+            let path = glib::user_cache_dir().join("mosaic-files/folder-sizes.json");
+            let (send, recv) = std::sync::mpsc::channel();
+            let driver = Rc::new(Driver(send));
+            let started = std::thread::Builder::new()
+                .name("mosaic-folder-index".into())
+                .spawn(move || worker::serve(&path, recv));
+            if started.is_err() {
+                diagnostics::event("files", "folder_size_worker_failed", 0);
+            }
+            *slot.borrow_mut() = Rc::downgrade(&driver);
+            driver
+        });
+        Self::with_driver(driver)
+    }
+
+    fn with_driver(driver: Rc<Driver>) -> Rc<Self> {
+        let client = NEXT_ID.with(|id| {
+            let n = id.get();
+            id.set(n + 1);
+            n
+        });
         Rc::new(Self {
-            cache_file: glib::user_cache_dir().join("mosaic-files/folder-sizes.json"),
-            running: Cell::new(false),
-            cancel: RefCell::new(None),
-            next: RefCell::new(None),
-            invalidations: RefCell::default(),
+            driver,
+            client,
+            active: RefCell::default(),
         })
     }
 
-    pub fn busy(&self) -> bool {
-        self.running.get()
-    }
-
     pub fn cancel(&self) {
-        self.next.take();
-        if let Some(cancel) = self.cancel.borrow().as_ref() {
-            cancel.store(true, Ordering::Relaxed);
+        if let Some((token, listener)) = self.active.take() {
+            token.store(true, Ordering::Relaxed);
+            listener.abort();
+            let _ = self.driver.0.send(worker::Command::Hide(self.client));
         }
     }
 
     pub fn submit(
-        self: &Rc<Self>,
+        &self,
         folders: Vec<PathBuf>,
         force: bool,
         publish: impl Fn(&Path, Value) + 'static,
     ) {
         self.cancel();
-        if !folders.is_empty() {
-            self.next.replace(Some(Job {
-                folders,
-                force,
-                publish: Box::new(publish),
-            }));
-        }
-        self.start();
-    }
-
-    pub fn invalidate(self: &Rc<Self>, paths: impl IntoIterator<Item = PathBuf>) {
-        self.invalidations.borrow_mut().extend(paths);
-        self.cancel();
-        self.start();
-    }
-
-    fn start(self: &Rc<Self>) {
-        if self.running.replace(true) {
+        if folders.is_empty() {
             return;
         }
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            loop {
-                let Some(queue) = weak.upgrade() else { return };
-                let invalidations = queue.invalidations.take();
-                let job = queue.next.take();
-                if job.is_none() && invalidations.is_empty() {
-                    queue.cancel.take();
-                    queue.running.set(false);
-                    return;
-                }
-                let cancel = Arc::new(AtomicBool::new(false));
-                queue.cancel.replace(Some(cancel.clone()));
-                let path = queue.cache_file.clone();
-                drop(queue);
-
-                let (folders, force, publish) = job.map_or_else(
-                    || (Vec::new(), false, None),
-                    |job| (job.folders, job.force, Some(job.publish)),
-                );
-                let (send, recv) = async_channel::bounded(16);
-                let token = cancel.clone();
-                let worker = gio::spawn_blocking(move || {
-                    work(
-                        &path,
-                        folders,
-                        force,
-                        invalidations,
-                        &token,
-                        |path, value| {
-                            let _ = send.send_blocking((path, value));
-                        },
-                    );
-                });
-                while let Ok((path, value)) = recv.recv().await {
-                    if !cancel.load(Ordering::Relaxed)
-                        && let Some(publish) = publish.as_ref()
-                        && weak.strong_count() > 0
-                    {
-                        publish(&path, value);
-                    }
-                }
-                if worker.await.is_err() {
-                    diagnostics::event("files", "folder_size_worker_failed", 0);
-                }
+        let (send, recv) = async_channel::bounded(64);
+        let token = Arc::new(AtomicBool::new(false));
+        if let Err(std::sync::mpsc::SendError(worker::Command::Show(_, folders, _, _, _))) =
+            self.driver.0.send(worker::Command::Show(
+                self.client,
+                folders,
+                force,
+                token.clone(),
+                send,
+            ))
+        {
+            for p in &folders {
+                publish(p, Value::Unavailable);
+            }
+            return;
+        }
+        let listener = glib::spawn_future_local(async move {
+            while let Ok((path, value)) = recv.recv().await {
+                publish(&path, value);
             }
         });
+        self.active.replace(Some((token, listener)));
+    }
+
+    pub fn verify_children(&self, parent: Option<PathBuf>) {
+        if let Some(parent) = parent {
+            let _ = self.driver.0.send(worker::Command::Verify(parent));
+        }
+    }
+
+    pub fn invalidate(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        let _ = self
+            .driver
+            .0
+            .send(worker::Command::Invalidate(paths.into_iter().collect()));
     }
 }
-
 impl Drop for Queue {
     fn drop(&mut self) {
         self.cancel();
@@ -248,58 +225,6 @@ mod tests {
             assert!(matches!(result, Err(ScanError::Partial(_))));
         }
     }
-
-    #[test]
-    fn replaces_corrupt_cache_and_revalidates_nested_changes() {
-        let scratch = tempfile::tempdir().unwrap();
-        let cache = scratch.path().join("cache.json");
-        let folder = scratch.path().join("folder");
-        let nested = folder.join("nested");
-        fs::create_dir_all(&nested).unwrap();
-        let file = nested.join("file");
-        fs::write(&cache, b"{").unwrap();
-        fs::write(&file, [0; 7]).unwrap();
-        assert!(read_cache(&cache).is_empty());
-        let measure = |force, invalidations| {
-            let mut values = Vec::new();
-            work(
-                &cache,
-                vec![folder.clone()],
-                force,
-                invalidations,
-                &AtomicBool::new(false),
-                |_, value| values.push(value),
-            );
-            values
-        };
-        let total = || allocated(&folder) + allocated(&nested) + allocated(&file);
-        let before = total();
-        assert_eq!(measure(false, HashSet::new()), [Value::Measured(before)]);
-        let stamp = directory_stamp(&folder).unwrap();
-        fs::write(&file, [1; 32768]).unwrap();
-        assert_eq!(directory_stamp(&folder).unwrap(), stamp);
-        let after = total();
-        assert_eq!(measure(false, HashSet::new()), [Value::Measured(before)]);
-        assert_eq!(
-            measure(true, HashSet::new()),
-            [Value::Cached(before), Value::Measured(after)]
-        );
-        assert_eq!(read_cache(&cache)[&folder].bytes, after);
-        let mut stale = read_cache(&cache).remove(&folder).unwrap();
-        stale.measured_at -= RECHECK_AFTER;
-        write_cache(
-            &cache,
-            &HashSet::new(),
-            HashMap::from([(folder.clone(), Some(stale))]),
-        )
-        .unwrap();
-        assert_eq!(
-            measure(false, HashSet::new()),
-            [Value::Cached(after), Value::Measured(after)]
-        );
-        assert_eq!(
-            measure(false, HashSet::from([nested])),
-            [Value::Measured(after)]
-        );
-    }
 }
+#[cfg(test)]
+mod index_tests;

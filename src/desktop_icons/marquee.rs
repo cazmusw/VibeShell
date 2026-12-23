@@ -29,10 +29,11 @@ impl Marquee {
     ) {
         let shade = gtk::DrawingArea::new();
         shade.set_can_target(false);
+        shade.add_css_class("mosaic-marquee");
         shade.set_visible(false);
         body.add_overlay(&shade);
         let marquee = self.clone();
-        shade.set_draw_func(move |_, cr, _, _| {
+        shade.set_draw_func(move |area, cr, _, _| {
             if let Some(bounds) = marquee.bounds.get() {
                 cr.rectangle(
                     bounds.x().into(),
@@ -40,9 +41,15 @@ impl Marquee {
                     bounds.width().into(),
                     bounds.height().into(),
                 );
-                cr.set_source_rgba(0.23, 0.57, 0.94, 0.22);
+                let c = area.color();
+                let (r, g, b) = (
+                    f64::from(c.red()),
+                    f64::from(c.green()),
+                    f64::from(c.blue()),
+                );
+                cr.set_source_rgba(r, g, b, 0.22);
                 let _ = cr.fill_preserve();
-                cr.set_source_rgba(0.29, 0.65, 1.0, 0.9);
+                cr.set_source_rgba(r, g, b, 0.9);
                 let _ = cr.stroke();
             }
         });
