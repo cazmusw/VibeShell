@@ -168,3 +168,91 @@ pub fn icon(id: &str, size: i32) -> gtk::DrawingArea {
     });
     a
 }
+
+/// Load the original artwork at the actual monitor scale. A themed fallback is
+/// used for the extra commands users may add to the default toolbar.
+pub fn toolbar_icon(id: &str, fallback: &str, size: i32) -> gtk::Widget {
+    let size = match size {
+        n if n <= 32 => 32,
+        n if n >= 40 => 40,
+        _ => 36,
+    };
+    if !matches!(
+        id,
+        "add"
+            | "extract"
+            | "test"
+            | "preview"
+            | "remove"
+            | "find"
+            | "wizard"
+            | "info"
+            | "repair"
+            | "comment"
+            | "sfx"
+    ) {
+        let image = gtk::Image::from_icon_name(fallback);
+        image.set_pixel_size(size);
+        image.set_size_request(size, size);
+        return image.upcast();
+    }
+    // GtkImage's default CSS icon allocation is 16px even for a larger
+    // paintable. GtkPicture keeps the exact logical size of the resource.
+    let picture = gtk::Picture::builder()
+        .can_shrink(false)
+        .content_fit(gtk::ContentFit::Contain)
+        .accessible_role(gtk::AccessibleRole::Presentation)
+        .build();
+    picture.set_size_request(size, size);
+    picture.set_halign(gtk::Align::Center);
+    picture.set_valign(gtk::Align::Center);
+    let id = id.to_owned();
+    let update = move |picture: &gtk::Picture| {
+        let scale = picture.scale_factor().max(1);
+        let resource_scale = scale.min(2);
+        let suffix = if resource_scale > 1 { "@2" } else { "" };
+        let uri = format!(
+            "resource:///org/mosaic/Archive/artwork/{size}x{size}{suffix}/actions/mosaic-archive-{id}.png"
+        );
+        let file = gtk::gio::File::for_uri(&uri);
+        let icon = gtk::IconPaintable::for_file(&file, size, resource_scale);
+        picture.set_paintable(Some(&icon));
+    };
+    update(&picture);
+    picture.connect_scale_factor_notify(update);
+    picture.upcast()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn original_toolbar_assets_cover_each_physical_size() {
+        let bytes = gtk::glib::Bytes::from_static(include_bytes!("icons/artwork.gresource"));
+        let resource = gtk::gio::Resource::from_data(&bytes).unwrap();
+        for id in [
+            "add", "extract", "test", "preview", "remove", "find", "wizard", "info", "repair",
+            "comment", "sfx",
+        ] {
+            for size in [32, 36, 40] {
+                for (scale, suffix) in [(1, ""), (2, "@2")] {
+                    let path = format!(
+                        "/org/mosaic/Archive/artwork/{size}x{size}{suffix}/actions/mosaic-archive-{id}.png"
+                    );
+                    let data = resource
+                        .lookup_data(&path, gtk::gio::ResourceLookupFlags::NONE)
+                        .unwrap();
+                    let p = data.as_ref();
+                    assert_eq!(&p[..8], b"\x89PNG\r\n\x1a\n");
+                    assert_eq!(
+                        u32::from_be_bytes(p[16..20].try_into().unwrap()),
+                        size * scale
+                    );
+                    assert_eq!(
+                        u32::from_be_bytes(p[20..24].try_into().unwrap()),
+                        size * scale
+                    );
+                }
+            }
+        }
+    }
+}

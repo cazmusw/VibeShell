@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <!-- Original Mosaic Archive Manager classic artwork. -->
+  <defs>
+    <linearGradient id="folder" x2="0.12" y2="1">
+      <stop stop-color="#FFF4BE"/><stop offset="1" stop-color="#E1A235"/>
+    </linearGradient>
+  </defs>
+  <g stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+<path d="M4 13 H19 L23 17 H42 V38 H4Z" fill="#CF9039" stroke="#865C25"/>
+<path d="M5 14 H18 L22 18 H40 V22 H5Z" fill="#FFF0B1" stroke="#96652A"/>
+<path d="M8 20 H45 L40 38 H4Z" fill="url(#folder)" stroke="#865C25"/>
+<path d="M9 22 H42" stroke="#FFF9D1"/>
+<path d="M22 30 L31 20 L26 15 L43 7 L42 24 L37 19 L28 35Z" fill="#356FAD" stroke="#18486F"/>
+<path d="M25 29 L34 19 L31 16 L41 10" fill="none" stroke="#ABE2FF" stroke-width="1.5"/>
+  </g>
+</svg>

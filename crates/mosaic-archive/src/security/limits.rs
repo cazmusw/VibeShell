@@ -65,8 +65,17 @@ pub enum Conflict {
     RenameExisting,
     Newer,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UpdateMode {
+    #[default]
+    Replace,
+    Update,
+    Fresh,
+}
 #[derive(Clone, Debug)]
 pub struct ExtractOptions {
+    pub update: UpdateMode,
+    pub keep_broken: bool,
     pub folder: Option<String>,
     pub selected: Option<Vec<u64>>,
     pub flatten: bool,
@@ -78,6 +87,8 @@ pub struct ExtractOptions {
 impl Default for ExtractOptions {
     fn default() -> Self {
         Self {
+            update: UpdateMode::Replace,
+            keep_broken: false,
             folder: None,
             selected: None,
             flatten: false,

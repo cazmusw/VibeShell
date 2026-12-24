@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+  <!-- Original Mosaic Archive Manager classic artwork. -->
+  <defs>
+    <linearGradient id="steel" x2="0.18" y2="1">
+      <stop stop-color="#D9E7F1"/><stop offset="1" stop-color="#8299A8"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0.14" y2="1">
+      <stop stop-color="#FFFFFF"/><stop offset="1" stop-color="#DCE5EB"/>
+    </linearGradient>
+  </defs>
+  <g stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+<path d="M8 3 H29 L39 13 V41 H8Z" fill="url(#paper)" stroke="#496070"/>
+<path d="M29 3 V13 H39" fill="#C5D5E2" stroke="#496070"/>
+<path d="M13 18 H32 M13 23 H32 M13 28 H28 M13 33 H25" stroke="#8195A2" fill="none"/>
+<path d="M10 6 V39" stroke="#FFF" fill="none"/><g transform="translate(13 12) scale(.74)"><g transform="translate(0 0)">
+<circle cx="23" cy="21" r="13" fill="#E4F6FC" stroke="#254A61" stroke-width="2.1"/>
+<circle cx="23" cy="21" r="10.5" fill="#BCE4F3" stroke="#649CB7" stroke-width="1.5"/>
+<path d="M15.5 18 Q18 12 23 12" stroke="#FFF" stroke-width="2.4" fill="none"/>
+<path d="M32.5 30.5 L44 42" stroke="#253D4D" stroke-width="8"/>
+<path d="M32.5 30.5 L43 41" stroke="url(#steel)" stroke-width="5"/>
+<path d="M34 32 L41 39" stroke="#E9F1F6" stroke-width="1.4"/>
+</g></g>
+  </g>
+</svg>

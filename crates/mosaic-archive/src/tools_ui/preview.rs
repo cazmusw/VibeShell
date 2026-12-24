@@ -159,10 +159,13 @@ pub(super) fn form(p: &Page, a: PathBuf, m: PathBuf, depth: usize, nested: Neste
         let m = m.clone();
         let pass = secret(&q.password);
         let cb = nested.clone();
+        let scratch = DIALOGS
+            .with(|v| v.borrow().upgrade())
+            .and_then(|d| d.viewer_temp());
         q.run(
             move |c| {
                 let e = w::selected(&a, &m, pw(&pass), c)?;
-                w::open_nested(&a, &e, depth, pw(&pass), c)
+                w::open_nested_at(&a, &e, depth, pw(&pass), c, scratch.as_deref())
             },
             move |(dir, path, label)| cb(dir, path, label),
         );

@@ -7,34 +7,71 @@ mod prefs;
 mod rows;
 mod shell;
 mod table;
+pub use customize::settings;
 pub use shell::App;
+thread_local! {
+    static PALETTE: std::cell::RefCell<Option<gtk::CssProvider>> = const { std::cell::RefCell::new(None) };
+}
+pub fn apply_theme(theme: prefs::Theme) {
+    if let Some(settings) = gtk::Settings::default() {
+        match theme {
+            prefs::Theme::ClassicLight => {
+                settings.set_gtk_interface_color_scheme(gtk::InterfaceColorScheme::Light)
+            }
+            prefs::Theme::ClassicDark => {
+                settings.set_gtk_interface_color_scheme(gtk::InterfaceColorScheme::Dark)
+            }
+            prefs::Theme::System => settings.reset_property("gtk-interface-color-scheme"),
+        }
+    }
+    let css = match theme {
+        prefs::Theme::ClassicLight => include_str!("classic-light.css"),
+        prefs::Theme::ClassicDark => include_str!("classic-dark.css"),
+        prefs::Theme::System => include_str!("classic-system.css"),
+    };
+    PALETTE.with_borrow(|p| {
+        if let Some(provider) = p {
+            provider.load_from_string(css);
+        }
+    });
+}
 pub fn tr(ru: &'static str, en: &'static str) -> &'static str {
-    let explicit = std::env::var("MOSAIC_LANGUAGE")
-        .ok()
-        .and_then(|v| match v.as_str() {
-            "ru" => Some(false),
-            "en" => Some(true),
-            _ => None,
-        });
-    let english = explicit
-        .or_else(mosaic_design::language_override)
-        .unwrap_or_else(|| {
-            !["LC_ALL", "LC_MESSAGES", "LANG"]
-                .into_iter()
-                .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
-                .unwrap_or_default()
-                .starts_with("ru")
-        });
-    if english { en } else { ru }
+    if mosaic_archive::dialogs::language_is_english() {
+        en
+    } else {
+        ru
+    }
 }
 pub fn style() {
     if let Some(d) = gtk::gdk::Display::default() {
+        let bytes = gtk::glib::Bytes::from_static(include_bytes!("icons/artwork.gresource"));
+        let resource =
+            gtk::gio::Resource::from_data(&bytes).expect("invalid bundled Archive artwork");
+        gtk::gio::resources_register(&resource);
+        let icons = gtk::IconTheme::for_display(&d);
+        icons.add_resource_path("/org/mosaic/Archive/artwork");
+        // Reuse the project-owned Files artwork as a colored fallback for
+        // folder, unknown file and archive icons on minimal icon themes.
+        let bytes = gtk::glib::Bytes::from_static(include_bytes!(
+            "../../../mosaic-files/src/explorer_icons/artwork.gresource"
+        ));
+        let common = gtk::gio::Resource::from_data(&bytes).expect("invalid bundled Files artwork");
+        gtk::gio::resources_register(&common);
+        icons.add_resource_path("/org/mosaic/Files/artwork");
+        let colors = gtk::CssProvider::new();
+        gtk::style_context_add_provider_for_display(
+            &d,
+            &colors,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+        );
+        PALETTE.with_borrow_mut(|p| *p = Some(colors));
+        apply_theme(prefs::Theme::ClassicLight);
         let css = gtk::CssProvider::new();
         css.load_from_string(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(
             &d,
             &css,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 3,
         );
     }
 }

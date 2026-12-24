@@ -1,63 +1,378 @@
-/* Workspace chrome stays quiet; the archive directory and inspector carry the content. */
-.archive-main { background: var(--mosaic-canvas); color: var(--mosaic-text); }
-.archive-frame headerbar {
-    min-height: 40px;
-    background: var(--mosaic-title);
+/* The Archive Manager is a separate GTK process. The selected palette is
+ * installed by the application; its three variants share this geometry.
+ * Leave the native titlebar and its controls to GTK/the window manager. */
+.archive-main, window.mosaic-surface, window.archive-dialog {
+    background: var(--archive-bg);
+    color: var(--archive-text);
+    font-size: .94rem;
+}
+.archive-main button, .archive-dialog button,
+window.mosaic-surface:not(.archive-frame) button, window.dialog button {
+    min-height: 22px;
+    min-width: 22px;
+    padding: 2px 8px;
+    border: 1px solid var(--archive-control-line);
+    border-radius: 2px;
+    background: var(--archive-panel);
+    color: var(--archive-text);
     box-shadow: none;
-    border-bottom: 1px solid var(--mosaic-divider);
+    transition: none;
 }
-.archive-frame menubar { background: var(--mosaic-title); color: var(--mosaic-secondary); }
-.archive-toolbar { padding: 4px 8px; background: var(--mosaic-canvas); }
-.archive-frame .archive-toolbar button, .archive-frame .archive-nav button {
-    min-height: 26px; min-width: 24px; padding: 2px 6px;
-    box-shadow: none; border: 0; border-radius: 5px;
-    background: transparent; color: var(--mosaic-text);
+.archive-main button:hover, .archive-dialog button:hover,
+window.mosaic-surface:not(.archive-frame) button:hover, window.dialog button:hover {
+    background: var(--archive-hover);
+    border-color: var(--archive-hover-line);
 }
-.archive-frame .archive-toolbar button:hover, .archive-frame .archive-nav button:hover,
-.archive-frame .archive-filter button:hover { background: var(--mosaic-hover); }
-.archive-frame .archive-toolbar button:active, .archive-frame .archive-nav button:active {
-    background: var(--mosaic-selected);
+.archive-main button:active, .archive-main button:checked,
+.archive-dialog button:active, .archive-dialog button:checked,
+window.mosaic-surface:not(.archive-frame) button:active,
+window.mosaic-surface:not(.archive-frame) button:checked,
+window.dialog button:active, window.dialog button:checked {
+    background: var(--archive-pressed);
 }
-.archive-toolbar label, .archive-status { font-size: .92rem; }
-.archive-frame notebook > header {
-    background: var(--mosaic-sidebar);
-    color: var(--mosaic-secondary);
-    padding: 0 6px;
-    border-top: 1px solid var(--mosaic-divider);
-    border-bottom: 1px solid var(--mosaic-divider);
+.archive-main button:disabled, .archive-dialog button:disabled,
+window.mosaic-surface:not(.archive-frame) button:disabled,
+window.dialog button:disabled {
+    color: var(--archive-disabled);
+    background-color: var(--archive-bg);
+    border-color: var(--archive-divider);
 }
-.archive-frame notebook tab { min-height: 28px; padding: 1px 8px; box-shadow: none; border: 0; }
-.archive-frame notebook > header tabs tab:checked {
-    background: var(--mosaic-selected); color: var(--mosaic-text); font-weight: 600; box-shadow: none;
+.archive-main button.suggested-action, .archive-dialog button.suggested-action,
+window.mosaic-surface:not(.archive-frame) button.suggested-action {
+    border-color: var(--archive-focus);
 }
-.archive-location { border-bottom: 1px solid var(--mosaic-divider); padding: 4px 8px; }
+.archive-main button.destructive-action, .archive-dialog button.destructive-action,
+window.mosaic-surface:not(.archive-frame) button.destructive-action {
+    color: var(--archive-danger);
+}
+/* Compact flat text menus, including real GMenu submenus and shortcuts. */
+.archive-frame menubar {
+    background: var(--archive-bg);
+    color: var(--archive-text);
+    border-bottom: 1px solid var(--archive-divider);
+    min-height: 22px;
+    padding: 0 2px;
+}
+.archive-frame menubar > item {
+    min-height: 20px;
+    border: 1px solid transparent;
+    border-radius: 0;
+    padding: 0 7px;
+}
+.archive-frame menubar > item:hover,
+.archive-frame menubar > item:selected {
+    background: var(--archive-hover);
+    border-color: var(--archive-hover-line);
+}
+popover.menu > contents {
+    background: var(--archive-panel);
+    color: var(--archive-text);
+    border: 1px solid var(--archive-control-line);
+    border-radius: 2px;
+    padding: 2px;
+    box-shadow: none;
+}
+popover.menu modelbutton {
+    min-height: 24px;
+    padding: 1px 5px;
+    color: var(--archive-text);
+    border: 1px solid transparent;
+    border-radius: 0;
+}
+popover.menu modelbutton:hover, popover.menu modelbutton:selected,
+popover.menu modelbutton:focus:focus-visible {
+    color: var(--archive-on-select);
+    background: var(--archive-select);
+}
+popover.menu modelbutton:disabled { color: var(--archive-disabled); }
+
+.archive-toolbar {
+    min-height: 76px;
+    padding: 0 3px;
+    background: var(--archive-panel);
+    border-bottom: 1px solid var(--archive-divider);
+}
+.archive-main .archive-toolbar button {
+    /* Border width is fixed across all states: hover must not shift siblings. */
+    min-height: 67px;
+    min-width: 64px;
+    padding: 2px 2px;
+    border: 1px solid transparent;
+    border-radius: 1px;
+    background: transparent;
+    color: var(--archive-text);
+}
+.archive-main .archive-toolbar button:hover {
+    background: var(--archive-hover);
+    border-color: var(--archive-hover-line);
+}
+.archive-main .archive-toolbar button:active,
+.archive-main .archive-toolbar button:checked {
+    background: var(--archive-pressed);
+    border-color: var(--archive-control-line);
+}
+.archive-main .archive-toolbar button:disabled {
+    background: transparent;
+    border-color: transparent;
+    color: var(--archive-disabled);
+}
+.archive-toolbar button:disabled image, .archive-toolbar button:disabled picture { opacity: .76; }
+.archive-toolbar .archive-toolbar-button label { font-size: .92rem; }
+.archive-toolbar separator {
+    min-width: 1px;
+    min-height: 1px;
+    margin: 6px 2px;
+    background: var(--archive-divider);
+}
+.archive-location, .archive-nav {
+    background: var(--archive-bg);
+}
+.archive-location {
+    border-bottom: 1px solid var(--archive-divider);
+    padding: 2px 4px;
+}
+.archive-main .archive-nav button, .archive-main .archive-filter button {
+    min-height: 20px;
+    min-width: 20px;
+    padding: 2px;
+}
 .archive-filter { padding: 0; }
-.archive-side { padding: 8px; background: var(--mosaic-sidebar); }
-.archive-frame .archive-side listview { background: transparent; }
-.archive-frame .archive-side row { padding: 4px 6px; min-height: 24px; border-radius: 4px; }
-.archive-frame .archive-side row:hover { background: var(--mosaic-hover); }
-.archive-frame .archive-side row:selected { background: var(--mosaic-selected); }
-.archive-section { font-size: .95rem; font-weight: 600; color: var(--mosaic-text); }
-.archive-inspector { padding: 12px; }
-.archive-meta-key { font-size: .92rem; color: var(--mosaic-secondary); }
+
+.archive-main entry, .archive-main searchentry, .archive-main spinbutton,
+.archive-dialog entry, .archive-dialog searchentry, .archive-dialog spinbutton,
+.archive-dialog passwordentry,
+window.mosaic-surface:not(.archive-frame) entry,
+window.mosaic-surface:not(.archive-frame) searchentry,
+window.mosaic-surface:not(.archive-frame) spinbutton,
+window.mosaic-surface:not(.archive-frame) passwordentry,
+window.dialog entry, window.dialog passwordentry, window.dialog spinbutton {
+    min-height: 22px;
+    padding: 1px 4px;
+    border: 1px solid var(--archive-control-line);
+    border-radius: 1px;
+    background: var(--archive-list);
+    color: var(--archive-text);
+    box-shadow: none;
+}
+.archive-main entry > text, .archive-main searchentry > text,
+.archive-dialog entry > text, .archive-dialog searchentry > text,
+.archive-dialog passwordentry > text, .archive-dialog spinbutton > text,
+window.mosaic-surface:not(.archive-frame) entry > text,
+window.mosaic-surface:not(.archive-frame) passwordentry > text,
+window.mosaic-surface:not(.archive-frame) spinbutton > text {
+    outline: none;
+    box-shadow: none;
+}
+.archive-main selection, .archive-dialog selection,
+window.mosaic-surface selection, window.dialog selection {
+    background: var(--archive-select);
+    color: var(--archive-on-select);
+}
+.archive-main dropdown > button, .archive-dialog dropdown > button,
+window.mosaic-surface:not(.archive-frame) dropdown > button {
+    padding: 1px 5px;
+    min-height: 22px;
+}
+.archive-dialog checkbutton, window.mosaic-surface:not(.archive-frame) checkbutton {
+    padding: 1px 0;
+    min-height: 20px;
+}
+.archive-dialog check, window.mosaic-surface:not(.archive-frame) check {
+    border-radius: 1px;
+}
+.archive-dialog check, .archive-dialog radio,
+window.mosaic-surface:not(.archive-frame) check,
+window.mosaic-surface:not(.archive-frame) radio {
+    background: var(--archive-list);
+    border: 1px solid var(--archive-control-line);
+    color: var(--archive-text);
+    box-shadow: none;
+}
+.archive-dialog check:checked, .archive-dialog radio:checked,
+window.mosaic-surface:not(.archive-frame) check:checked,
+window.mosaic-surface:not(.archive-frame) radio:checked {
+    background: var(--archive-select);
+    color: var(--archive-on-select);
+    border-color: var(--archive-select);
+}
+
+.archive-frame notebook > header, .archive-dialog notebook > header,
+window.mosaic-surface:not(.archive-frame) notebook > header {
+    background: var(--archive-bg);
+    color: var(--archive-text);
+    padding: 0 2px;
+    border: 0;
+    border-bottom: 1px solid var(--archive-divider);
+    box-shadow: none;
+}
+.archive-frame notebook > header tab, .archive-dialog notebook > header tab,
+window.mosaic-surface:not(.archive-frame) notebook > header tab {
+    min-height: 22px;
+    padding: 1px 5px;
+    background: var(--archive-panel);
+    border: 1px solid var(--archive-divider);
+    border-radius: 2px 2px 0 0;
+    box-shadow: none;
+    margin: 0 1px 0 0;
+    transition: none;
+}
+.archive-frame notebook > header tab:checked,
+.archive-dialog notebook > header tab:checked,
+window.mosaic-surface:not(.archive-frame) notebook > header tab:checked {
+    background: var(--archive-list);
+    color: var(--archive-text);
+    border-color: var(--archive-control-line);
+    border-bottom-color: var(--archive-list);
+}
+.archive-main button.archive-tab-close, .archive-main notebook tab button {
+    min-height: 16px;
+    min-width: 16px;
+    padding: 0 1px;
+    border: 1px solid transparent;
+    border-radius: 1px;
+    color: var(--archive-text);
+    background: transparent;
+}
+.archive-main button.archive-tab-close:hover, .archive-main notebook tab button:hover {
+    border-color: var(--archive-hover-line);
+    background: var(--archive-hover);
+}
+.archive-side { padding: 4px; background: var(--archive-list); }
+.archive-frame .archive-side row {
+    padding: 2px 4px;
+    min-height: 20px;
+    border-radius: 0;
+}
+.archive-section, .mosaic-section-title { font-weight: 600; color: var(--archive-text); }
+.archive-inspector { padding: 8px; }
+.archive-meta-key, .mosaic-muted { color: var(--archive-secondary); }
 .archive-number, .archive-status { font-variant-numeric: tabular-nums; }
-.archive-status {
-    padding: 4px 10px; background: var(--mosaic-sidebar); color: var(--mosaic-secondary);
-    border-top: 1px solid var(--mosaic-divider);
+
+.archive-main columnview, .archive-main columnview > listview,
+.archive-main gridview, .archive-side listview {
+    background: var(--archive-list);
+    color: var(--archive-text);
+}
+.archive-frame columnview > header {
+    background: var(--archive-bg);
+    border-bottom: 1px solid var(--archive-divider);
 }
 .archive-frame columnview > header button {
-    background: var(--mosaic-sidebar); color: var(--mosaic-secondary);
-    font-size: .92rem; font-weight: 500; border: 0; border-radius: 0;
-    border-bottom: 1px solid var(--mosaic-divider); box-shadow: none;
-    padding: 4px 8px; min-height: 24px;
+    background: var(--archive-bg);
+    color: var(--archive-text);
+    font-weight: normal;
+    border: 0;
+    border-radius: 0;
+    border-right: 1px solid var(--archive-divider);
+    box-shadow: none;
+    padding: 1px 5px;
+    min-height: 23px;
 }
-.archive-main columnview row > cell { min-height: 26px; padding: 3px 8px; }
-.archive-main columnview.archive-compact row > cell { min-height: 20px; padding: 0 6px; }
-.archive-main gridview child { padding: 6px; }
-.archive-frame columnview row:hover, .archive-frame gridview child:hover { background: var(--mosaic-hover); }
-.archive-frame columnview row:selected, .archive-frame gridview child:selected {
-    background: var(--mosaic-selected); color: var(--mosaic-text);
+.archive-frame columnview > header button:hover {
+    background: var(--archive-hover);
 }
-.archive-frame tab:focus:focus-visible, .archive-frame gridview child:focus:focus-visible {
-    outline: 3px solid var(--mosaic-focus); outline-offset: -3px;
+.archive-main columnview > listview > row {
+    min-height: 22px;
+    border: 1px solid transparent;
+    border-radius: 0;
+    padding: 0;
+}
+.archive-main columnview > listview > row > cell {
+    min-height: 20px;
+    padding: 1px 5px;
+}
+.archive-main columnview.archive-compact > listview > row { min-height: 20px; }
+.archive-main columnview.archive-compact > listview > row > cell { padding: 0 4px; }
+.archive-main gridview child { padding: 2px; border-radius: 1px; }
+.archive-frame columnview row:hover, .archive-frame gridview child:hover,
+.archive-frame .archive-side row:hover { background: var(--archive-hover); }
+.archive-frame columnview row:selected, .archive-frame columnview row:active,
+.archive-frame gridview child:selected, .archive-frame gridview child:active,
+.archive-frame .archive-side row:selected {
+    background: var(--archive-select);
+    color: var(--archive-on-select);
+}
+.archive-frame columnview row:selected label, .archive-frame gridview child:selected label,
+.archive-frame .archive-side row:selected label { color: var(--archive-on-select); }
+
+.archive-status {
+    min-height: 23px;
+    padding: 0 2px;
+    background: var(--archive-bg);
+    color: var(--archive-text);
+    border-top: 1px solid var(--archive-divider);
+}
+.archive-status-part {
+    padding: 0 7px;
+    border-right: 1px solid var(--archive-divider);
+}
+.archive-status-part:last-child { border-right: 0; }
+
+/* Frame groups and compact standard native dialogs are not cards. The legacy
+ * class is also styled during migration, so old operational windows stay legible. */
+.archive-dialog frame, .archive-dialog-group,
+window.mosaic-surface:not(.archive-frame) frame {
+    border: 1px solid var(--archive-divider);
+    border-radius: 1px;
+}
+.archive-dialog frame > label, .archive-dialog-group > label,
+window.mosaic-surface:not(.archive-frame) frame > label { font-weight: 600; }
+.archive-dialog .mosaic-card, window.mosaic-surface:not(.archive-frame) .mosaic-card {
+    padding: 5px;
+    border: 1px solid var(--archive-divider);
+    border-radius: 1px;
+    background: var(--archive-panel);
+}
+.archive-dialog textview, .archive-dialog textview text,
+window.mosaic-surface:not(.archive-frame) textview,
+window.mosaic-surface:not(.archive-frame) textview text {
+    background: var(--archive-list);
+    color: var(--archive-text);
+}
+.archive-dialog progressbar trough,
+window.mosaic-surface:not(.archive-frame) progressbar trough {
+    background: var(--archive-list);
+    border: 1px solid var(--archive-control-line);
+    border-radius: 1px;
+    min-height: 13px;
+}
+.archive-dialog progressbar progress,
+window.mosaic-surface:not(.archive-frame) progressbar progress {
+    background: var(--archive-select);
+    border-radius: 0;
+    min-height: 13px;
+}
+.archive-main separator, .archive-dialog separator,
+window.mosaic-surface:not(.archive-frame) separator, popover.menu separator {
+    background: var(--archive-divider);
+    min-height: 1px;
+    min-width: 1px;
+}
+
+/* Keyboard state is still handled by native GTK. Paint one inward ring, not
+ * rings on every descendant of the focus chain, and keep it geometry-neutral. */
+.archive-main button:focus:focus-visible, .archive-main tab:focus:focus-visible,
+.archive-main row:focus:focus-visible, .archive-main gridview child:focus:focus-visible,
+.archive-main menubar > item:focus:focus-visible,
+.archive-dialog button:focus:focus-visible, .archive-dialog checkbutton:focus:focus-visible,
+.archive-dialog tab:focus:focus-visible, .archive-dialog row:focus:focus-visible,
+window.mosaic-surface:not(.archive-frame) button:focus:focus-visible,
+window.mosaic-surface:not(.archive-frame) tab:focus:focus-visible,
+window.mosaic-surface:not(.archive-frame) checkbutton:focus:focus-visible,
+window.mosaic-surface:not(.archive-frame) row:focus:focus-visible,
+.archive-main entry:focus-within:focus-visible,
+.archive-main searchentry:focus-within:focus-visible,
+.archive-dialog entry:focus-within:focus-visible,
+.archive-dialog searchentry:focus-within:focus-visible,
+.archive-dialog spinbutton:focus-within:focus-visible,
+.archive-dialog passwordentry:focus-within:focus-visible,
+window.mosaic-surface:not(.archive-frame) entry:focus-within:focus-visible,
+window.mosaic-surface:not(.archive-frame) passwordentry:focus-within:focus-visible,
+window.mosaic-surface:not(.archive-frame) spinbutton:focus-within:focus-visible {
+    outline: 3px solid var(--archive-focus);
+    outline-offset: -3px;
+}
+.archive-main row:selected:focus:focus-visible,
+.archive-main gridview child:selected:focus:focus-visible {
+    outline-color: var(--archive-on-select);
 }

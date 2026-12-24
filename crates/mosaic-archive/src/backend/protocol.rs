@@ -19,6 +19,9 @@ pub(super) fn available() -> bool {
 }
 fn backend_error(v: &[u8]) -> io::Error {
     let msg = match v {
+        b"zip-crc-failure" => {
+            return io::Error::new(io::ErrorKind::InvalidData, "ZIP CRC mismatch");
+        }
         b"no-space" => return io::Error::from(io::ErrorKind::StorageFull),
         b"permission-denied" => return io::Error::from(io::ErrorKind::PermissionDenied),
         b"io-failed" => "Archive input/output failed",
@@ -54,6 +57,7 @@ fn frames(mut input: impl Read, mut send: impl FnMut((u8, Vec<u8>)) -> bool) -> 
         let max = match header[0] {
             b'D' => 131072,
             b'E' | b'A' => 65536,
+            b'C' => 65535,
             b'!' => 256,
             b'P' => 24,
             b'Z' | b'F' => 0,

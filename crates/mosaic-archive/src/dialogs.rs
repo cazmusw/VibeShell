@@ -17,14 +17,43 @@ use std::{
     time::Duration,
 };
 use zeroize::Zeroizing;
-fn t<'a>(ru: &'a str, en: &'a str) -> &'a str {
-    let english = mosaic_design::language_override().unwrap_or_else(|| {
-        ["LC_ALL", "LC_MESSAGES", "LANG"]
+static LANGUAGE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn set_language(value: Option<bool>) {
+    LANGUAGE.store(
+        match value {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        },
+        std::sync::atomic::Ordering::Release,
+    );
+}
+pub fn language_is_english() -> bool {
+    if let Ok(value) = std::env::var("MOSAIC_LANGUAGE") {
+        match value.to_ascii_lowercase().as_str() {
+            "en" => return true,
+            "ru" => return false,
+            _ => {}
+        }
+    }
+    match LANGUAGE.load(std::sync::atomic::Ordering::Acquire) {
+        1 => false,
+        2 => true,
+        _ => ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
             .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
-            .is_some_and(|s| !s.to_ascii_lowercase().starts_with("ru"))
-    });
-    if english { en } else { ru }
+            .is_none_or(|s| !s.to_ascii_lowercase().starts_with("ru")),
+    }
+}
+fn t<'a>(ru: &'a str, en: &'a str) -> &'a str {
+    if language_is_english() { en } else { ru }
+}
+pub struct SettingsPages<'a> {
+    pub notebook: &'a gtk::Notebook,
+    pub general: &'a gtk::Box,
+    pub file_list: &'a gtk::Box,
+    pub viewer: &'a gtk::Box,
+    pub integration: &'a gtk::Box,
 }
 fn key(f: &str) -> Option<Format> {
     Some(match f {
@@ -50,22 +79,33 @@ fn note(text: &str) -> gtk::Label {
     l
 }
 fn panel() -> gtk::Box {
-    let b = gtk::Box::new(gtk::Orientation::Vertical, 7);
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 5);
     for f in [
         gtk::prelude::WidgetExt::set_margin_top,
         gtk::prelude::WidgetExt::set_margin_bottom,
         gtk::prelude::WidgetExt::set_margin_start,
         gtk::prelude::WidgetExt::set_margin_end,
     ] {
-        f(&b, 12)
+        f(&b, 8)
     }
     b
 }
 fn field<W: IsA<gtk::Widget>>(p: &gtk::Box, label: &str, w: &W) {
-    p.append(&note(label));
+    let row = boxrow();
+    let caption = note(label);
+    caption.set_hexpand(true);
+    row.append(&caption);
+    w.as_ref().update_property(&[
+        gtk::accessible::Property::Label(label),
+        gtk::accessible::Property::Description(label),
+    ]);
     w.as_ref()
-        .update_property(&[gtk::accessible::Property::Label(label)]);
-    p.append(w);
+        .update_relation(&[gtk::accessible::Relation::LabelledBy(&[caption
+            .upcast_ref::<gtk::Accessible>(
+        )])]);
+    w.as_ref().set_hexpand(true);
+    row.append(w);
+    p.append(&row);
 }
 fn page(n: &gtk::Notebook, label: &str) -> gtk::Box {
     let b = panel();
@@ -84,6 +124,7 @@ fn boxrow() -> gtk::Box {
 fn dialog(parent: &gtk::Window, title: &str) -> (gtk::Window, gtk::Box) {
     let win = gtk::Window::builder()
         .transient_for(parent)
+        .modal(true)
         .title(title)
         .default_width(650)
         .default_height(530)
@@ -91,7 +132,8 @@ fn dialog(parent: &gtk::Window, title: &str) -> (gtk::Window, gtk::Box) {
     if let Some(app) = parent.application() {
         win.set_application(Some(&app));
     }
-    win.add_css_class("mosaic-surface");
+    win.add_css_class("archive-dialog");
+    escape_closes(&win);
     let b = panel();
     win.set_child(Some(&b));
     win.connect_close_request(|w| {
@@ -112,6 +154,59 @@ fn dialog(parent: &gtk::Window, title: &str) -> (gtk::Window, gtk::Box) {
         glib::Propagation::Proceed
     });
     (win, b)
+}
+fn group(p: &gtk::Box, title: &str) -> gtk::Box {
+    let frame = gtk::Frame::new(Some(title));
+    let body = panel();
+    frame.set_child(Some(&body));
+    p.append(&frame);
+    body
+}
+fn footer(root: &gtk::Box, win: &gtk::Window, help: &str) -> gtk::Button {
+    let row = boxrow();
+    row.set_halign(gtk::Align::End);
+    let ok = action(t("ОК", "OK"));
+    let cancel = action(t("Отмена", "Cancel"));
+    let guide = action(t("Справка", "Help"));
+    for b in [&ok, &cancel, &guide] {
+        row.append(b);
+    }
+    root.append(&row);
+    win.set_default_widget(Some(&ok));
+    let weak = win.downgrade();
+    cancel.connect_clicked(move |_| {
+        if let Some(w) = weak.upgrade() {
+            w.close();
+        }
+    });
+    let text = help.to_owned();
+    let weak = win.downgrade();
+    guide.connect_clicked(move |_| {
+        if let Some(w) = weak.upgrade() {
+            gtk::AlertDialog::builder()
+                .modal(true)
+                .message(t("Справка", "Help"))
+                .detail(&text)
+                .build()
+                .show(Some(&w));
+        }
+    });
+    ok
+}
+pub(crate) fn escape_closes(win: &gtk::Window) {
+    let keys = gtk::EventControllerKey::new();
+    let weak = win.downgrade();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            if let Some(w) = weak.upgrade() {
+                w.close();
+            }
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    win.add_controller(keys);
 }
 fn notify_error<W: IsA<gtk::Window>>(parent: &W, message: &str) {
     gtk::AlertDialog::builder()
@@ -196,6 +291,13 @@ impl Dialogs {
         self.scheduler.set_capacity(p.parallel);
         self.prefs.replace(p);
         Ok(())
+    }
+    pub(crate) fn viewer_options(&self) -> (bool, bool) {
+        let p = self.prefs.borrow();
+        (p.viewer_wrap, p.viewer_monospace)
+    }
+    pub(crate) fn viewer_temp(&self) -> Option<PathBuf> {
+        self.prefs.borrow().viewer_temp.clone()
     }
     pub fn public_jobs(&self) -> String {
         self.scheduler.public_json()

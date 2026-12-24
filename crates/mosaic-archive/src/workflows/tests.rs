@@ -101,6 +101,31 @@ fn sandboxed_advanced_roundtrip() {
     let e = selected(&zip, Path::new("examples/nested.zip"), None, &c).unwrap();
     let (_tmp, nested, _) = open_nested(&zip, &e, 0, None, &c).unwrap();
     assert_eq!(integrity(&nested, None, &c).unwrap().checked, 1);
+    let scratch = p.join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    let (private, nested, _) = open_nested_at(&zip, &e, 0, None, &c, Some(&scratch)).unwrap();
+    assert!(nested.starts_with(&scratch));
+    assert_eq!(
+        fs::metadata(&nested).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(integrity(&nested, None, &c).unwrap().checked, 1);
+    drop(private);
+    assert_eq!(fs::read_dir(&scratch).unwrap().count(), 0);
+    let link = p.join("scratch-link");
+    std::os::unix::fs::symlink(&scratch, &link).unwrap();
+    assert!(open_nested_at(&zip, &e, 0, None, &c, Some(&link)).is_err());
+    let writable = p.join("untrusted-parent");
+    fs::create_dir(&writable).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(&writable, fs::Permissions::from_mode(0o777)).unwrap();
+    let child = writable.join("owned-scratch");
+    fs::create_dir(&child).unwrap();
+    assert!(
+        open_nested_at(&zip, &e, 0, None, &c, Some(&child)).is_err(),
+        "nonsticky writable ancestor must be rejected"
+    );
+    assert_eq!(fs::read_dir(&child).unwrap().count(), 0);
     let zst = p.join("repacked.tar.zst");
     let n = convert(
         &zip,

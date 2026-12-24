@@ -1,8 +1,11 @@
-"""Real synthetic ZIP smoke: python3 tests/platform/archive_window_smoke.py OUT_DIR BINARY en|ru.
+"""Real synthetic ZIP smoke: python3 tests/platform/archive_window_smoke.py OUT_DIR BINARY en|ru [light|dark|system].
+Set MOSAIC_TEST_ARCHIVE_SCALE=2 to use a real HiDPI headless output.
+Set MOSAIC_TEST_ARCHIVE_ENGINE=1 on the English fixture to edit a synthetic
+ZIP comment and exercise Fresh extraction with actual file contents.
 Uses private HOME/XDG, Wayland Labwc, D-Bus, registryd, PID/network namespaces and
 the application's packaged worker. Never use a personal archive for this test.
 """
-import os, subprocess, sys, time, tempfile, shutil, re
+import ast, json, os, subprocess, sys, time, tempfile, shutil, re
 from pathlib import Path
 out = Path(sys.argv[1]).resolve()
 bin = Path(sys.argv[2]).resolve()
@@ -23,8 +26,14 @@ addr = 'unix:path=' + str(root / 'runtime/session-bus')
 env = {'PATH': str(base), 'LANG': 'C.UTF-8', 'MOSAIC_LANGUAGE': locale, 'HOME': str(root / 'home'), 'XDG_RUNTIME_DIR': str(root / 'runtime'), 'XDG_CONFIG_HOME': str(root / 'config'), 'XDG_CONFIG_DIRS': str(root / 'empty'), 'XDG_DATA_HOME': str(root / 'share'), 'XDG_DATA_DIRS': str(base.parent / 'share'), 'XDG_STATE_HOME': str(root / 'state'), 'XDG_CACHE_HOME': str(root / 'cache'), 'GDK_BACKEND': 'wayland', 'GSK_RENDERER': 'cairo', 'WAYLAND_DISPLAY': 'wayland-0', 'WLR_BACKENDS': 'headless', 'WLR_HEADLESS_OUTPUTS': '1', 'WLR_RENDERER': 'pixman', 'WLR_LIBINPUT_NO_DEVICES': '1', 'GTK_A11Y': 'atspi', 'AT_SPI_BUS_ADDRESS': addr, 'GTK_USE_PORTAL': '0', 'GSETTINGS_BACKEND': 'memory', 'DBUS_SESSION_BUS_ADDRESS': addr, 'DBUS_SYSTEM_BUS_ADDRESS': addr}
 cfg=root/'config/mosaic-shell'
 cfg.mkdir()
-theme='light' if len(sys.argv)>4 and sys.argv[4]=='light' else 'dark'
-(cfg/'config.toml').write_text('schema_version=2\nrevision=1\npins=[]\n[theme]\nmode="'+theme+'"\n')
+theme={'light':'classic_light','dark':'classic_dark','system':'system'}[sys.argv[4] if len(sys.argv)>4 else 'light']
+# Deliberately use the opposite shell theme: Archive has its own preference.
+(cfg/'config.toml').write_text('schema_version=2\nrevision=1\npins=[]\n[theme]\nmode="'+('light' if theme=='classic_dark' else 'dark')+'"\n')
+archive_cfg=root/'config/mosaic-archive/interface.json'
+archive_cfg.parent.mkdir()
+archive_cfg.write_text(json.dumps({'theme':theme,'show_single_tab':False}))
+scale=os.environ.get('MOSAIC_TEST_ARCHIVE_SCALE','1')
+assert scale in {'1','2'}
 procs = []
 logs = []
 
@@ -38,17 +47,18 @@ def launch(args, label):
 def wait(fn):
     end = time.monotonic() + 10
     while time.monotonic() < end:
-        if fn():
-            return
+        value=fn()
+        if value:
+            return value
         assert all((p.poll() is None for p in procs)), [(str(p.args[0]), p.returncode) for p in procs]
         time.sleep(0.1)
-    raise RuntimeError('timed out')
+    raise RuntimeError('timed out at '+str(fn)+' in '+str(root))
 
 def call(args):
     return subprocess.run([str(x) for x in args], env=env, capture_output=True, text=True, timeout=10)
 
 def atspi(dest, path, method, *args):
-    return call([base / 'gdbus','call','--address',addr,'--dest',dest,'--object-path',path,'--method',method,*args])
+    return call([base / 'gdbus','call','--address',addr,'--dest',dest,'--object-path',path,'--method',method,'--',*args])
 def atspi_owner():
     p=atspi('org.a11y.atspi.Registry','/org/a11y/atspi/accessible/root','org.a11y.atspi.Accessible.GetChildren')
     hit=re.search(r"(':[0-9]+[.][0-9]+')",p.stdout)
@@ -94,34 +104,206 @@ try:
     launch([registry],'registry')
     launch([base/'labwc','-C',root/'labwc'],'labwc')
     wait(lambda:(root/'runtime/wayland-0').is_socket())
+    if scale=='2':
+        randr=lookup_tool('wlr-randr','*-wlr-randr-*/bin/wlr-randr')
+        result=call([randr,'--output','HEADLESS-1','--custom-mode','2560x1440@60Hz','--scale','2'])
+        assert result.returncode==0,result.stderr
+        assert 'Scale: 2' in call([randr]).stdout
     launch([*sandbox,bin,'--',backup],'archive')
     path='/org/mosaic/Archive/window/1'
     wait(lambda:enabled('extract'));wait(atspi_owner);owner=atspi_owner()
-    snapshot=tree();(root/'tree.txt').write_text(snapshot)
-    search='Filter archive contents' if locale=='en' else 'Фильтр содержимого'
-    assert search in snapshot and 'Root notes.txt' in snapshot,(snapshot[:1200],root)
-    # Capture the completed live listing, not a transient frame during a tab switch.
+    def local(en,ru): return en if locale=='en' else ru
+    def nodes():
+        result=tree()
+        (root/'tree.txt').write_text(result)
+        return ast.literal_eval(re.sub(r"\b(objectpath|uint32|int32) |@[a-z0-9()]+ ", "", result))[0]
+    def find(name, role=None, entries=None):
+        return [e for e in (nodes() if entries is None else entries)
+                if e[6]==name and (role is None or e[7]==role)]
+    def read_text(node):
+        value=atspi(owner,node[0][1],'org.a11y.atspi.Text.GetText','0','-1')
+        if value.returncode!=0: return None
+        return ast.literal_eval(value.stdout)[0]
+    def text_of(name):
+        for e in find(name):
+            if 'org.a11y.atspi.Text' in e[5]:
+                value=read_text(e)
+                if value is not None: return value
+        return None
+    def address(): return text_of(local('Location','Адрес'))
+    def action_on(e):
+        v=atspi(owner,e[0][1],'org.a11y.atspi.Action.DoAction','0')
+        assert v.returncode==0 and 'true' in v.stdout,(e[6],v.stdout,v.stderr)
+    def focus_control(e):
+        # GtkDropDown's focused node is its internal toggle button (role 62).
+        # GtkCheckButton uses role 7. Both have real keyboard tab chains.
+        for _ in range(60):
+            state=atspi(owner,e[0][1],'org.a11y.atspi.Accessible.GetState')
+            flags=ast.literal_eval(re.sub(r"\buint32 ","",state.stdout))[0][0]
+            if flags & (1<<12): return
+            keys('-k','Tab')
+        raise AssertionError('Cannot reach '+e[6]+' by keyboard')
+    def dropdown_selected(field,value):
+        es=nodes(); by={e[0][1]:e for e in es}
+        # LabelledBy exposes the stable field name and the current value in its
+        # nested label. For the small legacy theme dialog, the accessible
+        # combo name itself is the current value.
+        for combo in find(field,11,es)+find(value,11,es):
+            if combo[6]==value or any(e[6]==value and child_of(e,combo[0][1],by) for e in es):
+                return True
+        return False
+    def choose_dropdown(current,target,steps,field=None):
+        caption=field or current
+        wait(lambda:dropdown_selected(caption,current))
+        control=wait(lambda:next(iter(find(caption,62)),None))
+        focus_control(control)
+        keys('-k','space','-k','Home',*(['-k','Down']*steps),'-k','Return')
+        wait(lambda:dropdown_selected(field or target,target))
+    def row(prefix):
+        return next((e for e in nodes() if e[7]==90 and
+                     (e[6]==prefix or e[6].startswith(prefix+' '))),None)
+    def close_buttons(entries=None):
+        return find(local('Close tab','Закрыть вкладку'),43,entries)
+    def selected(n):
+        prefix=local('Selected: ','Выбрано: ')+str(n)+' ('
+        return any(e[6].startswith(prefix) for e in nodes())
+    def place(addr,name):
+        current=address()
+        if current!=addr: print('Waiting for address:',repr(current),'expected:',repr(addr),flush=True)
+        return current==addr and row(name)
+    def modal(title):
+        return next((e for e in find(title) if e[7] in {16,23,69}),None)
+    def closed(title):
+        # Do not recurse into disappearing Wayland toplevels. First wait for
+        # the live top-level list to drop the window, then traverse new children.
+        cache=atspi(owner,'/org/a11y/atspi/cache','org.a11y.atspi.Cache.GetItems')
+        es=ast.literal_eval(re.sub(r"\b(objectpath|uint32|int32) |@[a-z0-9()]+ ","",cache.stdout))[0]
+        frames=atspi(owner,'/org/a11y/atspi/accessible/root','org.a11y.atspi.Accessible.GetChildren').stdout
+        return not any(e[6]==title and e[7] in {16,23,69} and e[0][1] in frames for e in es)
+    def child_of(e,parent,by):
+        p=e[2][1]; seen=set()
+        while p in by and p not in seen:
+            if p==parent: return True
+            seen.add(p);p=by[p][2][1]
+        return False
+    def path_has(title,p):
+        es=nodes(); by={e[0][1]:e for e in es}
+        panel=next((e for e in find(title,entries=es) if e[7] in {16,23,69}),None)
+        return bool(panel and any(e[6]==str(p) and child_of(e,panel[0][1],by) for e in es))
+    def stage(label):
+        log=root/'archive.log'
+        print(label,'GDK criticals:',log.read_text(errors='replace').count('Gdk-CRITICAL'),flush=True)
+
+    root_address=str(backup)+'!/'
+    search=local('Filter archive contents','Фильтр содержимого')
+    wait(lambda:place(root_address,'Root notes.txt'))
+    assert find('Fixture archive.zip — Mosaic Archive Manager',23), 'incorrect native title'
+    assert find('CRC32') and find(search), 'missing default CRC32 or real filter'
+    with zipfile.ZipFile(backup) as z:
+        crc=f"{z.getinfo('Root notes.txt').CRC:08X}"
+    assert crc in row('Root notes.txt')[6], 'CRC32 cell does not match ZIP member'
+    row_node=row('Root notes.txt')
+    geom=atspi(owner,row_node[0][1],'org.a11y.atspi.Component.GetExtents','1')
+    assert geom.returncode==0,geom.stderr
+    bounds=ast.literal_eval(geom.stdout)[0]
+    print('GTK row geometry (window logical px):',bounds,flush=True)
+    assert 20<=bounds[3]<=26, bounds
+    assert row('..'), 'parent navigation row missing'
+    assert not close_buttons(), 'single tab should be hidden'
+    # Exercise the preference with the actual settings form; no direct preference write.
+    settings_title=local('Settings','Настройки')
+    for show in (True,False):
+        invoke('settings');wait(lambda:modal(settings_title))
+        control=wait(lambda:next((e for e in find(local('Show single tab','Показывать единственную вкладку'))
+                                  if e[7]==7 and 'org.a11y.atspi.Action' in e[5]),None))
+        assert bool(control[9][0] & (1<<4))!=show
+        focus_control(control)
+        keys('-k','space')
+        wait(lambda:any(bool(e[9][0] & (1<<4))==show for e in find(control[6],7)))
+        ok=wait(lambda:next((e for e in find(local('OK','ОК'),43)),None))
+        action_on(ok)
+        wait(lambda:closed(settings_title));wait(lambda:len(close_buttons())==int(show))
+        assert json.loads(archive_cfg.read_text())['show_single_tab']==show
+    # Change theme through the actual dialog, check persistence and restore the
+    # fixture's requested theme. Reopen is the check of the saved selection.
+    theme_title=local('Themes…','Темы…')
+    theme_values=['Classic Light','Classic Dark','System']
+    theme_keys=['classic_light','classic_dark','system']
+    current_theme=theme_keys.index(theme)
+    other_theme=(current_theme+1)%3
+    for old,new in ((current_theme,other_theme),(other_theme,current_theme)):
+        invoke('themes');wait(lambda:modal(theme_title))
+        choose_dropdown(theme_values[old],theme_values[new],new)
+        action_on(wait(lambda:next(iter(find('OK',43)),None)))
+        wait(lambda:closed(theme_title))
+        assert json.loads(archive_cfg.read_text())['theme']==theme_keys[new]
+    if os.environ.get('MOSAIC_TEST_ARCHIVE_ENGINE')=='1':
+        # Apply toolbar size/order and visibility and then restore defaults so
+        # subsequent checks still use the user's original control layout.
+        invoke('settings');wait(lambda:modal(settings_title))
+        choose_dropdown('36 px','40 px',2,'Icon size')
+        action_on(wait(lambda:next(iter(find('Later',43)),None)))
+        action_on(wait(lambda:next(iter(find('OK',43)),None)))
+        wait(lambda:closed(settings_title))
+        prefs=json.loads(archive_cfg.read_text())
+        assert prefs['toolbar_icon_size']==40 and prefs['toolbar'][:2]==['extract','add']
+        invoke('settings');wait(lambda:modal(settings_title))
+        assert dropdown_selected('Icon size','40 px')
+        action_on(wait(lambda:next(iter(find('Show / hide',43)),None)))
+        action_on(wait(lambda:next(iter(find('OK',43)),None)))
+        wait(lambda:closed(settings_title))
+        assert 'add' not in json.loads(archive_cfg.read_text())['toolbar']
+        assert not find('Add',43), 'hidden toolbar command still visible'
+        invoke('settings');wait(lambda:modal(settings_title))
+        choose_dropdown('40 px','36 px',1,'Icon size')
+        action_on(wait(lambda:next(iter(find('Reset',43)),None)))
+        action_on(wait(lambda:next(iter(find('OK',43)),None)))
+        wait(lambda:closed(settings_title))
+        prefs=json.loads(archive_cfg.read_text())
+        assert prefs['toolbar_icon_size']==36 and prefs['toolbar'][:2]==['add','extract']
+        for show in (False,True):
+            invoke('file-list-options');wait(lambda:modal(settings_title))
+            toggle=wait(lambda:next(iter(find('CRC32',7)),None))
+            assert bool(toggle[9][0] & (1<<4))!=show
+            focus_control(toggle);keys('-k','space')
+            action_on(wait(lambda:next(iter(find('OK',43)),None)))
+            wait(lambda:closed(settings_title))
+            assert ('crc' in json.loads(archive_cfg.read_text())['columns'])==show
+            wait(lambda:bool(find('CRC32',20))==show)
+            assert (crc in row('Root notes.txt')[6])==show
+    # Select only the synthetic parent using GTK's accessibility selection interface.
+    p=row('..')
+    picked=atspi(owner,p[2][1],'org.a11y.atspi.Selection.SelectChild',str(p[3]))
+    assert picked.returncode==0 and 'true' in picked.stdout,picked.stderr
+    wait(lambda:not enabled('extract'))
+    assert not any(enabled(a) for a in ('remove','rename','copy','preview','drag-copy'))
+    assert selected(0), 'parent must not count as an archive member'
+    invoke('select-all');wait(lambda:selected(4))
+    invoke('invert-selection');wait(lambda:selected(0))
+    assert find(local('Files: 5 · Folders: 2','Файлы: 5 · Папки: 2'))
+    assert any(e[6].startswith(local('Ratio: ','Сжатие: ')) and '%' in e[6] for e in nodes())
+    # Independently toggle optional panes, then return to the default table.
     invoke('details');invoke('tree')
-    wait(lambda:enabled('extract'))
-    first=tree();assert 'Root notes.txt' in first
-    time.sleep(.28)
-    shot=call([base/'grim','-o','HEADLESS-1',root/'archive-loaded.png']);assert shot.returncode==0 and (root/'archive-loaded.png').stat().st_size>5000
-    # Navigate to an inferred folder via keyboard, not an internal test hook.
-    keys('-s','150','-M','ctrl','-k','l','-m','ctrl','-s','150','-k','BackSpace','src','-k','Return')
-    wait(lambda:enabled('up'))
-    assert 'main.rs' in tree()
-    invoke('back');wait(lambda:enabled('forward'))
+    wait(lambda:row('Root notes.txt'))
+    invoke('details');invoke('tree')
+    shot=call([base/'grim','-o','HEADLESS-1',root/'archive-loaded.png'])
+    assert shot.returncode==0 and (root/'archive-loaded.png').stat().st_size>5000
+    # Navigate via the real editable address. Up is enabled even in the ZIP root.
+    keys('-s','150','-M','ctrl','-k','l','-m','ctrl','-s','150','src','-k','Return')
+    wait(lambda:place(root_address+'src','main.rs'))
+    invoke('up');wait(lambda:place(root_address,'Root notes.txt'))
+    invoke('up');wait(lambda:place(str(root),backup.name))
+    assert not enabled('extract'), 'filesystem location treated like an archive'
+    invoke('back');wait(lambda:place(root_address,'Root notes.txt'))
+    invoke('back');wait(lambda:place(root_address+'src','main.rs'))
+    invoke('forward');wait(lambda:place(root_address,'Root notes.txt'))
+    invoke('forward');wait(lambda:place(str(root),backup.name))
+    invoke('back');wait(lambda:place(root_address,'Root notes.txt'))
+    # Accessible keyboard filter must expose the actual typed text and selected result.
     keys('-M','ctrl','-k','f','-m','ctrl','-s','120','main.rs','-s','260')
-    current=tree();assert search in current
-    read=False
-    for seg in current.split("), (("):
-        if search in seg and 'EditableText' in seg:
-            node=re.findall(r"'(/org/[^']+)'",seg)[0]
-            text=atspi(owner,node,'org.a11y.atspi.Text.GetText','0','7')
-            read |= 'main.rs' in text.stdout
-    assert read,'screen reader could not read keyboard-typed filter'
-    invoke('details');invoke('tree')
-    invoke('select-all');wait(lambda:enabled('copy'))
+    wait(lambda:text_of(search)=='main.rs' and row('main.rs'))
+    assert not row('Root notes.txt')
+    invoke('select-all');wait(lambda:enabled('copy') and selected(1))
     if len(sys.argv)>5:
         assert locale=='en'
         from archive_drag_check import check
@@ -129,32 +311,108 @@ try:
         check(root=root,env=env,pointer=pointer,receiver=receiver,sandbox=sandbox,launch=launch,wait=wait,tree=tree,atspi=atspi,owner=owner,invoke=invoke,enabled=enabled,base=base,call=call)
         assert backup.read_bytes()==original
         sys.exit(0)
-    # Existing app, separate tab; close and restore via keyboard actions.
+    # Existing app: active archive changes; closing a specific tab must not close another.
     other=root/'Another.zip'
     with zipfile.ZipFile(other,'w') as z:z.writestr('other.txt','synthetic')
     v=call([*sandbox,bin,'--',other]);assert v.returncode==0
-    wait(lambda:enabled('prev-tab'));invoke('close');wait(lambda:enabled('reopen'));invoke('reopen')
-    wait(lambda:enabled('next-tab'));invoke('prev-tab')
-    invoke('root') if enabled('root') else None
-    status=action('/org/mosaic/Archive','Describe','archive-jobs');assert status.returncode==0 and 'version' in status.stdout and str(backup) not in status.stdout
-    sample=call([base/'grim','-o','HEADLESS-1',root/'window.png']);assert sample.returncode==0 and (root/'window.png').stat().st_size>5000
+    wait(lambda:place(str(other)+'!/','other.txt') and enabled('prev-tab'))
+    wait(lambda:len(close_buttons())==2)
+    assert find('Another.zip — Mosaic Archive Manager',23)
+    invoke('prev-tab');wait(lambda:address()==root_address)
+    # Use the per-tab close control of the inactive tab (not the global Close action).
+    es=nodes();by={e[0][1]:e for e in es}
+    def owns_title(e,name):
+        p=e[2][1]
+        return any(v[6]==name and child_of(v,p,by) for v in es)
+    target_close=next((e for e in close_buttons(es) if owns_title(e,other.name)),None)
+    assert target_close,'no independent close action attached to the inactive archive'
+    action_on(target_close)
+    wait(lambda:not close_buttons() and enabled('reopen') and address()==root_address)
+    invoke('reopen');wait(lambda:place(str(other)+'!/','other.txt') and len(close_buttons())==2)
+    invoke('close');wait(lambda:address()==root_address and not close_buttons())
+    status=action('/org/mosaic/Archive','Describe','archive-jobs')
+    assert status.returncode==0 and 'version' in status.stdout and str(backup) not in status.stdout
+    sample=call([base/'grim','-o','HEADLESS-1',root/'window.png'])
+    assert sample.returncode==0 and (root/'window.png').stat().st_size>5000
     bad=call([*sandbox,bin,'--unsupported']);assert bad.returncode!=0
-    # Trigger both Files integrations on another explicit target while the first archive is open.
+    # Trigger both Files integrations on explicit targets. Inspect the actual modal result,
+    # not cached text from the underlying archive tab, then dismiss the modal first.
     target=root/'CLI target.zip'
     with zipfile.ZipFile(target,'w') as z:z.writestr('unique-cli.txt','marker')
+    stage('before CLI info')
     v=call([*sandbox,bin,'--info','--',target]);assert v.returncode==0
-    wait(lambda:enabled('extract'))
-    content=tree()
-    assert 'unique-cli.txt' in content and ('Format' in content or 'Формат' in content), 'details must show newly requested target'
+    info=local('Archive information','Информация об архиве')
+    wait(lambda:modal(info) and path_has(info,target))
+    report=wait(lambda:(result if (result:=text_of(local('Operation result','Результат операции'))) and
+                        local('Format:', 'Формат:') in result and 'ZIP' in result.upper() else None))
+    assert local('Files: 1','Файлы: 1') in report,report
+    stage('info displayed')
+    close=next(iter(find(local('Close','Закрыть'),43)),None)
+    if close: action_on(close)
+    else: keys('-M','alt','-k','F4','-m','alt')
+    wait(lambda:closed(info));stage('info closed')
     v=call([*sandbox,bin,'--convert','--',backup]);assert v.returncode==0
-    time.sleep(.25);content=tree()
-    assert str(backup) in content,'conversion must display the explicit source, not a previous tab'
+    convert=local('Convert archive','Конвертация архива')
+    wait(lambda:modal(convert) and path_has(convert,backup))
+    assert not path_has(convert,target), 'conversion must display explicit source, not a previous modal'
+    stage('convert displayed')
+    keys('-M','alt','-k','F4','-m','alt')
+    wait(lambda:closed(convert));stage('convert closed')
+    # Optional slower engine workflow on the EN fixture only.
+    if os.environ.get('MOSAIC_TEST_ARCHIVE_ENGINE')=='1':
+        assert locale=='en'
+        target=root/'Comment fixture.zip'
+        with zipfile.ZipFile(target,'w') as z:
+            z.writestr('kept.txt','fixture content');z.comment=b'old comment'
+        v=call([*sandbox,bin,'--',target]);assert v.returncode==0
+        wait(lambda:place(str(target)+'!/','kept.txt') and enabled('comment'))
+        invoke('comment')
+        wait(lambda:modal('Archive comment') and path_has('Archive comment',target))
+        wait(lambda:text_of('Operation result')=='old comment')
+        e=next((e for e in find('Operation result') if 'org.a11y.atspi.EditableText' in e[5]),None)
+        assert e,'comment is not editable through accessibility'
+        v=atspi(owner,e[0][1],'org.a11y.atspi.EditableText.SetTextContents','new comment (synthetic)')
+        assert v.returncode==0 and 'true' in v.stdout
+        wait(lambda:text_of('Operation result')=='new comment (synthetic)')
+        action_on(wait(lambda:next(iter(find('Save comment',43)),None)))
+        def written():
+            with zipfile.ZipFile(target) as z:
+                return z.comment==b'new comment (synthetic)' and z.read('kept.txt')==b'fixture content'
+        wait(written);print('comment backend publish confirmed',flush=True)
+        close=next(iter(find('Close',43)),None)
+        if close: action_on(close)
+        else: keys('-M','alt','-k','F4','-m','alt')
+        wait(lambda:closed('Archive comment'))
+        assert backup.read_bytes()==original
+
+        target=root/'Extraction fixture.zip'
+        with zipfile.ZipFile(target,'w') as z:
+            for name,value in [('old.txt','from archive'),('newer.txt','archive must not replace'),('missing.txt','only update mode may create')]:
+                z.writestr(zipfile.ZipInfo(name,date_time=(2025,1,1,12,0,0)),value)
+        dest=root/'destination';dest.mkdir()
+        for name,value,date in [('old.txt','old destination',946684800),('newer.txt','newer destination',1893456000)]:
+            path=dest/name;path.write_text(value);os.utime(path,(date,date))
+        v=call([*sandbox,bin,'--extract-here','--',target]);assert v.returncode==0
+        wait(lambda:modal('Extraction path and options'))
+        e=next((e for e in find('Destination directory') if 'org.a11y.atspi.EditableText' in e[5]),None)
+        assert e,'destination path is not editable'
+        v=atspi(owner,e[0][1],'org.a11y.atspi.EditableText.SetTextContents',str(dest))
+        assert v.returncode==0 and 'true' in v.stdout,(v.stdout,v.stderr)
+        choose_dropdown('Extract and replace files','Fresh existing files only',2,'Update files')
+        choose_dropdown('Ask','Replace',1,'Conflicts when merging into an existing directory')
+        action_on(wait(lambda:next(iter(find('OK',43)),None)))
+        wait(lambda:(dest/'old.txt').read_text()=='from archive')
+        assert (dest/'newer.txt').read_text()=='newer destination'
+        assert not (dest/'missing.txt').exists(),'Fresh incorrectly created absent file'
+        print('PASS GUI Fresh only existing older file updated; newer and absent preserved')
+        assert backup.read_bytes()==original
+
     assert backup.read_bytes()==original
     config=root/'config/mosaic-archive/interface.json'
     if config.exists():
-        import json
         p=json.loads(config.read_text());assert not p['session'] and not p['recent']
-    print('PASS: real codec + private Wayland + AT-SPI. Archive root, inferred directories, history, typed filter, selection, tabs, no persisted archive paths or content change:',locale,root,flush=True)
+        assert p['theme']==theme, 'archive theme preference incorrectly changed'
+    print('Functional checks complete: real codec + private Wayland + AT-SPI. Exact CRC, parent safety, FS/ZIP history, filter, specific tabs, CLI modal targets, no persisted paths or content change:',locale,theme,scale,root,flush=True)
 finally:
     for p in reversed(procs):
         if p.poll() is None:
@@ -169,4 +427,5 @@ finally:
         f.close()
     log = root / 'archive.log'
     if log.exists():
-        txt=log.read_text(errors='replace'); print('runtime diagnostics:',txt[-1600:]); assert not any(v in txt for v in ['Gtk-CRITICAL','panicked at','Gtk-WARNING']),txt
+        txt=log.read_text(errors='replace'); print('runtime diagnostics:',txt[-1600:]); assert not any(v in txt for v in ['Gtk-CRITICAL','Gdk-CRITICAL','panicked at','Gtk-WARNING']),txt
+print('PASS: archive smoke with strict GTK/GDK diagnostic gate',locale,theme,scale,root,flush=True)

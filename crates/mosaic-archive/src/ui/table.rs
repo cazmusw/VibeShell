@@ -5,7 +5,7 @@ use super::{
     tr,
 };
 use gtk::prelude::*;
-use std::{cmp::Ordering, sync::Arc};
+use std::{cell::Cell, cmp::Ordering, sync::Arc};
 pub const COLS: [(&str, &str, &str, i32); 13] = [
     ("name", "Имя", "Name", 240),
     ("size", "Размер", "Size", 98),
@@ -22,12 +22,15 @@ pub const COLS: [(&str, &str, &str, i32); 13] = [
     ("comment", "Комментарий", "Comment", 200),
 ];
 pub fn value(r: &Item, key: &str) -> Option<String> {
+    if r.is_parent() && !matches!(key, "name" | "type") {
+        return None;
+    }
     match key {
         "name" => Some(r.name.clone()),
         "size" => r.size.map(bytes),
         "packed" => r.packed.map(bytes),
         "ratio" => r.ratio().map(|x| format!("{x:.1}%")),
-        "type" => Some(r.kind_label()),
+        "type" => Some(r.kind_label().to_owned()),
         "modified" => r.modified.and_then(stamp),
         "created" => r.created.and_then(stamp),
         "method" => r.method.clone(),
@@ -56,7 +59,7 @@ fn cmp(a: &Item, b: &Item, k: &str) -> Ordering {
         "crc" => a.crc.cmp(&b.crc),
         "mode" => a.mode.cmp(&b.mode),
         "encrypted" => a.encrypted.cmp(&b.encrypted),
-        "type" => a.kind.cmp(&b.kind),
+        "type" => a.kind_label().cmp(b.kind_label()),
         "name" => a.name.cmp(&b.name),
         _ => value(a, k).cmp(&value(b, k)),
     }
@@ -78,8 +81,11 @@ fn factory(k: &'static str, size: i32, tile: bool) -> gtk::SignalListItemFactory
             } else {
                 gtk::Orientation::Horizontal
             },
-            6,
+            if tile { 6 } else { 4 },
         );
+        if !tile {
+            b.add_css_class("archive-file-cell");
+        }
         if k == "name" {
             let im = gtk::Image::new();
             im.set_pixel_size(size);
@@ -100,6 +106,11 @@ fn factory(k: &'static str, size: i32, tile: bool) -> gtk::SignalListItemFactory
         }
         b.append(&l);
         i.set_child(Some(&b));
+        i.connect_position_notify(|i| {
+            if let Some(w) = i.child() {
+                w.set_widget_name(&format!("archive-row-{}", i.position()));
+            }
+        });
     });
     f.connect_bind(move |_, o| {
         let i = o.downcast_ref::<gtk::ListItem>().unwrap();
@@ -107,10 +118,23 @@ fn factory(k: &'static str, size: i32, tile: bool) -> gtk::SignalListItemFactory
             return;
         };
         let r = row(&o);
-        let text = value(&r, k).unwrap_or_else(|| "—".into());
+        b.set_widget_name(&format!("archive-row-{}", i.position()));
+        let text = value(&r, k).unwrap_or_else(|| {
+            if r.is_parent() {
+                String::new()
+            } else {
+                "—".into()
+            }
+        });
         let l = b.last_child().and_downcast::<gtk::Label>().unwrap();
         l.set_text(&text);
-        b.set_tooltip_text(Some(if k == "name" { &r.path } else { &text }));
+        b.set_tooltip_text(Some(if k == "name" && r.is_parent() {
+            r.kind_label()
+        } else if k == "name" {
+            &r.path
+        } else {
+            &text
+        }));
         if k == "name" {
             b.first_child()
                 .and_downcast::<gtk::Image>()
@@ -127,6 +151,7 @@ pub struct Table {
     pub grid: gtk::GridView,
     pub stack: gtk::Stack,
     pub cols: Vec<(&'static str, gtk::ColumnViewColumn)>,
+    pub search_pending: Cell<bool>,
 }
 impl Table {
     pub fn new(p: &Prefs) -> Self {
@@ -136,7 +161,8 @@ impl Table {
         let sel = gtk::MultiSelection::new(Some(sort.clone()));
         let view = gtk::ColumnView::new(Some(sel.clone()));
         view.set_reorderable(true);
-        view.set_show_column_separators(false);
+        view.add_css_class("archive-file-table");
+        view.set_show_column_separators(true);
         view.set_show_row_separators(false);
         view.update_property(&[gtk::accessible::Property::Label(tr(
             "Содержимое архива",
@@ -146,7 +172,7 @@ impl Table {
         specs.sort_by_key(|(k, _, _, _)| p.column_order.iter().position(|v| v == k).unwrap_or(100));
         let mut cols = Vec::new();
         for (k, ru, en, w) in specs {
-            let c = gtk::ColumnViewColumn::new(Some(tr(ru, en)), Some(factory(k, 18, false)));
+            let c = gtk::ColumnViewColumn::new(Some(tr(ru, en)), Some(factory(k, 16, false)));
             c.set_resizable(true);
             c.set_fixed_width(p.widths.get(k).copied().unwrap_or(w).clamp(60, 900));
             c.set_expand(k == "name");
@@ -156,7 +182,16 @@ impl Table {
             view.append_column(&c);
             cols.push((k, c));
         }
-        sort.set_sorter(view.sorter().as_ref());
+        // The synthetic parent belongs above every sortable column in both
+        // directions. It is not reversed when a column changes sort direction.
+        let priority =
+            gtk::CustomSorter::new(|a, b| row(b).is_parent().cmp(&row(a).is_parent()).into());
+        let combined = gtk::MultiSorter::new();
+        combined.append(priority);
+        if let Some(column_sort) = view.sorter() {
+            combined.append(column_sort);
+        }
+        sort.set_sorter(Some(&combined));
         let grid = gtk::GridView::new(Some(sel.clone()), Some(factory("name", 44, true)));
         grid.set_min_columns(1);
         grid.set_max_columns(30);
@@ -179,6 +214,7 @@ impl Table {
             grid,
             stack,
             cols,
+            search_pending: Cell::new(false),
         }
     }
     pub fn mode(&self, m: u32, p: &Prefs) {
@@ -205,6 +241,56 @@ impl Table {
         std::iter::once(first)
             .chain(it)
             .filter_map(|n| self.sel.item(n).map(|o| row(&o)))
+            .filter(|r| !r.is_parent())
             .collect()
+    }
+    pub fn position_at(&self, x: f64, y: f64) -> Option<u32> {
+        let mut widget = self.stack.pick(x, y, gtk::PickFlags::DEFAULT);
+        while let Some(w) = widget {
+            if let Some(p) = w
+                .widget_name()
+                .strip_prefix("archive-row-")
+                .and_then(|n| n.parse::<u32>().ok())
+            {
+                return (p < self.sel.n_items()).then_some(p);
+            }
+            widget = w.parent();
+        }
+        None
+    }
+    pub fn parent_at(&self, position: u32) -> bool {
+        self.sel.item(position).is_some_and(|o| row(&o).is_parent())
+    }
+    fn parent_position(&self) -> Option<u32> {
+        if self.rows.item(0).is_some_and(|o| row(&o).is_parent()) {
+            // Sorting is incremental. Check the actual sorted positions rather
+            // than assuming position zero during a pending sort transition.
+            (0..self.sel.n_items()).find(|&p| self.parent_at(p))
+        } else {
+            None
+        }
+    }
+    pub fn parent_selected(&self) -> bool {
+        self.parent_position()
+            .is_some_and(|p| self.sel.is_selected(p))
+    }
+    fn member_mask(&self) -> gtk::Bitset {
+        let set = gtk::Bitset::new_range(0, self.sel.n_items());
+        if let Some(p) = self.parent_position() {
+            set.remove(p);
+        }
+        set
+    }
+    pub fn select_all_members(&self) {
+        self.sel.set_selection(
+            &self.member_mask(),
+            &gtk::Bitset::new_range(0, self.sel.n_items()),
+        );
+    }
+    pub fn invert_selection(&self) {
+        let set = self.member_mask();
+        set.subtract(&self.sel.selection());
+        self.sel
+            .set_selection(&set, &gtk::Bitset::new_range(0, self.sel.n_items()));
     }
 }

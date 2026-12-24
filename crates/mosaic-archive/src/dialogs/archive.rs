@@ -72,15 +72,47 @@ impl Dialogs {
             other => other,
         };
 
-        let (win, root) = dialog(parent, t("Создание архива", "Create archive"));
+        let (win, root) = dialog(
+            parent,
+            t("Имя архива и параметры", "Archive name and parameters"),
+        );
         let tabs = gtk::Notebook::new();
         tabs.set_scrollable(true);
         root.append(&tabs);
-        let general = page(&tabs, t("Основные", "General"));
-        let compression = page(&tabs, t("Сжатие", "Compression"));
+        tabs.set_vexpand(true);
+        let general_page = page(&tabs, t("Основные", "General"));
+        let advanced_page = page(&tabs, t("Дополнительно", "Advanced"));
+        let options_page = page(&tabs, t("Параметры", "Options"));
         let files = page(&tabs, t("Файлы", "Files"));
-        let protection = page(&tabs, t("Шифрование", "Encryption"));
-        let extra = page(&tabs, t("Дополнительно", "Advanced"));
+        let backup = page(&tabs, t("Резервирование", "Backup"));
+        let comment_page = page(&tabs, t("Комментарий", "Comment"));
+        let general = group(&general_page, t("Имя и формат", "Name and format"));
+        let compression = group(&general_page, t("Сжатие", "Compression"));
+        let extra = group(
+            &advanced_page,
+            t("Дополнительные параметры", "Advanced parameters"),
+        );
+        let protection = group(
+            &options_page,
+            t("Пароль и шифрование", "Password and encryption"),
+        );
+        let profiles_box = group(
+            &backup,
+            t(
+                "Профили и пакетное архивирование",
+                "Presets and batch creation",
+            ),
+        );
+        let options = group(&general_page, t("Параметры архивации", "Archiving options"));
+        let password = action(t("Установить пароль…", "Set password…"));
+        general.append(&password);
+        let n = tabs.clone();
+        password.connect_clicked(move |_| n.set_current_page(Some(2)));
+        let preset_button = action(t("Профили…", "Profiles…"));
+        general.append(&preset_button);
+        let owner = self.clone();
+        let top = win.clone();
+        preset_button.connect_clicked(move |_| owner.profiles(&top));
         let formats = profiles::FORMATS
             .iter()
             .copied()
@@ -133,14 +165,14 @@ impl Dialogs {
             t("Отдельный архив на каждый вход", "One archive per input"),
             t("Отдельный архив на каждую папку", "One archive per folder"),
         ]);
-        field(&general, t("Группировка", "Grouping"), &mode);
+        field(&profiles_box, t("Группировка", "Grouping"), &mode);
         if initial == "batch" {
             mode.set_selected(1);
         }
         let pattern = gtk::Entry::new();
         pattern.set_text("{name}.{ext}");
         field(
-            &general,
+            &profiles_box,
             t(
                 "Шаблон пакетного имени: {name}, {n}, {ext}",
                 "Batch name template: {name}, {n}, {ext}",
@@ -172,6 +204,25 @@ impl Dialogs {
         );
         let method = gtk::DropDown::from_strings(&[]);
         field(&compression, t("Алгоритм", "Method"), &method);
+        let dictionary = gtk::DropDown::from_strings(&[
+            t("По умолчанию", "Default"),
+            "1 MiB",
+            "4 MiB",
+            "8 MiB",
+            "16 MiB",
+            "32 MiB",
+        ]);
+        dictionary.set_selected(
+            saved
+                .dictionary_bytes
+                .and_then(|n| [1, 4, 8, 16, 32].iter().position(|m| n == m * 1048576))
+                .map_or(0, |i| i as u32 + 1),
+        );
+        field(
+            &compression,
+            t("Размер словаря", "Dictionary size"),
+            &dictionary,
+        );
         let level = gtk::SpinButton::with_range(0., 22., 1.);
         field(
             &compression,
@@ -191,7 +242,12 @@ impl Dialogs {
         let solid =
             gtk::CheckButton::with_label(t("Непрерывное сжатие 7z", "Solid 7z compression"));
         solid.set_active(saved.solid.unwrap_or(true));
-        compression.append(&solid);
+        options.append(&solid);
+        let verify = gtk::CheckButton::with_label(t(
+            "Проверить архив после создания",
+            "Test archived files",
+        ));
+        options.append(&verify);
         let reason = note("");
         compression.append(&reason);
         let inputs = Rc::new(RefCell::new(inputs));
@@ -303,11 +359,11 @@ impl Dialogs {
         let unit = gtk::DropDown::from_strings(&["KiB", "MiB", "GiB"]);
         unit.set_selected(1);
         field(
-            &extra,
+            &compression,
             t("Размер тома (0: один файл)", "Volume size (0: single file)"),
             &volume,
         );
-        extra.append(&unit);
+        compression.append(&unit);
         if let Some(n) = saved.volume_bytes {
             if n % 1048576 == 0 {
                 volume.set_value((n / 1048576) as f64)
@@ -318,16 +374,26 @@ impl Dialogs {
         }
         let comment = gtk::Entry::new();
         comment.set_max_length(1024);
-        field(&extra, t("Комментарий архива", "Archive comment"), &comment);
+        field(
+            &comment_page,
+            t("Комментарий архива", "Archive comment"),
+            &comment,
+        );
+        comment_page.append(&note(t(
+            "Комментарий поддерживается только движком ZIP.",
+            "Comments are available only with ZIP support.",
+        )));
         let bind = {
             let f = format.clone();
             let d = method.clone();
             let lv = level.clone();
             let prof = profile.clone();
             let why = reason.clone();
+            let dict = dictionary.clone();
             Rc::new(move || {
                 let Some(id) = key(&choice(&f)) else { return };
                 let m = choice(&d);
+                dict.set_sensitive(backend::supports_dictionary(id, Some(&m)));
                 let intent = profiles::PRESETS
                     .get(prof.selected() as usize)
                     .map_or("balanced", |p| p.0);
@@ -357,6 +423,7 @@ impl Dialogs {
             let so = solid.clone();
             let th = thread.clone();
             let cm = comment.clone();
+            let verify = verify.clone();
             let b = bind.clone();
             Rc::new(move || {
                 let id = choice(&f);
@@ -372,11 +439,16 @@ impl Dialogs {
                 nm.set_sensitive(cap.encrypt_names && e.is_active());
                 so.set_sensitive(id == "7z" && cap.encrypt_names);
                 th.set_sensitive(id == "7z" && cap.encrypt_names);
-                cm.set_sensitive(id == "zip");
+                cm.set_sensitive(backend::supports_comment(fmt));
+                verify.set_sensitive(!cap.volumes || v.value_as_int() == 0);
                 b();
             })
         };
         refresh();
+        let verify_choice = verify.clone();
+        volume.connect_value_changed(move |spin| {
+            verify_choice.set_sensitive(!spin.is_sensitive() || spin.value_as_int() == 0)
+        });
         if let Some(m) = &saved.method {
             let vals = backend::methods(key(&choice(&format)).unwrap());
             pos(&method, &vals, m);
@@ -432,6 +504,7 @@ impl Dialogs {
             let en = encrypt.clone();
             let th = thread.clone();
             let so = solid.clone();
+            let dict = dictionary.clone();
             Rc::new(move || {
                 let fmt = choice(&f);
                 let meth = choice(&m);
@@ -450,6 +523,13 @@ impl Dialogs {
                         .into(),
                     method: (!meth.is_empty() && m.is_sensitive()).then_some(meth),
                     level: l.is_sensitive().then(|| l.value_as_int() as u8),
+                    dictionary_bytes: if dict.is_sensitive() {
+                        dict.selected().checked_sub(1).and_then(|i| {
+                            [1_u64, 4, 8, 16, 32].get(i as usize).map(|m| m * 1048576)
+                        })
+                    } else {
+                        None
+                    },
                     threads: (th.is_sensitive() && th.value_as_int() > 0)
                         .then(|| th.value_as_int() as u16),
                     volume_bytes: (v.is_sensitive() && vbytes > 0).then_some(vbytes),
@@ -594,7 +674,7 @@ impl Dialogs {
         let pres_name = gtk::Entry::new();
         pres_name.set_max_length(96);
         field(
-            &extra,
+            &profiles_box,
             t("Название пользовательского профиля", "Custom profile name"),
             &pres_name,
         );
@@ -602,7 +682,7 @@ impl Dialogs {
             pres_name.set_text(k);
         }
         let save = action(t("Сохранить профиль…", "Save preset…"));
-        extra.append(&save);
+        profiles_box.append(&save);
         let s = self.clone();
         let w = win.clone();
         let g = gather.clone();
@@ -653,8 +733,14 @@ impl Dialogs {
                 }
             });
         });
-        let ok = action(t("Создать", "Create"));
-        root.append(&ok);
+        let ok = footer(
+            &root,
+            &win,
+            t(
+                "Укажите имя, формат и файлы. Поддерживаемые параметры зависят от движка; существующий архив не перезаписывается.",
+                "Choose a name, format and files. Supported parameters depend on the engine; existing archives are never overwritten here.",
+            ),
+        );
         let s = self.clone();
         let w = win.clone();
         let parent = parent.clone();
@@ -730,11 +816,13 @@ impl Dialogs {
                     let retryable = !preset.encrypt;
                     let data = preset.clone();
                     let label = display_name(&dst);
-                    let comment = comment.text().to_string();
+                    let comment = if comment.is_sensitive() { comment.text().to_string() } else { String::new() };
+                    let test_after = verify.is_active() && verify.is_sensitive();
                     s.submit(
                         Kind::Create,
                         &label,
                         Arc::new(move |c: &Context| {
+                            c.archive_path(&dst);
                             let secret = pass.lock().map_err(|_| io::Error::other("Password unavailable"))?.take();
                             let mut method = data.method.clone();
                             let mut level = data.level;
@@ -754,10 +842,11 @@ impl Dialogs {
 
                             let opts = backend::CreateOptions {
                                 format,
-                                method,
+                                method: method.clone(),
                                 level,
                                 solid: data.solid,
                                 threads: data.threads,
+                                dictionary_bytes: data.dictionary_bytes.filter(|_| backend::supports_dictionary(format, method.as_deref())),
                                 volume_bytes: data.volume_bytes,
                                 encrypt_names: data.encrypt_names,
                                 comment: (!comment.is_empty() && data.format == "zip")
@@ -781,6 +870,16 @@ impl Dialogs {
                                 &mut |bytes| c.progress(bytes, total, 0, None),
                             );
 
+                            let r = r.and_then(|()| {
+                                if opts.volume_bytes.is_none()
+                                    && let Ok(cat) = backend::inspect(&dst, secret.as_ref().map(|p| p.as_str()), &c.cancel) {
+                                    c.compression_sizes(Some(cat.archive_size), cat.total_size);
+                                }
+                                if test_after {
+                                    backend::test(&dst, secret.as_ref().map(|p| p.as_str()), &c.cancel)?;
+                                }
+                                Ok(())
+                            });
                             if data.encrypt && r.is_err() {
                                 Err(io::Error::other(t("Защищённая операция не завершена. Проверьте пароль, возможности формата и доступ к файлам.", "Encrypted operation did not complete. Check the credential, format capabilities and file access.")))
                             } else {

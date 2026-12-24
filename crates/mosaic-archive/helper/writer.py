@@ -54,13 +54,14 @@ class Progress:
 def create(paths,names,destination,options,pw,emit):
     kind=options["format"]
     if kind not in FORMAT_MAP:raise n.Failure("unsupported-format")
-    if (kind=="seven_zip" and (pw or options.get("solid") is not None or options.get("threads"))) or (kind=="zip" and options.get("method") in ("deflate64","lzma","bzip2","ppmd")):
+    if (kind=="seven_zip" and (pw or options.get("solid") is not None or options.get("threads") or options.get("dictionary_bytes") is not None)) or (kind=="zip" and options.get("method") in ("deflate64","lzma","bzip2","ppmd")):
         import seven
         return seven.generated(paths,names,destination,options,pw,emit)
+    if options.get("dictionary_bytes") is not None:raise n.Failure("unsupported-option")
     fmt,fil=FORMAT_MAP[kind]
     method=options.get("method");level=options.get("level")
     if method and method not in METHODS.get(kind,(fil or "store",)):raise n.Failure("unsupported-option")
-    if options.get("solid") is not None or options.get("threads") or options.get("encrypt_names") or options.get("comment"): raise n.Failure("unsupported-option")
+    if options.get("solid") is not None or options.get("threads") or options.get("encrypt_names"): raise n.Failure("unsupported-option")
     if level is not None and (type(level)!=int or not 0<=level<=9 or method=="store" or kind=="tar"):raise n.Failure("unsupported-level")
     a=n.write_new()
     if not a:raise n.Failure("memory-limit")

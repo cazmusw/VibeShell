@@ -192,3 +192,28 @@ fn normal_write_failure_mid_merge_undoes_already_replaced_data() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
 }
+
+#[test]
+fn fresh_mode_does_not_create_new_members_or_directories() {
+    let t = tempfile::tempdir().unwrap();
+    let out = t.path();
+    fs::write(out.join("existing"), b"old").unwrap();
+    let mut stage = Staging::new(out, None, Conflict::Replace, false, Limits::default()).unwrap();
+    stage.update = UpdateMode::Fresh;
+    for name in ["existing", "missing/new"] {
+        stage
+            .begin(EntryMeta {
+                path: name.into(),
+                directory: false,
+                size: Some(3),
+                modified: Some(4_000_000_000),
+                mode: None,
+            })
+            .unwrap();
+        stage.write_chunk(b"new").unwrap();
+        stage.end().unwrap();
+    }
+    stage.commit().unwrap();
+    assert_eq!(fs::read(out.join("existing")).unwrap(), b"new");
+    assert!(!out.join("missing").exists());
+}

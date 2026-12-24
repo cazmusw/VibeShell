@@ -142,21 +142,85 @@ pub fn open_nested(
     pw: Option<&str>,
     cancel: &AtomicBool,
 ) -> io::Result<(TempDir, PathBuf, String)> {
+    open_nested_at(path, e, depth, pw, cancel, None)
+}
+pub fn open_nested_at(
+    path: &Path,
+    e: &Entry,
+    depth: usize,
+    pw: Option<&str>,
+    cancel: &AtomicBool,
+    scratch: Option<&Path>,
+) -> io::Result<(TempDir, PathBuf, String)> {
     if depth >= NESTED_DEPTH {
         return Err(err("Maximum nested archive depth: 3"));
     }
     if e.size.is_some_and(|s| s > NESTED_LIMIT as u64) {
         return Err(err("Nested archive exceeds 64 MiB limit"));
     }
-    let dir = tempfile::Builder::new()
-        .prefix("mosaic-nested-")
-        .tempdir()?;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("mosaic-nested-");
+    // The returned TempDir deliberately uses a normal path, as does the confined
+    // worker. Only admit paths whose components cannot be renamed by other UIDs.
+    let default_root = std::env::temp_dir();
+    let root = scratch.unwrap_or(&default_root);
+    let before = trusted_scratch(root)?;
+    let dir = builder.tempdir_in(root)?;
+    let after = trusted_scratch(root)?;
+    if (before.dev(), before.ino()) != (after.dev(), after.ino()) {
+        return Err(err("Scratch directory changed"));
+    }
     let output = dir.path().join("archive");
-    let mut out = File::create_new(&output)?;
+    let mut out = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&output)?;
+    out.set_permissions(fs::Permissions::from_mode(0o600))?;
     stream_one(path, e, pw, cancel, &mut out, NESTED_LIMIT as u64, false)?;
     drop(out);
     backend::inspect(&output, None, cancel)?;
     Ok((dir, output, e.path.clone()))
+}
+/// Verify every path component by pinned directory descriptors. Root/current UID
+/// are trusted: other UIDs cannot replace these directory names because each
+/// containing directory is owner-write-only or sticky and trusted-owned. In a
+/// sticky directory the following component must itself be root/current-UID owned.
+/// Same-UID or privileged processes are outside this trust boundary.
+fn trusted_scratch(path: &Path) -> io::Result<fs::Metadata> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    use std::{os::unix::fs::MetadataExt, path::Component};
+    if !path.is_absolute() || path.canonicalize()? != path {
+        return Err(err(
+            "Scratch must be an existing absolute canonical directory without symlinks",
+        ));
+    }
+    let uid = rustix::process::getuid().as_raw();
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let check = |file: &File| -> io::Result<fs::Metadata> {
+        let meta = file.metadata()?;
+        let mode = meta.mode();
+        if (meta.uid() != 0 && meta.uid() != uid) || (mode & 0o022 != 0 && mode & 0o1000 == 0) {
+            return Err(err(
+                "Scratch directory has an untrusted owner or writable nonsticky ancestor",
+            ));
+        }
+        Ok(meta)
+    };
+    let mut dir = File::from(open("/", flags, Mode::empty())?);
+    let mut meta = check(&dir)?;
+    for component in path.components() {
+        match component {
+            Component::RootDir => (),
+            Component::Normal(name) => {
+                dir = File::from(openat(&dir, name, flags, Mode::empty())?);
+                meta = check(&dir)?;
+            }
+            _ => return Err(err("Scratch directory must use canonical components")),
+        }
+    }
+    Ok(meta)
 }
 fn regular(p: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt;

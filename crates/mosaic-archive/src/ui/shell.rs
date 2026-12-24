@@ -39,9 +39,9 @@ pub struct Window {
     pub notebook: gtk::Notebook,
     pub toolbar: gtk::Box,
     pub menu: gtk::PopoverMenuBar,
-    pub hamburger: gtk::MenuButton,
-    pub crumb: gtk::Box,
     pub address: gtk::Entry,
+    pub address_icon: gtk::Image,
+    pub history: gtk::MenuButton,
     pub search: gtk::SearchEntry,
     pub table: Table,
     pub right: gtk::Paned,
@@ -52,6 +52,7 @@ pub struct Window {
     pub details: gtk::Box,
     pub jobs: gtk::Label,
     pub status: gtk::Label,
+    pub status_parts: [gtk::Label; 5],
     pub message: gtk::Label,
     pub tabs: RefCell<Vec<Rc<Tab>>>,
     pub closed: RefCell<Vec<PathBuf>>,
@@ -65,8 +66,13 @@ pub struct Window {
 pub fn action_button(id: &str, text: bool) -> gtk::Button {
     let b = gtk::Button::new();
     let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let i = super::symbols::icon(id, 18);
-    box_.append(&i);
+    if id == "select-drive" {
+        let image = gtk::Image::from_icon_name("mosaic-files-drive");
+        image.set_pixel_size(18);
+        box_.append(&image);
+    } else {
+        box_.append(&super::symbols::icon(id, 18));
+    }
     if text {
         box_.append(&gtk::Label::new(Some(commands::title(id))))
     }
@@ -85,13 +91,16 @@ impl App {
     pub fn new(gtk: &gtk::Application) -> Rc<Self> {
         let runtime = glib::user_runtime_dir();
         std::thread::spawn(move || super::drag::reap(&runtime));
+        let prefs = Prefs::load();
+        mosaic_archive::dialogs::set_language(prefs.language);
         let app = Rc::new(Self {
             gtk: gtk.clone(),
             dialogs: Dialogs::new(gtk),
-            prefs: RefCell::new(Prefs::load()),
+            prefs: RefCell::new(prefs),
             windows: Default::default(),
             restored: Cell::new(false),
         });
+        super::apply_theme(app.prefs.borrow().theme);
         app.accels();
         app
     }
@@ -187,29 +196,47 @@ impl Window {
     }
     pub fn toolbar(&self) {
         wipe(&self.toolbar);
-        let a = self.app();
-        let p = a.prefs.borrow();
+        let app = self.app();
+        let prefs = app.prefs.borrow();
         let mut items = Vec::new();
-        for id in &p.toolbar {
-            if commands::meta(id).is_some() {
-                let b = action_button(id, !p.icons && !self.narrow.get());
-                if p.small {
-                    let image = b
-                        .child()
-                        .and_downcast::<gtk::Box>()
-                        .and_then(|b| b.first_child())
-                        .and_downcast::<gtk::DrawingArea>();
-                    if let Some(i) = image {
-                        i.set_content_width(14);
-                        i.set_content_height(14);
-                    }
+        let mut previous = None;
+        let group = |id: &str| match id {
+            "add" | "extract" | "test" | "preview" | "remove" => 0,
+            "find" | "wizard" | "info" => 1,
+            "repair" | "comment" | "sfx" => 2,
+            _ => 3,
+        };
+        for id in &prefs.toolbar {
+            if let Some(meta) = commands::meta(id) {
+                let separator = previous.filter(|last| *last != group(id)).map(|_| {
+                    let sep = gtk::Separator::new(gtk::Orientation::Vertical);
+                    self.toolbar.append(&sep);
+                    sep
+                });
+                previous = Some(group(id));
+                let button = gtk::Button::new();
+                button.add_css_class("archive-toolbar-button");
+                let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                body.set_valign(gtk::Align::Center);
+                body.set_halign(gtk::Align::Center);
+                let image = super::symbols::toolbar_icon(id, meta.3, prefs.toolbar_icon_size);
+                image.set_halign(gtk::Align::Center);
+                body.append(&image);
+                if !prefs.icons {
+                    let label = gtk::Label::new(Some(commands::title(id)));
+                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    label.set_max_width_chars(10);
+                    body.append(&label);
                 }
-                self.toolbar.append(&b);
-                items.push((id, b));
+                button.set_child(Some(&body));
+                button.set_action_name(Some(&format!("win.{id}")));
+                button.set_tooltip_text(Some(commands::title(id)));
+                button.update_property(&[gtk::accessible::Property::Label(commands::title(id))]);
+                self.toolbar.append(&button);
+                items.push((id, button, separator));
             }
         }
-        // Fit real translated controls in preference order; every additional
-        // action remains reachable from a real, keyboard-accessible GMenu.
+        // Fit real translated controls in preference order; remaining actions retain a GMenu.
         let menu = gtk::gio::Menu::new();
         let name = tr("Другие команды панели", "More toolbar commands");
         let more = gtk::MenuButton::builder()
@@ -219,50 +246,57 @@ impl Window {
             .build();
         more.update_property(&[gtk::accessible::Property::Label(name)]);
         self.toolbar.append(&more);
-        let budget = (self.win.width() - 24).max(0);
+        let budget = (self.win.width() - 12).max(0);
         let spacing = self.toolbar.spacing();
         let overflow_width = more.measure(gtk::Orientation::Horizontal, -1).1 + spacing;
-        let widths: Vec<_> = items
+        let widths = items
             .iter()
-            .map(|(_, b)| b.measure(gtk::Orientation::Horizontal, -1).1 + spacing)
-            .collect();
+            .map(|(_, b, sep)| {
+                b.measure(gtk::Orientation::Horizontal, -1).1
+                    + spacing
+                    + sep.as_ref().map_or(0, |s| {
+                        s.measure(gtk::Orientation::Horizontal, -1).1 + spacing
+                    })
+            })
+            .collect::<Vec<_>>();
         let needs_overflow = budget > 0 && widths.iter().sum::<i32>() > budget;
         let available = budget - overflow_width;
         let mut used = 0;
-        for ((id, b), width) in items.into_iter().zip(widths) {
+        for ((id, b, sep), width) in items.into_iter().zip(widths) {
             used += width;
             if needs_overflow && used > available {
                 b.set_visible(false);
+                if let Some(sep) = sep {
+                    sep.set_visible(false);
+                }
                 menu.append(Some(commands::title(id)), Some(&format!("win.{id}")));
             }
         }
         more.set_visible(needs_overflow);
-        self.menu.set_visible(!self.narrow.get());
-        self.hamburger.set_visible(self.narrow.get());
+        self.menu.set_visible(true);
+        drop(prefs);
+        if let Some(tab) = self.current() {
+            actions::sensitivity(
+                self,
+                &tab,
+                tab.index.borrow().as_deref(),
+                &self.table.selected(),
+            );
+        }
     }
     fn new(app: &Rc<App>) -> Rc<Self> {
         let p = app.prefs.borrow();
         let win = gtk::ApplicationWindow::builder()
             .application(&app.gtk)
-            .title(tr("Архиватор Mosaic", "Mosaic Archive Manager"))
+            .title("Mosaic Archive Manager")
             .default_width(1090)
             .default_height(690)
             .build();
         win.set_size_request(360, 300);
-        win.add_css_class("mosaic-surface");
         win.add_css_class("archive-frame");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("archive-main");
         win.set_child(Some(&root));
-        let header = gtk::HeaderBar::new();
-        let hamburger = gtk::MenuButton::builder()
-            .icon_name("open-menu-symbolic")
-            .menu_model(&commands::menu())
-            .tooltip_text(tr("Меню", "Menu"))
-            .build();
-        header.pack_start(&hamburger);
-        header.pack_end(&action_button("jobs", false));
-        win.set_titlebar(Some(&header));
         let menu = gtk::PopoverMenuBar::from_model(Some(&commands::menu()));
         root.append(&menu);
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 3);
@@ -278,28 +312,32 @@ impl Window {
             .show_border(false)
             .scrollable(true)
             .build();
-        root.append(&notebook);
         notebook.set_action_widget(&action_button("new-tab", false), gtk::PackType::End);
+        notebook.set_show_tabs(p.show_single_tab);
         let nav = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         nav.add_css_class("archive-nav");
-        for k in ["back", "forward", "up", "refresh"] {
+        for k in ["back", "forward", "up", "select-drive"] {
             nav.append(&action_button(k, false));
         }
-        let crumb = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-        let cs = gtk::ScrolledWindow::builder()
-            .child(&crumb)
-            .hexpand(true)
-            .hscrollbar_policy(gtk::PolicyType::External)
-            .vscrollbar_policy(gtk::PolicyType::Never)
-            .build();
-        nav.append(&cs);
+        let address_icon = gtk::Image::from_icon_name("mosaic-files-folder");
+        address_icon.set_pixel_size(16);
+        nav.append(&address_icon);
         let address = gtk::Entry::builder()
             .hexpand(true)
-            .visible(false)
-            .placeholder_text(tr("Путь внутри архива", "Path inside archive"))
+            .placeholder_text(tr("Путь", "Location"))
             .build();
+        address.update_property(&[gtk::accessible::Property::Label(tr("Адрес", "Location"))]);
         nav.append(&address);
-        nav.append(&action_button("address", false));
+        let history = gtk::MenuButton::builder()
+            .icon_name("pan-down-symbolic")
+            .tooltip_text(tr("История переходов", "Navigation history"))
+            .menu_model(&gtk::gio::Menu::new())
+            .build();
+        history.update_property(&[gtk::accessible::Property::Label(tr(
+            "История переходов",
+            "Navigation history",
+        ))]);
+        nav.append(&history);
         let location = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         location.add_css_class("archive-location");
         nav.set_hexpand(true);
@@ -308,8 +346,9 @@ impl Window {
         let sb = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         sb.add_css_class("archive-filter");
         let search = gtk::SearchEntry::builder()
-            .hexpand(true)
-            .placeholder_text(tr("Фильтр по имени или пути", "Filter by name or path"))
+            .hexpand(false)
+            .width_chars(17)
+            .placeholder_text(tr("Поиск", "Find"))
             .build();
         search.update_property(&[gtk::accessible::Property::Label(tr(
             "Фильтр содержимого",
@@ -318,6 +357,7 @@ impl Window {
         sb.append(&search);
         sb.append(&action_button("advanced", false));
         location.append(&sb);
+        root.append(&notebook);
         let message = gtk::Label::builder()
             .xalign(0.)
             .wrap(true)
@@ -397,10 +437,21 @@ impl Window {
         let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         bottom.add_css_class("archive-status");
         let status = label("");
-        status.set_hexpand(true);
+        status.set_visible(false);
         bottom.append(&status);
+        let status_parts = std::array::from_fn(|i| {
+            if i > 0 {
+                bottom.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+            }
+            let part = label("");
+            part.set_hexpand(i == 0);
+            part.add_css_class("archive-status-part");
+            bottom.append(&part);
+            part
+        });
         let jobs = label("");
-        jobs.set_visible(false);
+        jobs.set_text(tr("Готово", "Ready"));
+        jobs.add_css_class("archive-status-part");
         bottom.append(&jobs);
         let mode = gtk::DropDown::from_strings(&[
             tr("Таблица", "Details"),
@@ -416,7 +467,7 @@ impl Window {
             "Режим просмотра",
             "View mode",
         ))]);
-        bottom.append(&mode);
+        // View mode is configured from the Options menu, not the status bar.
         root.append(&bottom);
         drop(p);
         let w = Rc::new(Self {
@@ -425,9 +476,9 @@ impl Window {
             notebook,
             toolbar,
             menu,
-            hamburger,
-            crumb,
             address,
+            address_icon,
+            history,
             search,
             table,
             right,
@@ -437,6 +488,7 @@ impl Window {
             info,
             details,
             status,
+            status_parts,
             jobs,
             message,
             tabs: Default::default(),
@@ -514,11 +566,32 @@ impl Window {
             .as_ref()
             .map(|s| s.label.clone())
             .unwrap_or_else(|| tr("Новая вкладка", "New tab").into());
-        let tag = label(&title);
-        tag.set_max_width_chars(23);
-        tag.set_tooltip_text(Some(&title));
+        let tag = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+        let image = gtk::Image::from_icon_name("mosaic-files-archive");
+        image.set_pixel_size(16);
+        let name = label(&title);
+        name.set_max_width_chars(23);
+        name.set_tooltip_text(Some(&title));
+        let close = gtk::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("archive-tab-close");
+        close.set_tooltip_text(Some(tr("Закрыть вкладку", "Close tab")));
+        close.update_property(&[gtk::accessible::Property::Label(tr(
+            "Закрыть вкладку",
+            "Close tab",
+        ))]);
+        let weak = Rc::downgrade(self);
+        let tab = Rc::downgrade(&t);
+        close.connect_clicked(move |_| {
+            if let (Some(w), Some(t)) = (weak.upgrade(), tab.upgrade()) {
+                w.close_specific(&t, true);
+            }
+        });
+        tag.append(&image);
+        tag.append(&name);
+        tag.append(&close);
         self.tabs.borrow_mut().push(t.clone());
         let idx = self.notebook.append_page(&t.marker, Some(&tag));
+        self.update_tab_visibility();
         self.notebook.set_tab_reorderable(&t.marker, true);
         self.notebook.set_current_page(Some(idx));
         self.active.set(Some(idx));
@@ -534,32 +607,67 @@ impl Window {
         {
             let title = s.label.clone();
             t.source.replace(Some(s));
-            self.notebook.set_tab_label_text(&t.marker, &title);
+            self.set_tab_title(&t, &title);
             self.load(&t);
             return;
         }
         self.new_tab(Some(s));
     }
+    pub fn update_tab_visibility(&self) {
+        self.notebook.set_show_tabs(
+            self.notebook.n_pages() > 1 || self.app().prefs.borrow().show_single_tab,
+        );
+    }
+    pub fn set_tab_title(&self, t: &Tab, title: &str) {
+        if let Some(tag) = self
+            .notebook
+            .tab_label(&t.marker)
+            .and_downcast::<gtk::Box>()
+        {
+            tag.set_tooltip_text(Some(title));
+            if let Some(name) = tag
+                .first_child()
+                .and_then(|v| v.next_sibling())
+                .and_downcast::<gtk::Label>()
+            {
+                name.set_text(title);
+                name.set_tooltip_text(Some(title));
+            }
+            if let Some(image) = tag.first_child().and_downcast::<gtk::Image>() {
+                image.set_icon_name(Some(
+                    if t.index.borrow().as_ref().is_some_and(|i| i.directory) {
+                        "mosaic-files-folder"
+                    } else {
+                        "mosaic-files-archive"
+                    },
+                ));
+            }
+        }
+    }
     pub fn close_tab(self: &Rc<Self>, record: bool) {
         if let Some(t) = self.current() {
-            if record && let Some(s) = t.source.borrow().as_ref().filter(|s| s.temp.is_none()) {
-                let mut v = self.closed.borrow_mut();
-                v.push(s.file.clone());
-                if v.len() > 20 {
-                    v.remove(0);
-                }
+            self.close_specific(&t, record);
+        }
+    }
+    fn close_specific(self: &Rc<Self>, t: &Rc<Tab>, record: bool) {
+        if record && let Some(s) = t.source.borrow().as_ref().filter(|s| s.temp.is_none()) {
+            let mut closed = self.closed.borrow_mut();
+            closed.push(s.file.clone());
+            if closed.len() > 20 {
+                closed.remove(0);
             }
-            self.tabs.borrow_mut().retain(|v| !Rc::ptr_eq(v, &t));
-            t.cancel
-                .borrow()
-                .store(true, std::sync::atomic::Ordering::Release);
-            self.notebook.remove_page(self.notebook.page_num(&t.marker));
-            self.active.set(self.notebook.current_page());
-            if self.notebook.n_pages() == 0 {
-                self.new_tab(None);
-            } else {
-                self.render()
-            }
+        }
+        self.tabs.borrow_mut().retain(|v| !Rc::ptr_eq(v, t));
+        t.cancel
+            .borrow()
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.notebook.remove_page(self.notebook.page_num(&t.marker));
+        self.active.set(self.notebook.current_page());
+        self.update_tab_visibility();
+        if self.notebook.n_pages() == 0 {
+            self.new_tab(None);
+        } else {
+            self.render();
         }
         self.app().session();
     }
@@ -598,9 +706,48 @@ impl Window {
     pub fn open_info(self: &Rc<Self>) {
         actions::run(self, "info")
     }
-    pub fn jobs_state(&self, active: usize) {
-        self.jobs.set_visible(active > 0);
-        self.jobs
-            .set_text(&format!("{}: {active}", tr("Операции", "Jobs")));
+    pub fn jobs_state(&self, jobs: &[mosaic_archive::scheduler::Job]) {
+        use mosaic_archive::scheduler::{Kind, Status};
+        let active = jobs
+            .iter()
+            .filter(|j| j.status.active())
+            .collect::<Vec<_>>();
+        let status = match active.as_slice() {
+            [] => tr("Готово", "Ready").into(),
+            [j] => {
+                let kind = match j.kind {
+                    Kind::Create => tr("Архивация", "Archiving"),
+                    Kind::Extract => tr("Извлечение", "Extracting"),
+                    Kind::Test => tr("Проверка", "Testing"),
+                    Kind::Repair => tr("Восстановление", "Repair"),
+                    Kind::Convert => tr("Конвертация", "Converting"),
+                    Kind::Checksum => tr("Контрольные суммы", "Checksums"),
+                    Kind::Benchmark => tr("Тест скорости", "Benchmark"),
+                    Kind::Update => tr("Обновление", "Updating"),
+                    Kind::Search => tr("Поиск", "Searching"),
+                };
+                let state = if j.paused {
+                    tr("приостановлено", "paused")
+                } else if j.pause_requested && j.status == Status::Running {
+                    tr("приостановка", "pausing")
+                } else {
+                    match j.status {
+                        Status::Queued => tr("в очереди", "queued"),
+                        Status::Cancelling => tr("отмена", "cancelling"),
+                        _ => tr("в работе", "running"),
+                    }
+                };
+                format!("{kind} — {state}")
+            }
+            _ => format!(
+                "{}: {}",
+                tr("Активные операции", "Active operations"),
+                active.len()
+            ),
+        };
+        if self.jobs.text().as_str() != status {
+            self.jobs.set_text(&status);
+            self.jobs.set_tooltip_text(Some(&status));
+        }
     }
 }

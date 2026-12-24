@@ -66,6 +66,9 @@ impl Staging {
             if same_parent && p.iter().next() == Some(private) {
                 return Err(invalid("internal staging directory collision"));
             }
+            if self.update == UpdateMode::Fresh {
+                continue; // Fresh existing files never requires a directory creation.
+            }
             let mut path = if m.directory {
                 Some(p.as_path())
             } else {
@@ -103,8 +106,15 @@ impl Staging {
             check_cancel(cancel)?;
             let mut dst = p.to_owned();
             let action = match info(root, p)? {
+                None if self.update == UpdateMode::Fresh => continue,
                 None => Action::New,
                 Some(c) if c.directory => return Err(clash(p)),
+                Some(c)
+                    if self.update != UpdateMode::Replace
+                        && m.modified.is_none_or(|v| v <= c.mtime) =>
+                {
+                    continue;
+                }
                 Some(c) => match self.conflict {
                     Conflict::Ask => return Err(clash(p)),
                     Conflict::Skip => continue,

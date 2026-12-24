@@ -47,6 +47,7 @@ pub struct Preset {
     pub method: Option<String>,
     pub level: Option<u8>,
     pub threads: Option<u16>,
+    pub dictionary_bytes: Option<u64>,
     pub volume_bytes: Option<u64>,
     pub solid: Option<bool>,
     pub encrypt: bool,
@@ -60,6 +61,7 @@ impl Default for Preset {
             method: None,
             level: None,
             threads: None,
+            dictionary_bytes: None,
             volume_bytes: None,
             solid: None,
             encrypt: false,
@@ -71,6 +73,9 @@ impl Preset {
     pub fn validate(&self) -> io::Result<()> {
         if !FORMATS.contains(&self.format.as_str())
             || !PRESETS.iter().any(|p| p.0 == self.intent)
+            || self
+                .dictionary_bytes
+                .is_some_and(|n| ![1, 4, 8, 16, 32].iter().any(|m| n == m * 1048576))
             || self.threads.is_some_and(|n| n == 0 || n > 128)
             || self.method.as_ref().is_some_and(|m| {
                 m.is_empty()
@@ -105,6 +110,11 @@ pub struct Preferences {
     pub default: String,
     pub presets: BTreeMap<String, Preset>,
     pub notifications: bool,
+    pub viewer_wrap: bool,
+    pub viewer_monospace: bool,
+    pub viewer_temp: Option<PathBuf>,
+    pub extraction_destination: Option<PathBuf>,
+    pub open_after_extract: bool,
 }
 impl Default for Preferences {
     fn default() -> Self {
@@ -122,6 +132,11 @@ impl Default for Preferences {
             default: "standard".into(),
             presets: BTreeMap::from([("standard".into(), Preset::default())]),
             notifications: true,
+            viewer_wrap: true,
+            viewer_monospace: true,
+            viewer_temp: None,
+            extraction_destination: None,
+            open_after_extract: false,
         }
     }
 }
@@ -139,6 +154,11 @@ impl Preferences {
             || !(1..=8).contains(&self.parallel)
             || !(1..=1024 * 1024).contains(&self.extract_limit_mib)
             || !(1..=5_000_000).contains(&self.entries)
+            || self.viewer_temp.as_ref().is_some_and(|p| !p.is_absolute())
+            || self
+                .extraction_destination
+                .as_ref()
+                .is_some_and(|p| !p.is_absolute())
             || self.presets.len() > 64
             || !self.presets.contains_key(&self.default)
         {
@@ -389,6 +409,15 @@ mod tests {
         export(&file, &p).unwrap();
         assert!(export(&file, &p).is_err());
         assert!(import(&file).is_ok());
+    }
+    #[test]
+    fn classic_preferences_are_backward_compatible_and_reject_relative_destinations() {
+        let p: Preferences = toml::from_str("version = 1").unwrap();
+        assert!(p.viewer_wrap && p.viewer_monospace);
+        assert!(p.extraction_destination.is_none());
+        let mut p = p;
+        p.extraction_destination = Some(PathBuf::from("relative"));
+        assert!(p.validate().is_err());
     }
     #[test]
     fn budgets_and_defaults_roundtrip() {

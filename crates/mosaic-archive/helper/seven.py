@@ -42,10 +42,13 @@ def generated(paths,names,destination,options,pw,emit):
     is_zip=options.get("format")=="zip"
     opts=[];m={"lzma2":"LZMA2","lzma1":"LZMA","deflate":"Deflate","bzip2":"BZip2","ppmd":"PPMd","store":"Copy"}
     if is_zip:m={"deflate64":"Deflate64","lzma":"LZMA","ppmd":"PPMd","bzip2":"BZip2"}
-    method=options.get("method");level=options.get("level");threads=options.get("threads");solid=options.get("solid")
+    method=options.get("method");level=options.get("level");threads=options.get("threads");solid=options.get("solid");dictionary=options.get("dictionary_bytes")
+    if dictionary is not None:
+        if is_zip or method not in (None,"lzma1","lzma2") or type(dictionary)!=int or dictionary not in tuple(m<<20 for m in (1,4,8,16,32)):raise native.Failure("unsupported-option")
+        method=method or "lzma2"
     if method:
         if method not in m:raise native.Failure("unsupported-option")
-        opts.append(("-mm=" if is_zip else "-m0=")+m[method])
+        opts.append(("-mm=" if is_zip else "-m0=")+m[method]+(":d="+str(dictionary//(1<<20))+"m" if dictionary is not None else ""))
     if level is not None:
         if type(level)!=int or not 0<=level<=9:raise native.Failure("unsupported-level")
         opts.append("-mx="+str(level))
@@ -56,7 +59,6 @@ def generated(paths,names,destination,options,pw,emit):
     if solid is not None:
         if is_zip or type(solid)!=bool:raise native.Failure("unsupported-option")
         opts.append("-ms="+("on" if solid else "off"))
-    if options.get("comment"):raise native.Failure("unsupported-option")
     if options.get("encrypt_names") and not pw:raise native.Failure("invalid-password")
     if is_zip and options.get("encrypt_names"):raise native.Failure("unsupported-option")
     if pw:opts+=["-p","-mem=AES256" if is_zip else "-mhe="+("on" if options.get("encrypt_names") else "off")]

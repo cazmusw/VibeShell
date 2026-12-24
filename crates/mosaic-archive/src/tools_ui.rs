@@ -22,13 +22,11 @@ pub fn use_dialogs(d: &Rc<crate::dialogs::Dialogs>) {
     DIALOGS.with(|v| *v.borrow_mut() = Rc::downgrade(d));
 }
 fn t<'a>(ru: &'a str, en: &'a str) -> &'a str {
-    let english = mosaic_design::language_override().unwrap_or_else(|| {
-        ["LC_ALL", "LC_MESSAGES", "LANG"]
-            .into_iter()
-            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
-            .is_none_or(|v| !v.starts_with("ru"))
-    });
-    if english { en } else { ru }
+    if crate::dialogs::language_is_english() {
+        en
+    } else {
+        ru
+    }
 }
 fn note(s: &str) -> gtk::Label {
     gtk::Label::builder()
@@ -39,9 +37,16 @@ fn note(s: &str) -> gtk::Label {
         .build()
 }
 fn field<W: IsA<gtk::Widget>>(p: &gtk::Box, label: &str, w: &W) {
-    p.append(&note(label));
+    let caption = note(label);
+    p.append(&caption);
+    w.as_ref().update_property(&[
+        gtk::accessible::Property::Label(label),
+        gtk::accessible::Property::Description(label),
+    ]);
     w.as_ref()
-        .update_property(&[gtk::accessible::Property::Label(label)]);
+        .update_relation(&[gtk::accessible::Relation::LabelledBy(&[caption
+            .upcast_ref::<gtk::Accessible>(
+        )])]);
     p.append(w);
 }
 fn entry(p: &gtk::Box, label: &str) -> gtk::Entry {
@@ -73,6 +78,7 @@ struct Page {
     image: gtk::Picture,
     status: gtk::Label,
     active: Cancel,
+    cancel_button: gtk::Button,
     password: gtk::PasswordEntry,
     kind: crate::scheduler::Kind,
 }
@@ -133,11 +139,18 @@ impl Page {
                 let _ = send.send_blocking(f(&c));
             });
         }
+        self.cancel_button.set_sensitive(true);
+        let cancel_button = self.cancel_button.clone();
         let status = self.status.clone();
         let active = self.active.clone();
+        let window = self.window.downgrade();
         glib::spawn_future_local(async move {
             let result = recv.recv().await;
             active.borrow_mut().take();
+            if !window.upgrade().is_some_and(|w| w.is_visible()) {
+                return;
+            }
+            cancel_button.set_sensitive(false);
             match result {
                 Ok(Ok(v)) => {
                     status.set_label(t("Завершено.", "Completed."));
@@ -151,6 +164,9 @@ impl Page {
         });
     }
 }
+pub fn benchmark(parent: &gtk::Window) {
+    show(parent, Path::new(""), None, "benchmark", 0, |_, _, _| {});
+}
 pub fn show(
     parent: &gtk::Window,
     archive: &Path,
@@ -160,6 +176,8 @@ pub fn show(
     open_nested: impl Fn(TempDir, PathBuf, String) + 'static,
 ) {
     let title = match action {
+        "comment" => t("Комментарий к архиву", "Archive comment"),
+        "info" => t("Информация об архиве", "Archive information"),
         "preview" => t("Просмотр файла", "File preview"),
         "nested" => t("Вложенный архив", "Nested archive"),
         "edit" => t("Редактирование текста", "Edit text"),
@@ -176,6 +194,7 @@ pub fn show(
     };
     let win = gtk::Window::builder()
         .transient_for(parent)
+        .modal(matches!(action, "info" | "comment"))
         .default_width(650)
         .default_height(590)
         .title(title)
@@ -183,7 +202,8 @@ pub fn show(
     if let Some(app) = parent.application() {
         win.set_application(Some(&app))
     }
-    win.add_css_class("mosaic-surface");
+    win.add_css_class("archive-dialog");
+    crate::dialogs::escape_closes(&win);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
     body.set_margin_top(12);
     body.set_margin_bottom(12);
@@ -222,11 +242,18 @@ pub fn show(
     image.set_can_shrink(true);
     image.set_visible(false);
     out.append(&image);
+    let (wrap, mono) = DIALOGS
+        .with(|v| v.borrow().upgrade())
+        .map_or((true, true), |d| d.viewer_options());
     let text = gtk::TextView::builder()
         .editable(false)
         .cursor_visible(true)
-        .monospace(true)
-        .wrap_mode(gtk::WrapMode::WordChar)
+        .monospace(mono)
+        .wrap_mode(if wrap {
+            gtk::WrapMode::WordChar
+        } else {
+            gtk::WrapMode::None
+        })
         .vexpand(true)
         .build();
     text.update_property(&[gtk::accessible::Property::Label(t(
@@ -246,7 +273,15 @@ pub fn show(
     status.set_hexpand(true);
     footer.append(&status);
     let cancel = button(&footer, t("Отменить", "Cancel"));
+    cancel.set_sensitive(false);
     let copy = button(&footer, t("Копировать", "Copy"));
+    let close = button(&footer, t("Закрыть", "Close"));
+    let window = win.downgrade();
+    close.connect_clicked(move |_| {
+        if let Some(window) = window.upgrade() {
+            window.close();
+        }
+    });
     body.append(&footer);
     let active = Rc::new(RefCell::new(None::<Box<dyn Fn()>>));
     let a = active.clone();
@@ -267,7 +302,7 @@ pub fn show(
         "repair" => crate::scheduler::Kind::Repair,
         "batch" => crate::scheduler::Kind::Create,
         "find" | "search" => crate::scheduler::Kind::Search,
-        "edit" => crate::scheduler::Kind::Update,
+        "edit" | "comment" => crate::scheduler::Kind::Update,
         _ => crate::scheduler::Kind::Test,
     };
     let p = Page {
@@ -278,10 +313,26 @@ pub fn show(
         image,
         status,
         active,
+        cancel_button: cancel,
         password: pass,
         kind,
     };
     win.set_child(Some(&body));
+    let cancel_on_close = p.active.clone();
+    let secret_on_close = p.password.clone();
+    win.connect_close_request(move |window| {
+        if let Some(cancel) = cancel_on_close.borrow().as_ref() {
+            cancel();
+        }
+        secret_on_close.set_text("");
+        // Drop focused descendants and widget callbacks while the Wayland
+        // toplevel is still valid, as the ordinary operation forms do. This
+        // breaks the Page -> Window -> widget -> Page reference cycle before
+        // the accessibility service is notified about the closed window.
+        gtk::prelude::GtkWindowExt::set_focus(window, None::<&gtk::Widget>);
+        window.set_child(None::<&gtk::Widget>);
+        glib::Propagation::Proceed
+    });
     let a = archive.to_path_buf();
     let m = member.map(Path::to_path_buf);
     match action {
@@ -292,6 +343,133 @@ pub fn show(
                 p.status
                     .set_label(t("Выберите один файл.", "Select one file."))
             }
+        }
+        "comment" => {
+            let read = button(&p.buttons, t("Прочитать", "Read"));
+            let save = button(&p.buttons, t("Сохранить комментарий", "Save comment"));
+            save.set_sensitive(false);
+            let original = Rc::new(RefCell::new(None::<Option<String>>));
+            let q = p.clone();
+            let source = a.clone();
+            let original_read = original.clone();
+            let editor = text.clone();
+            let enabled = save.clone();
+            read.connect_clicked(move |_| {
+                if q.active.borrow().is_some() {
+                    return;
+                }
+                enabled.set_sensitive(false);
+                editor.set_editable(false);
+                original_read.borrow_mut().take();
+                let path = source.clone();
+                let credential = secret(&q.password);
+                let out = q.text.clone();
+                let state = original_read.clone();
+                let edit = editor.clone();
+                let can_save = enabled.clone();
+                let status = q.status.clone();
+                q.run(
+                    move |c| backend::inspect(&path, pw(&credential), c),
+                    move |cat| {
+                        let allowed = cat.capabilities.update
+                            && cat.format.to_ascii_uppercase().starts_with("ZIP")
+                            && !cat.comment_lossy;
+                        report(&out, cat.comment.as_deref().unwrap_or(""));
+                        *state.borrow_mut() = Some(cat.comment);
+                        edit.set_editable(allowed);
+                        can_save.set_sensitive(allowed);
+                        status.set_text(if cat.comment_lossy {
+                            t(
+                                "Комментарий не UTF-8. Только чтение, байты не заменяются.",
+                                "Comment is not UTF-8. Read only; raw bytes are preserved.",
+                            )
+                        } else if allowed {
+                            t(
+                                "Изменения вступят в силу после сохранения.",
+                                "Changes apply only after Save.",
+                            )
+                        } else {
+                            t(
+                                "Формат не поддерживает изменение комментария.",
+                                "This format cannot modify the archive comment.",
+                            )
+                        });
+                    },
+                );
+            });
+            let q = p.clone();
+            let source = a;
+            save.connect_clicked(move |_| {
+                if q.active.borrow().is_some() {
+                    return;
+                }
+                let Some(old) = original.borrow().clone() else {
+                    return;
+                };
+                let new = q
+                    .text
+                    .text(&q.text.start_iter(), &q.text.end_iter(), true)
+                    .to_string();
+                if new.len() > 65535 {
+                    q.status.set_text(t(
+                        "Комментарий превышает 65535 байт.",
+                        "Comment exceeds 65535 bytes.",
+                    ));
+                    return;
+                }
+                let path = source.clone();
+                let credential = secret(&q.password);
+                let state = original.clone();
+                let status = q.status.clone();
+                q.run(
+                    move |c| {
+                        let cat = backend::inspect(&path, pw(&credential), c)?;
+                        if cat.comment != old
+                            || cat.comment_lossy
+                            || !cat.capabilities.update
+                            || !cat.format.to_ascii_uppercase().starts_with("ZIP")
+                        {
+                            return Err(io::Error::other(
+                                "Archive comment or capabilities changed; read again.",
+                            ));
+                        }
+                        backend::update(
+                            &path,
+                            &backend::Change::SetComment {
+                                comment: new.clone(),
+                            },
+                            pw(&credential),
+                            c,
+                            &mut |_| {},
+                        )?;
+                        Ok((!new.is_empty()).then_some(new))
+                    },
+                    move |new| {
+                        *state.borrow_mut() = Some(new);
+                        status.set_text(t("Комментарий сохранён.", "Comment saved."));
+                    },
+                );
+            });
+            read.emit_clicked();
+        }
+        "info" => {
+            let read = button(&p.buttons, t("Прочитать", "Read"));
+            let q = p.clone();
+            read.connect_clicked(move |_| {
+                let path = a.clone();
+                let password = secret(&q.password);
+                let out = q.text.clone();
+                q.run(move |c| backend::inspect(&path, pw(&password), c), move |cat| {
+                    let count = cat.entries.iter().filter(|e| e.kind == "file").count();
+                    let dirs = cat.entries.iter().filter(|e| e.kind == "directory" || e.kind == "dir").count();
+                    let size = cat.total_size.map_or_else(|| "—".into(), |n| format!("{n} B"));
+                    let ratio = cat.total_size.filter(|n| *n > 0).map_or_else(|| "—".into(), |n| format!("{:.1}%", cat.archive_size as f64 / n as f64 * 100.));
+                    let methods = cat.entries.iter().filter_map(|e| e.method.as_deref()).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(", ");
+                    let encrypted = if cat.entries.iter().any(|e| e.encrypted == Some(true)) { t("Да", "Yes") } else if cat.entries.iter().all(|e| e.encrypted == Some(false)) && !cat.entries.is_empty() { t("Нет", "No") } else { "—" };
+                    report(&out, &format!("{}: {}\n{}: {count}\n{}: {dirs}\n{}: {size}\n{}: {} B\n{}: {ratio}\n{}: {}\n{}: {encrypted}", t("Формат", "Format"), cat.format, t("Файлы", "Files"), t("Папки", "Folders"), t("Размер данных", "Data size"), t("Размер архива", "Archive size"), cat.archive_size, t("Коэффициент сжатия", "Compression ratio"), t("Методы", "Methods"), if methods.is_empty() { "—" } else { &methods }, t("Шифрование", "Encrypted")));
+                });
+            });
+            read.emit_clicked();
         }
         "find" | "search" => forms::search(&p, a),
         "copy-member" => forms::copy_member(&p, a, m),

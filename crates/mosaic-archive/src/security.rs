@@ -24,7 +24,7 @@ mod tests;
 
 #[path = "security/limits.rs"]
 mod limits;
-pub use limits::{Conflict, EntryMeta, ExtractOptions, Limits};
+pub use limits::{Conflict, EntryMeta, ExtractOptions, Limits, UpdateMode};
 #[path = "security/stream.rs"]
 mod stream;
 fn invalid(s: &str) -> io::Error {
@@ -110,6 +110,7 @@ pub struct Staging {
     directory: PathBuf,
     folder: Option<String>,
     conflict: Conflict,
+    update: UpdateMode,
     flatten: bool,
     limits: Limits,
     started: Instant,
@@ -151,6 +152,7 @@ impl Staging {
             directory: directory.to_owned(),
             folder: folder.map(str::to_owned),
             conflict,
+            update: UpdateMode::Replace,
             flatten,
             limits,
             started: Instant::now(),
@@ -204,6 +206,52 @@ impl Staging {
         self.disk_mark = self.bytes;
         Ok(())
     }
+    fn publish_broken(&mut self, cancel: &AtomicBool) -> io::Result<Option<PathBuf>> {
+        self.clock()?;
+        check_cancel(cancel)?;
+        let Some(pending) = self.pending.take() else {
+            return Ok(None);
+        };
+        if pending.meta.directory || pending.bytes == 0 {
+            return Ok(None);
+        }
+        let Some(file) = pending.file else {
+            return Ok(None);
+        };
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.sync_all()?;
+        drop(file);
+        let relative = validate_name(&pending.meta.path, self.limits.max_depth)?;
+        let parent = self.staged.descend(relative.parent().unwrap(), false)?;
+        let root = Dir::from_private(self.storage.path())?;
+        let recovery = root.mkdir("broken")?;
+        parent.put(
+            relative.file_name().unwrap(),
+            &recovery,
+            "unverified-data.partial",
+            false,
+        )?;
+        let mut report = recovery.new_file(std::ffi::OsStr::new("README.txt"))?;
+        writeln!(
+            report,
+            "UNVERIFIED PARTIAL ZIP DATA. CRC mismatch. Original archive unchanged. Do not execute or treat as verified.\nMember: {}\nBytes recovered: {}",
+            pending.meta.path, pending.bytes
+        )?;
+        report.sync_all()?;
+        check_cancel(cancel)?;
+        let suffix = self
+            .storage
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("partial");
+        let name = format!(
+            "mosaic-broken-{}",
+            suffix.trim_start_matches(".mosaic-archive-")
+        );
+        root.put("broken", &self.parent, &name, false)?;
+        Ok(Some(self.directory.join(name)))
+    }
     pub fn commit(self) -> io::Result<PathBuf> {
         self.commit_with(&AtomicBool::new(false))
     }
@@ -213,7 +261,9 @@ impl Staging {
         if self.pending.is_some() {
             return Err(invalid("incomplete archive entry"));
         }
-        let fresh = if let Some(name) = self.folder.as_deref() {
+        let fresh = if self.update != UpdateMode::Fresh
+            && let Some(name) = self.folder.as_deref()
+        {
             for (p, m) in self.paths.iter().rev().filter(|(_, m)| m.directory) {
                 self.clock()?;
                 check_cancel(cancel)?;
@@ -248,6 +298,14 @@ impl Staging {
             .map_or(self.directory.clone(), |n| self.directory.join(n)))
     }
 }
+#[derive(Clone, Debug)]
+pub struct ExtractProgress {
+    pub bytes: u64,
+    pub processed: u64,
+    pub current: Option<String>,
+    pub current_bytes: Option<u64>,
+    pub current_total: Option<u64>,
+}
 pub fn extract(
     path: &Path,
     destination: &Path,
@@ -255,6 +313,18 @@ pub fn extract(
     password: Option<&str>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
+) -> io::Result<PathBuf> {
+    extract_detailed(path, destination, options, password, cancel, &mut |p| {
+        progress(p.bytes, p.processed)
+    })
+}
+pub fn extract_detailed(
+    path: &Path,
+    destination: &Path,
+    options: &ExtractOptions,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&ExtractProgress),
 ) -> io::Result<PathBuf> {
     check_cancel(cancel)?;
     let mut stage = Staging::new(
@@ -264,12 +334,33 @@ pub fn extract(
         options.flatten,
         options.limits.clone(),
     )?;
+    stage.update = options.update;
     stage.preserve_times = options.preserve_times;
     stage.preserve_permissions = options.preserve_permissions;
-    for input in backend::source_parts(path)? {
-        stage.protect_source(&input)?;
+    let inputs = backend::source_parts(path)?;
+    fn stamp(path: &Path) -> io::Result<(u64, u64, u64, i64, i64, i64, i64)> {
+        let m = fs::symlink_metadata(path)?;
+        if !m.is_file() {
+            return Err(invalid("source is not a regular file"));
+        }
+        Ok((
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        ))
     }
-    backend::visit_with_limits(
+    let before = inputs
+        .iter()
+        .map(|p| stamp(p))
+        .collect::<io::Result<Vec<_>>>()?;
+    for input in &inputs {
+        stage.protect_source(input)?;
+    }
+    let result = backend::visit_with_limits(
         path,
         options.selected.as_deref(),
         password,
@@ -309,9 +400,45 @@ pub fn extract(
                 backend::Event::End => stage.end()?,
             }
             let (b, n) = stage.counters();
-            progress(b, n);
+            let active = stage.pending.as_ref();
+            progress(&ExtractProgress {
+                bytes: b,
+                processed: n.saturating_sub(u64::from(active.is_some())),
+                current: active.map(|p| p.meta.path.clone()),
+                current_bytes: active.map(|p| p.bytes),
+                current_total: active.and_then(|p| p.meta.size),
+            });
             Ok(())
         },
-    )?;
-    stage.commit_with(cancel)
+    );
+    check_cancel(cancel)?;
+    let after = inputs
+        .iter()
+        .map(|p| stamp(p))
+        .collect::<io::Result<Vec<_>>>()?;
+    if before != after {
+        return Err(invalid("source archive changed during extraction"));
+    }
+    match result {
+        Err(e)
+            if options.keep_broken
+                && password.is_none()
+                && inputs.len() == 1
+                && e.kind() == io::ErrorKind::InvalidData
+                && e.to_string() == "ZIP CRC mismatch" =>
+        {
+            match stage.publish_broken(cancel)? {
+                Some(path) => Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "ZIP CRC mismatch; unverified partial data saved separately: {}",
+                        path.display()
+                    ),
+                )),
+                None => Err(e),
+            }
+        }
+        Err(e) => Err(e),
+        Ok(()) => stage.commit_with(cancel),
+    }
 }

@@ -1,6 +1,6 @@
 use super::{
     actions, commands,
-    data::{Index, Item, Source, bytes, clean, parent},
+    data::{Index, Item, Route, Source, archive_location, bytes, clean, parent, resolve_address},
     rows::row,
     shell::{Tab, Window, wipe},
     table::{self, COLS},
@@ -8,11 +8,12 @@ use super::{
 };
 use gtk::{gio, glib, prelude::*};
 use std::{
-    path::PathBuf,
+    cell::Cell,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 pub fn wire(w: &Rc<Window>) {
@@ -54,13 +55,20 @@ pub fn wire(w: &Rc<Window>) {
     });
     let weak = Rc::downgrade(w);
     w.address.connect_activate(move |s| {
-        if let Some(w) = weak.upgrade() {
-            let dest = s.text().trim().trim_matches('/').to_owned();
-            if w.go(dest) {
-                s.set_visible(false);
+        if let Some(w) = weak.upgrade()
+            && w.navigate_address(s.text().as_str())
+        {
+            // Canonicalize a deliberately submitted relative entry even when
+            // it resolved to the currently displayed location.
+            if let Some(address) = w.display_address() {
+                let previous = w.updating.replace(true);
+                s.set_text(&address);
+                w.updating.set(previous);
             }
+            w.table.view.grab_focus();
         }
     });
+    wire_completion(w);
     let weak = Rc::downgrade(w);
     w.mode.connect_selected_notify(move |m| {
         if let Some(w) = weak.upgrade() {
@@ -108,6 +116,13 @@ pub fn wire(w: &Rc<Window>) {
     g.set_button(3);
     g.connect_pressed(move |_, _, x, y| {
         if let Some(w) = weak.upgrade() {
+            if let Some(p) = w.table.position_at(x, y) {
+                if w.table.parent_at(p) || !w.table.sel.is_selected(p) {
+                    w.table.sel.select_item(p, true);
+                }
+            } else {
+                w.table.sel.unselect_all();
+            }
             context(&w, x as i32, y as i32)
         }
     });
@@ -159,19 +174,379 @@ pub fn wire(w: &Rc<Window>) {
     });
     w.table.stack.add_controller(drop);
 }
+const COMPLETION_LIMIT: usize = 40;
+static COMPLETION_WORKERS: AtomicUsize = AtomicUsize::new(0);
+fn candidates(
+    input: &str,
+    current: Option<&Route>,
+    index: Option<&Index>,
+    directory: bool,
+    nested: Option<&str>,
+) -> Vec<String> {
+    if let Some((route, ix)) = current.zip(index).filter(|(_, ix)| !ix.directory) {
+        let prefix = Route::root(route.file.clone()).address(false, nested);
+        let member = if let Some(raw) = input.strip_prefix(&prefix) {
+            Some((raw, "", prefix.clone()))
+        } else if !input.starts_with('/') {
+            Some((input, route.at.as_str(), String::new()))
+        } else {
+            None
+        };
+        if let Some((raw, base, display)) = member {
+            let (path, needle) = raw.rsplit_once('/').map_or(("", raw), |(p, n)| (p, n));
+            let Some(folder) = archive_location(base, path) else {
+                return vec![];
+            };
+            return ix
+                .children
+                .get(&folder)
+                .into_iter()
+                .flatten()
+                .filter_map(|&id| {
+                    let item = &ix.items[id];
+                    (item.folder && item.name.starts_with(needle)).then(|| {
+                        format!(
+                            "{display}{}{}{}",
+                            path,
+                            if path.is_empty() { "" } else { "/" },
+                            item.name
+                        )
+                    })
+                })
+                .take(COMPLETION_LIMIT)
+                .collect();
+        }
+    }
+    let (parent, needle) = input
+        .rfind('/')
+        .map_or(("", input), |i| (&input[..=i], &input[i + 1..]));
+    let parent_path = Path::new(parent);
+    let folder = if parent_path.is_absolute() {
+        parent_path.to_path_buf()
+    } else if directory {
+        current
+            .map(|p| p.file.join(parent_path))
+            .unwrap_or_else(|| PathBuf::from(".").join(parent_path))
+    } else if current.is_none() {
+        PathBuf::from(".").join(parent_path)
+    } else {
+        return vec![];
+    };
+    let Ok(iter) = std::fs::read_dir(folder) else {
+        return vec![];
+    };
+    let mut list = iter
+        .take(4096)
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if !name.starts_with(needle) {
+                return None;
+            }
+            let kind = entry.file_type().ok()?;
+            if !(kind.is_dir() || kind.is_file()) {
+                return None;
+            }
+            Some(format!(
+                "{parent}{name}{}",
+                if kind.is_dir() { "/" } else { "" }
+            ))
+        })
+        .take(COMPLETION_LIMIT)
+        .collect::<Vec<_>>();
+    list.sort();
+    list
+}
+// GTK Entry delegates editing/focus to its GtkText child. The logical
+// address field is focused when either widget owns the window's focus.
+fn address_focused(w: &Window) -> bool {
+    gtk::prelude::GtkWindowExt::focus(&w.win).is_some_and(|focus| {
+        focus.eq(w.address.upcast_ref::<gtk::Widget>()) || focus.is_ancestor(&w.address)
+    })
+}
+// Keep real asynchronously generated suggestions in native focusable GTK rows.
+// A non-grabbing popover permits continued typing; Down/Up explicitly enter
+// the list, Return commits the highlighted real path and Escape leaves it.
+fn wire_completion(w: &Rc<Window>) {
+    let pop = gtk::Popover::new();
+    pop.set_autohide(false);
+    pop.set_has_arrow(false);
+    pop.set_position(gtk::PositionType::Bottom);
+    pop.set_parent(&w.address);
+    let list = gtk::ListBox::new();
+    list.set_selection_mode(gtk::SelectionMode::Single);
+    list.set_activate_on_single_click(true);
+    list.update_property(&[gtk::accessible::Property::Label(tr(
+        "Варианты пути",
+        "Path completions",
+    ))]);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .min_content_width(220)
+        .max_content_height(260)
+        .propagate_natural_height(true)
+        .build();
+    pop.set_child(Some(&scroll));
+    let weak = Rc::downgrade(w);
+    let popup = pop.downgrade();
+    let accept = Rc::new(move |row: &gtk::ListBoxRow| {
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        let Some(label) = row.child().and_downcast::<gtk::Label>() else {
+            return;
+        };
+        let path = label.text().to_string();
+        if let Some(popup) = popup.upgrade() {
+            popup.popdown();
+        }
+        if w.navigate_address(&path) {
+            w.table.view.grab_focus();
+        } else {
+            let previous = w.updating.replace(true);
+            w.address.set_text(&path);
+            w.updating.set(previous);
+            w.address.grab_focus();
+        }
+    });
+    let selected = accept.clone();
+    list.connect_row_activated(move |_, row| selected(row));
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let control = list.downgrade();
+    let popup = pop.downgrade();
+    let weak = Rc::downgrade(w);
+    keys.connect_key_pressed(move |_, key, _, _| {
+        let (Some(popup), Some(w)) = (popup.upgrade(), weak.upgrade()) else {
+            return glib::Propagation::Proceed;
+        };
+        if !popup.is_mapped()
+            || gtk::prelude::GtkWindowExt::focus(&w.win).is_some_and(|focus| {
+                focus.eq(popup.upcast_ref::<gtk::Widget>()) || focus.is_ancestor(&popup)
+            })
+        {
+            return glib::Propagation::Proceed;
+        }
+        if matches!(key, gtk::gdk::Key::Tab | gtk::gdk::Key::ISO_Left_Tab) {
+            popup.popdown();
+            return glib::Propagation::Proceed;
+        }
+        if key == gtk::gdk::Key::Escape {
+            popup.popdown();
+            return glib::Propagation::Stop;
+        }
+        if let Some(l) = control.upgrade()
+            && matches!(key, gtk::gdk::Key::Down | gtk::gdk::Key::Up)
+        {
+            let row = if key == gtk::gdk::Key::Down {
+                l.row_at_index(0)
+            } else {
+                l.last_child().and_downcast::<gtk::ListBoxRow>()
+            };
+            if let Some(r) = row {
+                l.select_row(Some(&r));
+                r.grab_focus();
+                return glib::Propagation::Stop;
+            }
+        }
+        glib::Propagation::Proceed
+    });
+    w.address.add_controller(keys);
+    let keys = gtk::EventControllerKey::new();
+    // Capture while list children own focus, before their native activation.
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let control = list.downgrade();
+    let popup = pop.downgrade();
+    let weak = Rc::downgrade(w);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let Some(popup) = popup.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let Some(l) = control.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        let Some(w) = weak.upgrade() else {
+            return glib::Propagation::Proceed;
+        };
+        if matches!(key, gtk::gdk::Key::Tab | gtk::gdk::Key::ISO_Left_Tab) {
+            popup.popdown();
+            w.address.grab_focus();
+            let direction = if key == gtk::gdk::Key::ISO_Left_Tab
+                || state.contains(gtk::gdk::ModifierType::SHIFT_MASK)
+            {
+                gtk::DirectionType::TabBackward
+            } else {
+                gtk::DirectionType::TabForward
+            };
+            w.win.child_focus(direction);
+            return glib::Propagation::Stop;
+        }
+        if key == gtk::gdk::Key::Escape {
+            popup.popdown();
+            w.address.grab_focus();
+            return glib::Propagation::Stop;
+        }
+        if matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter)
+            && let Some(row) = l.selected_row()
+        {
+            accept(&row);
+            return glib::Propagation::Stop;
+        }
+        if matches!(key, gtk::gdk::Key::Down | gtk::gdk::Key::Up) {
+            let index = l.selected_row().map_or(-1, |r| r.index());
+            let next = if key == gtk::gdk::Key::Down {
+                index + 1
+            } else {
+                index - 1
+            };
+            if next < 0 {
+                l.unselect_all();
+                w.address.grab_focus();
+            } else if let Some(row) = l.row_at_index(next) {
+                l.select_row(Some(&row));
+                row.grab_focus();
+            }
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    list.add_controller(keys);
+    // Leaving the entire entry/popup subtree dismisses it; Tab is not trapped.
+    let focus = gtk::EventControllerFocus::new();
+    let popup = pop.clone();
+    let weak = Rc::downgrade(w);
+    focus.connect_leave(move |_| {
+        let popup = popup.clone();
+        let weak = weak.clone();
+        glib::idle_add_local_once(move || {
+            if weak.upgrade().is_none_or(|w| !address_focused(&w)) {
+                popup.popdown();
+            }
+        });
+    });
+    w.address.add_controller(focus);
+    let popup = pop.clone();
+    w.win.connect_close_request(move |_| {
+        popup.popdown();
+        if popup.parent().is_some() {
+            popup.unparent();
+        }
+        glib::Propagation::Proceed
+    });
+    let popup = pop.clone();
+    w.address.connect_destroy(move |_| {
+        if popup.parent().is_some() {
+            popup.unparent();
+        }
+    });
+    let serial = Rc::new(Cell::new(0u64));
+    let weak = Rc::downgrade(w);
+    w.address.connect_changed(move |entry| {
+        let token = serial.get().wrapping_add(1);
+        serial.set(token);
+        pop.popdown();
+        while let Some(row) = list.first_child() {
+            list.remove(&row);
+        }
+        let Some(w) = weak.upgrade() else {
+            return;
+        };
+        if w.updating.get() || !address_focused(&w) || entry.text().is_empty() {
+            return;
+        }
+        let input = entry.text().to_string();
+        let list = list.clone();
+        let popup = pop.clone();
+        let serial = serial.clone();
+        let weak = weak.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(140), move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            if serial.get() != token || !address_focused(&w) {
+                return;
+            }
+            let t = w.current();
+            let current = t.as_ref().and_then(|t| t.nav.borrow().route());
+            let index = t.as_ref().and_then(|t| t.index.borrow().clone());
+            let directory = index.as_ref().is_some_and(|ix| ix.directory);
+            let nested = t.as_ref().and_then(|t| {
+                t.source
+                    .borrow()
+                    .as_ref()
+                    .filter(|s| s.temp.is_some())
+                    .map(|s| s.label.clone())
+            });
+            if COMPLETION_WORKERS
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                    (n < 2).then_some(n + 1)
+                })
+                .is_err()
+            {
+                return;
+            }
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                struct Ticket;
+                impl Drop for Ticket {
+                    fn drop(&mut self) {
+                        COMPLETION_WORKERS.fetch_sub(1, Ordering::Release);
+                    }
+                }
+                let _ticket = Ticket;
+                let items = candidates(
+                    &input,
+                    current.as_ref(),
+                    index.as_deref(),
+                    directory,
+                    nested.as_deref(),
+                );
+                let _ = tx.send_blocking(items);
+            });
+            glib::spawn_future_local(async move {
+                if let Ok(items) = rx.recv().await
+                    && let Some(w) = weak.upgrade()
+                    && serial.get() == token
+                    && address_focused(&w)
+                    && popup.parent().is_some()
+                    && w.win.is_mapped()
+                    && !items.is_empty()
+                {
+                    for entry in items {
+                        let row = gtk::ListBoxRow::new();
+                        row.set_focusable(true);
+                        let label = table::label(&entry);
+                        label.set_max_width_chars(55);
+                        row.set_child(Some(&label));
+                        row.set_tooltip_text(Some(&entry));
+                        list.append(&row);
+                    }
+                    list.unselect_all();
+                    popup.popup();
+                    w.address.grab_focus();
+                }
+            });
+        });
+    });
+}
 fn context(w: &Rc<Window>, x: i32, y: i32) {
     let m = gio::Menu::new();
-    for id in [
-        "preview",
-        "edit",
-        "copy-member",
-        "drag-copy",
-        "extract",
-        "rename",
-        "remove",
-        "copy",
-        "info",
-    ] {
+    let ids: &[&str] = if w.table.parent_selected() && w.table.selected().is_empty() {
+        &["up"]
+    } else {
+        &[
+            "preview",
+            "edit",
+            "copy-member",
+            "drag-copy",
+            "extract",
+            "rename",
+            "remove",
+            "copy",
+            "info",
+        ]
+    };
+    for id in ids {
         m.append(Some(commands::title(id)), Some(&format!("win.{id}")));
     }
     let pop = gtk::PopoverMenu::from_model(Some(&m));
@@ -191,7 +566,6 @@ impl Window {
             self.search.set_text(&q);
         }
         self.updating.set(false);
-        self.address.set_visible(false);
         self.render();
     }
     pub fn load(self: &Rc<Self>, t: &Rc<Tab>) {
@@ -201,6 +575,7 @@ impl Window {
         let Some(path) = t.source.borrow().as_ref().map(|s| s.file.clone()) else {
             return;
         };
+        t.nav.borrow_mut().attach(path.clone());
         t.cancel.borrow().store(true, Ordering::Release);
         let cancel = Arc::new(AtomicBool::new(false));
         t.cancel.replace(cancel.clone());
@@ -212,7 +587,6 @@ impl Window {
         self.render();
         let weak = Rc::downgrade(self);
         let tt = Rc::downgrade(t);
-        let initial = rev == 1;
         let (tx, rx) = async_channel::bounded(1);
         std::thread::spawn(move || {
             let r = if path.is_dir() {
@@ -251,11 +625,22 @@ impl Window {
             t.loading.set(false);
             match r {
                 Ok(data) => {
+                    if !data.is_dir(&t.nav.borrow().at) {
+                        t.nav.borrow_mut().fallback_root();
+                        t.error.replace(
+                            tr(
+                                "Каталог не найден; открыт корень",
+                                "Folder not found; opened root",
+                            )
+                            .into(),
+                        );
+                    }
                     t.index.replace(Some(data));
-                    if initial
-                        && let Some(s) = t.source.borrow().as_ref().filter(|s| s.temp.is_none())
-                    {
-                        w.keep_recent(&s.file);
+                    if let Some(s) = t.source.borrow().as_ref() {
+                        w.set_tab_title(&t, &s.label);
+                        if s.temp.is_none() {
+                            w.keep_recent(&s.file);
+                        }
                     }
                 }
                 Err(e) => {
@@ -268,27 +653,305 @@ impl Window {
             w.app().session();
         });
     }
+    pub fn display_address(&self) -> Option<String> {
+        let t = self.current()?;
+        let source = t.source.borrow();
+        let src = source.as_ref()?;
+        let route = t
+            .nav
+            .borrow()
+            .route()
+            .unwrap_or_else(|| Route::root(src.file.clone()));
+        let directory = t
+            .index
+            .borrow()
+            .as_ref()
+            .map_or_else(|| src.file.is_dir(), |i| i.directory);
+        Some(route.address(directory, src.temp.as_ref().map(|_| src.label.as_str())))
+    }
+    pub fn navigate_address(self: &Rc<Self>, input: &str) -> bool {
+        let Some(t) = self.current() else {
+            return false;
+        };
+        let current = t.nav.borrow().route();
+        let directory = t.index.borrow().as_ref().is_some_and(|i| i.directory)
+            || current.as_ref().is_some_and(|p| p.file.is_dir());
+        let nested = t
+            .source
+            .borrow()
+            .as_ref()
+            .filter(|s| s.temp.is_some())
+            .map(|s| s.label.clone());
+        let Some(route) = resolve_address(input, current.as_ref(), directory, nested.as_deref())
+        else {
+            self.notice(tr("Расположение не найдено", "Location not found"));
+            return false;
+        };
+        self.navigate_to(route)
+    }
+    fn valid_route(&self, t: &Tab, route: &Route) -> bool {
+        let same = t
+            .source
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.file == route.file);
+        if same {
+            if t.index
+                .borrow()
+                .as_ref()
+                .is_some_and(|ix| !ix.is_dir(&route.at))
+            {
+                self.notice(tr("Каталог не найден", "Folder not found"));
+                return false;
+            }
+        } else if !route.file.exists() {
+            self.notice(tr("Расположение не найдено", "Location not found"));
+            return false;
+        }
+        true
+    }
+    fn show_route(self: &Rc<Self>, t: &Rc<Tab>, route: &Route) {
+        let same = t
+            .source
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.file == route.file);
+        t.query.replace(String::new());
+        t.error.replace(String::new());
+        if same {
+            self.show_tab();
+            return;
+        }
+        t.expanded.borrow_mut().clear();
+        let src = Source::plain(route.file.clone());
+        let label = src.label.clone();
+        t.source.replace(Some(src));
+        t.index.replace(None);
+        self.set_tab_title(t, &label);
+        self.updating.set(true);
+        self.search.set_text("");
+        self.updating.set(false);
+        self.load(t);
+    }
+    fn navigate_to(self: &Rc<Self>, route: Route) -> bool {
+        let Some(t) = self.current() else {
+            return false;
+        };
+        if !self.valid_route(&t, &route) {
+            return false;
+        }
+        // A temporary nested archive retains ownership of its materialized file.
+        // Leaving it for a filesystem location opens a separate ordinary tab.
+        if t.source
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.temp.is_some() && s.file != route.file)
+        {
+            self.open(Source::plain(route.file.clone()));
+            if let Some(new_tab) = self.current() {
+                new_tab.nav.borrow_mut().go_to(route);
+                self.render();
+            }
+        } else {
+            t.nav.borrow_mut().go_to(route.clone());
+            self.show_route(&t, &route);
+        }
+        true
+    }
     pub fn go(self: &Rc<Self>, dest: String) -> bool {
         let Some(t) = self.current() else {
             return false;
         };
-        let Some(ind) = t.index.borrow().clone() else {
+        let Some(current) = t.nav.borrow().route() else {
             return false;
         };
-        if !ind.is_dir(&dest) {
-            self.notice(tr("Каталог не найден", "Folder not found"));
+        if t.index.borrow().as_ref().is_some_and(|i| i.directory) {
+            if dest.is_empty() {
+                return true;
+            }
+            return self.navigate_address(current.file.join(dest).to_string_lossy().as_ref());
+        }
+        if !self.valid_route(
+            &t,
+            &Route {
+                file: current.file.clone(),
+                at: dest.clone(),
+            },
+        ) {
             return false;
         }
         t.nav.borrow_mut().go(dest);
         t.query.replace(String::new());
+        t.error.replace(String::new());
         self.show_tab();
         true
     }
+    pub fn can_up(&self) -> bool {
+        let Some(t) = self.current() else {
+            return false;
+        };
+        if !t.nav.borrow().at.is_empty() {
+            return true;
+        }
+        let source = t.source.borrow();
+        let Some(src) = source.as_ref() else {
+            return false;
+        };
+        if src.temp.is_some() {
+            return src
+                .parent_tab
+                .as_ref()
+                .and_then(std::rc::Weak::upgrade)
+                .is_some_and(|p| self.notebook.page_num(&p.marker).is_some());
+        }
+        src.file.parent().is_some()
+    }
+    pub fn navigate_up(self: &Rc<Self>) {
+        let Some(t) = self.current() else {
+            return;
+        };
+        let at = t.nav.borrow().at.clone();
+        if !at.is_empty() {
+            self.go(parent(&at).into());
+            return;
+        }
+        let source = t.source.borrow();
+        let Some(src) = source.as_ref() else {
+            return;
+        };
+        if src.temp.is_some() {
+            let parent = src.parent_tab.as_ref().and_then(std::rc::Weak::upgrade);
+            let route = src.parent_route.clone();
+            drop(source);
+            if let Some(p) = parent.and_then(|t| self.notebook.page_num(&t.marker)) {
+                self.notebook.set_current_page(Some(p));
+                self.active.set(Some(p));
+                if let Some(route) = route {
+                    if !self.navigate_to(route) {
+                        self.show_tab();
+                    }
+                } else {
+                    self.show_tab();
+                }
+            }
+        } else if let Some(path) = src.file.parent().map(Path::to_path_buf) {
+            drop(source);
+            self.navigate_to(Route::root(path));
+        }
+    }
+    pub fn navigate_root(self: &Rc<Self>) {
+        self.go(String::new());
+    }
+    pub fn navigate_back(self: &Rc<Self>) {
+        let Some(t) = self.current() else {
+            return;
+        };
+        let route = t.nav.borrow().previous().cloned();
+        if let Some(route) = route.filter(|r| self.valid_route(&t, r)) {
+            t.nav.borrow_mut().prev();
+            self.show_route(&t, &route);
+        }
+    }
+    pub fn navigate_forward(self: &Rc<Self>) {
+        let Some(t) = self.current() else {
+            return;
+        };
+        let route = t.nav.borrow().following().cloned();
+        if let Some(route) = route.filter(|r| self.valid_route(&t, r)) {
+            t.nav.borrow_mut().forward();
+            self.show_route(&t, &route);
+        }
+    }
+    pub fn select_drive(self: &Rc<Self>) {
+        // Native monitor supplies only mounted locations; no mounting or system
+        // changes occur. A root entry is available even without a volume monitor.
+        let mut locations = std::collections::BTreeMap::new();
+        locations.insert(
+            PathBuf::from("/"),
+            tr("Файловая система", "File system").to_owned(),
+        );
+        for mount in gio::VolumeMonitor::get().mounts() {
+            if let Some(path) = mount.root().path() {
+                locations
+                    .entry(path)
+                    .or_insert_with(|| mount.name().to_string());
+            }
+        }
+        let dialog = gtk::Window::builder()
+            .title(tr("Выбор диска", "Select drive"))
+            .transient_for(self.base())
+            .application(&self.app().gtk)
+            .modal(true)
+            .default_width(420)
+            .default_height(220)
+            .build();
+        dialog.add_css_class("archive-dialog");
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        for setter in [
+            gtk::prelude::WidgetExt::set_margin_top,
+            gtk::prelude::WidgetExt::set_margin_bottom,
+            gtk::prelude::WidgetExt::set_margin_start,
+            gtk::prelude::WidgetExt::set_margin_end,
+        ] {
+            setter(&content, 8);
+        }
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        for (path, name) in locations {
+            let b = gtk::Button::with_label(&format!("{name} — {}", path.display()));
+            b.set_tooltip_text(Some(path.to_string_lossy().as_ref()));
+            let weak = Rc::downgrade(self);
+            let dlg = dialog.downgrade();
+            b.connect_clicked(move |_| {
+                if let Some(w) = weak.upgrade()
+                    && w.navigate_to(Route::root(path.clone()))
+                    && let Some(d) = dlg.upgrade()
+                {
+                    d.close();
+                }
+            });
+            list.append(&b);
+        }
+        content.append(
+            &gtk::ScrolledWindow::builder()
+                .child(&list)
+                .vexpand(true)
+                .build(),
+        );
+        let cancel = gtk::Button::with_label(tr("Отмена", "Cancel"));
+        cancel.set_halign(gtk::Align::End);
+        let dlg = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = dlg.upgrade() {
+                d.close();
+            }
+        });
+        content.append(&cancel);
+        dialog.set_child(Some(&content));
+        let keys = gtk::EventControllerKey::new();
+        let dlg = dialog.downgrade();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape
+                && let Some(d) = dlg.upgrade()
+            {
+                d.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        dialog.add_controller(keys);
+        dialog.present();
+    }
     pub fn enter(self: &Rc<Self>, r: &Item) {
-        let Some(t) = self.current() else { return };
+        if r.is_parent() {
+            self.navigate_up();
+            return;
+        }
+        let Some(t) = self.current() else {
+            return;
+        };
         if t.index.borrow().as_ref().is_some_and(|i| i.directory) {
             if let Some(file) = self.file() {
-                self.open(Source::plain(file.join(&r.path)));
+                self.navigate_address(file.join(&r.path).to_string_lossy().as_ref());
             }
             return;
         }
@@ -300,21 +963,12 @@ impl Window {
     }
     pub fn render(self: &Rc<Self>) {
         let Some(t) = self.current() else { return };
-        let i = t.index.borrow().clone();
         let title = t.source.borrow().as_ref().map(|s| s.label.clone());
-        let appname = tr("Архиватор Mosaic", "Mosaic Archive Manager");
+        let appname = "Mosaic Archive Manager";
         self.win.set_title(Some(
             &title
                 .as_ref()
-                .map(|s| {
-                    format!(
-                        "{}{} · {appname}",
-                        s,
-                        i.as_ref()
-                            .map(|i| format!(" · {}", i.format))
-                            .unwrap_or_default()
-                    )
-                })
+                .map(|s| format!("{s} — {appname}"))
                 .unwrap_or_else(|| appname.into()),
         ));
         let error = t.error.borrow();
@@ -331,7 +985,7 @@ impl Window {
             ""
         });
         drop(error);
-        self.breadcrumb();
+        self.refresh_address();
         let a = self.app();
         self.table.mode(self.mode.selected(), &a.prefs.borrow());
         self.side
@@ -350,13 +1004,6 @@ impl Window {
                 }
             });
         }
-        if let Some(ix) = i {
-            for (k, col) in &self.table.cols {
-                if !ix.has_column(k) {
-                    col.set_visible(false);
-                }
-            }
-        }
         self.tree();
         self.relist();
     }
@@ -365,6 +1012,7 @@ impl Window {
         self.generation.set(token);
         let Some(t) = self.current() else { return };
         let Some(index) = t.index.borrow().clone() else {
+            self.table.search_pending.set(false);
             self.table.rows.replace(vec![]);
             self.summary();
             return;
@@ -372,10 +1020,20 @@ impl Window {
         let query = t.query.borrow().clone();
         let dir = t.nav.borrow().at.clone();
         if query.trim().is_empty() {
-            self.table.rows.replace(index.rows(&dir, ""));
+            self.table.search_pending.set(false);
+            let mut rows = index.rows(&dir, "");
+            if dir.is_empty() && self.can_up() {
+                rows.insert(0, Item::parent_row());
+            }
+            self.table.sel.unselect_all();
+            self.table.rows.replace(rows);
             self.summary();
             return;
         }
+        self.table.search_pending.set(true);
+        self.table.sel.unselect_all();
+        self.table.rows.replace(vec![]);
+        self.summary();
         let (tx, rx) = async_channel::bounded(1);
         let weak = Rc::downgrade(self);
         std::thread::spawn(move || {
@@ -386,45 +1044,76 @@ impl Window {
                 && let Some(w) = weak.upgrade()
                 && w.generation.get() == token
             {
+                w.table.search_pending.set(false);
+                w.table.sel.unselect_all();
                 w.table.rows.replace(rows);
                 w.summary();
             }
         });
     }
-    fn breadcrumb(self: &Rc<Self>) {
-        wipe(&self.crumb);
-        let Some(t) = self.current() else { return };
-        let at = t.nav.borrow().at.clone();
-        let root = t
-            .source
-            .borrow()
-            .as_ref()
-            .map(|s| s.label.clone())
-            .unwrap_or_else(|| tr("Архив", "Archive").into());
-        let mut buttons = vec![(root, String::new())];
-        let mut chain = String::new();
-        for s in at.split('/').filter(|s| !s.is_empty()) {
-            if !chain.is_empty() {
-                chain.push('/')
-            }
-            chain.push_str(s);
-            buttons.push((s.into(), chain.clone()));
+    fn refresh_address(self: &Rc<Self>) {
+        let Some(t) = self.current() else {
+            return;
+        };
+        let address = self.display_address().unwrap_or_default();
+        let previous = self.updating.replace(true);
+        // A refresh of the same location must not erase text currently being
+        // typed while catalog inspection finishes in the background.
+        if !address_focused(self)
+            || self.address.tooltip_text().as_deref() != Some(address.as_str())
+            || self.address.text().as_str() == address
+        {
+            self.address.set_text(&address);
         }
-        for (name, dest) in buttons {
+        self.address
+            .set_tooltip_text((!address.is_empty()).then_some(address.as_str()));
+        self.updating.set(previous);
+        let source = t.source.borrow();
+        let directory = t.index.borrow().as_ref().is_some_and(|i| i.directory)
+            || source.as_ref().is_some_and(|s| s.file.is_dir());
+        self.address_icon
+            .set_icon_name(Some(if directory || source.is_none() {
+                "mosaic-files-folder"
+            } else {
+                "mosaic-files-archive"
+            }));
+        let popover = gtk::Popover::new();
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        let nav = t.nav.borrow();
+        let history: Vec<_> = nav.history().cloned().collect();
+        for route in &history {
+            let nested = source
+                .as_ref()
+                .filter(|s| s.file == route.file && s.temp.is_some())
+                .map(|s| s.label.as_str());
+            let display = route.address(route.file.is_dir(), nested);
             let b = gtk::Button::new();
-            let l = table::label(&name);
-            l.set_max_width_chars(24);
-            b.set_child(Some(&l));
-            b.set_tooltip_text(Some(&name));
+            let label = table::label(&display);
+            label.set_max_width_chars(55);
+            b.set_child(Some(&label));
+            b.set_tooltip_text(Some(&display));
+            let route = route.clone();
             let weak = Rc::downgrade(self);
+            let pop = popover.downgrade();
             b.connect_clicked(move |_| {
+                if let Some(p) = pop.upgrade() {
+                    p.popdown();
+                }
                 if let Some(w) = weak.upgrade() {
-                    w.go(dest.clone());
+                    w.navigate_to(route.clone());
                 }
             });
-            self.crumb.append(&b);
+            list.append(&b);
         }
-        self.address.set_text(&format!("/{at}"));
+        popover.set_child(Some(
+            &gtk::ScrolledWindow::builder()
+                .child(&list)
+                .max_content_height(280)
+                .propagate_natural_height(true)
+                .build(),
+        ));
+        self.history.set_popover(Some(&popover));
+        self.history.set_sensitive(!history.is_empty());
     }
     pub fn tree(&self) {
         if !self.side.is_visible() {
@@ -473,40 +1162,67 @@ impl Window {
         actions::sensitivity(self, &t, data.as_deref(), &rows);
         let Some(ix) = data else {
             self.status.set_text("");
+            for part in &self.status_parts {
+                part.set_text("");
+                part.set_tooltip_text(None);
+            }
             wipe(&self.details);
             return;
         };
-        let mut bits = vec![format!(
+        let mut counts = format!(
             "{}: {} · {}: {}",
             tr("Файлы", "Files"),
             ix.files,
             tr("Папки", "Folders"),
             ix.dirs
-        )];
+        );
         if !t.query.borrow().is_empty() {
-            bits.push(format!(
-                "{}: {}",
+            counts.push_str(&format!(
+                " · {}: {}",
                 tr("Найдено", "Matches"),
-                self.table.rows.n_items()
+                if self.table.search_pending.get() {
+                    "…".into()
+                } else {
+                    self.table.rows.n_items().to_string()
+                }
             ));
         }
-        if !rows.is_empty() {
-            let size = rows
-                .iter()
-                .filter(|r| !r.folder)
-                .try_fold(0u64, |sum, r| sum.checked_add(r.size?));
-            bits.push(format!(
-                "{}: {}{}",
-                tr("Выбрано", "Selected"),
-                rows.len(),
-                size.map(|n| format!(" ({})", bytes(n))).unwrap_or_default()
-            ));
-        }
-        if let Some(n) = ix.bytes {
-            bits.push(format!("{}: {}", tr("Архив", "Archive"), bytes(n)));
-        }
-        if let Some(n) = ix.unpacked {
-            bits.push(format!("{}: {}", tr("Без сжатия", "Unpacked"), bytes(n)));
+        let size = rows
+            .iter()
+            .filter(|r| !r.folder)
+            .try_fold(0u64, |sum, r| sum.checked_add(r.size?));
+        let selected = format!(
+            "{}: {} ({})",
+            tr("Выбрано", "Selected"),
+            rows.len(),
+            size.map(bytes).unwrap_or_else(|| "—".into())
+        );
+        let data = format!(
+            "{}: {}",
+            if ix.directory {
+                tr("Файлы здесь", "Files here")
+            } else {
+                tr("Данные", "Data")
+            },
+            ix.unpacked.map(bytes).unwrap_or_else(|| "—".into())
+        );
+        let archive = format!(
+            "{}: {}",
+            tr("Архив", "Archive"),
+            ix.bytes.map(bytes).unwrap_or_else(|| "—".into())
+        );
+        let ratio = format!(
+            "{}: {}",
+            tr("Сжатие", "Ratio"),
+            ix.bytes
+                .zip(ix.unpacked.filter(|n| *n != 0))
+                .map(|(a, n)| format!("{:.1}%", 100. * a as f64 / n as f64))
+                .unwrap_or_else(|| "—".into())
+        );
+        let bits = vec![counts, selected, data, archive, ratio];
+        for (part, text) in self.status_parts.iter().zip(&bits) {
+            part.set_text(text);
+            part.set_tooltip_text(Some(text));
         }
         let line = bits.join("   ·   ");
         self.status.set_text(&line);
@@ -548,14 +1264,6 @@ impl Window {
         } else {
             fields.push((tr("Формат", "Format").into(), ix.format.clone()));
             fields.extend(bits.into_iter().map(|s| (String::new(), s)));
-            if let (Some(a), Some(n)) = (ix.bytes, ix.unpacked)
-                && n != 0
-            {
-                fields.push((
-                    tr("Архив / данные", "Archive / data").into(),
-                    format!("{:.1}%", 100. * a as f64 / n as f64),
-                ));
-            }
             if !ix.methods.is_empty() {
                 fields.push((tr("Методы", "Methods").into(), ix.methods.join(", ")));
             }
@@ -587,5 +1295,55 @@ impl Window {
                 .build();
             self.details.append(&l);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn classic_completion_uses_actual_children_and_paths() {
+        use mosaic_archive::backend::{Catalog, Entry};
+        let route = Route::root(PathBuf::from("/tmp/fixture.zip"));
+        let index = Index::archive(Catalog {
+            entries: vec![
+                Entry {
+                    id: 1,
+                    path: "alpha/inner/file".into(),
+                    kind: "file".into(),
+                    ..Default::default()
+                },
+                Entry {
+                    id: 2,
+                    path: "beta/file".into(),
+                    kind: "file".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            candidates("a", Some(&route), Some(&index), false, None),
+            vec!["alpha"]
+        );
+        assert_eq!(
+            candidates(
+                "/tmp/fixture.zip!/alpha/i",
+                Some(&route),
+                Some(&index),
+                false,
+                None
+            ),
+            vec!["/tmp/fixture.zip!/alpha/inner"]
+        );
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("project")).unwrap();
+        std::fs::write(d.path().join("program.zip"), b"fixture").unwrap();
+        let route = Route::root(d.path().to_path_buf());
+        assert_eq!(
+            candidates("pro", Some(&route), None, true, None),
+            vec!["program.zip", "project/"]
+        );
+        assert!(candidates("missing", Some(&route), None, true, None).is_empty());
     }
 }

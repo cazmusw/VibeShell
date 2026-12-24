@@ -1,0 +1,19 @@
+/* Classic palette: white file list, neutral controls and traditional blue
+   selection. Darkened selection and secondary ink retain readable contrast. */
+:root {
+    --archive-bg: #F0F0F0;
+    --archive-list: #FFFFFF;
+    --archive-panel: #F5F5F5;
+    --archive-text: #202020;
+    --archive-secondary: #505050;
+    --archive-disabled: #6A6A6A;
+    --archive-divider: #C8C8C8;
+    --archive-control-line: #747474;
+    --archive-hover: #E3EDF7;
+    --archive-hover-line: #7E9CB9;
+    --archive-pressed: #CCDFF1;
+    --archive-select: #0056A6;
+    --archive-on-select: #FFFFFF;
+    --archive-focus: #164C83;
+    --archive-danger: #8A2525;
+}

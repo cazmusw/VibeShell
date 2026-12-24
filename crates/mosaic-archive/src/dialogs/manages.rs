@@ -27,6 +27,8 @@ struct Row {
     widget: gtk::Box,
     state: gtk::Label,
     bar: gtk::ProgressBar,
+    file_bar: gtk::ProgressBar,
+    pause: gtk::Button,
     detail: gtk::Label,
     cancel: gtk::Button,
     retry: gtk::Button,
@@ -43,11 +45,12 @@ impl Dialogs {
         }
         let w = gtk::Window::builder()
             .application(&self.app)
-            .title(t("Фоновые операции", "Background operations"))
+            .title(t("Ход архивной операции", "Archive operation progress"))
             .default_width(620)
             .default_height(440)
             .build();
-        w.add_css_class("mosaic-surface");
+        w.add_css_class("archive-dialog");
+        escape_closes(&w);
         if p.application().is_some() && self.app.windows().len() < 2 {
             w.set_transient_for(Some(p));
         }
@@ -83,7 +86,7 @@ impl Dialogs {
                 let id = job.id;
                 let row = items.entry(id).or_insert_with(|| {
                     let b = panel();
-                    b.add_css_class("mosaic-card");
+                    b.add_css_class("archive-progress");
                     b.set_focusable(true);
                     b.set_widget_name(&format!("job-{id}"));
                     b.append(&note(&format!(
@@ -94,11 +97,19 @@ impl Dialogs {
                     )));
                     let state = note("");
                     let bar = gtk::ProgressBar::new();
+                    bar.set_show_text(true);
                     bar.update_property(&[gtk::accessible::Property::Label(t(
                         "Прогресс",
                         "Progress",
                     ))]);
+                    let file_bar = gtk::ProgressBar::new();
+                    file_bar.set_show_text(true);
+                    file_bar.update_property(&[gtk::accessible::Property::Label(t(
+                        "Прогресс файла",
+                        "Current file progress",
+                    ))]);
                     let expand = gtk::Expander::new(Some(t("Подробности", "Details")));
+                    expand.set_expanded(true);
                     let detail = note("");
                     detail.set_selectable(true);
                     expand.set_child(Some(&detail));
@@ -106,11 +117,29 @@ impl Dialogs {
                     let cancel = action(t("Отменить", "Cancel"));
                     let retry = action(t("Повторить", "Retry"));
                     let prio = action(t("В начало очереди", "Prioritize"));
+                    let background = action(t("Фон", "Background"));
+                    let weak = window.downgrade();
+                    background.connect_clicked(move |_| {
+                        if let Some(w) = weak.upgrade() {
+                            w.close();
+                        }
+                    });
+                    buttons.append(&background);
+                    let pause = action(t("Пауза", "Pause"));
+                    pause.set_sensitive(false);
+                    let scheduler = s.scheduler.clone();
+                    pause.connect_clicked(move |_| {
+                        if let Some(job) = scheduler.list().into_iter().find(|job| job.id == id) {
+                            scheduler.set_paused(id, !job.pause_requested);
+                        }
+                    });
+                    buttons.append(&pause);
                     buttons.append(&cancel);
                     buttons.append(&retry);
                     buttons.append(&prio);
                     b.append(&state);
                     b.append(&bar);
+                    b.append(&file_bar);
                     b.append(&expand);
                     b.append(&buttons);
                     area.append(&b);
@@ -132,19 +161,63 @@ impl Dialogs {
                         widget: b,
                         state,
                         bar,
+                        file_bar,
+                        pause,
                         detail,
                         cancel,
                         retry,
                         prio,
                     }
                 });
-                row.state.set_text(status(job.status));
+                row.state.set_text(if job.paused {
+                    t("Приостановлено", "Paused")
+                } else if job.pause_requested {
+                    t("Ожидание безопасной паузы", "Waiting for safe pause")
+                } else {
+                    status(job.status)
+                });
+                row.pause
+                    .set_sensitive(job.can_pause && job.status == Status::Running);
+                row.pause.set_label(if job.pause_requested {
+                    t("Продолжить", "Resume")
+                } else {
+                    t("Пауза", "Pause")
+                });
+                row.pause.set_tooltip_text((!job.can_pause).then(|| {
+                    t(
+                        "Операция не поддерживает безопасную паузу",
+                        "This operation cannot pause safely",
+                    )
+                }));
+                row.file_bar.set_visible(job.status.active());
+                if let (Some(done), Some(total)) = (job.current_bytes, job.current_total) {
+                    if total > 0 {
+                        let f = (done as f64 / total as f64).clamp(0., 1.);
+                        row.file_bar.set_fraction(f);
+                        row.file_bar.set_text(Some(&format!("{:.0}%", f * 100.)));
+                    } else {
+                        row.file_bar.set_fraction(0.);
+                        row.file_bar
+                            .set_text(Some(t("Пустой файл (0 Б)", "Empty file (0 B)")));
+                    }
+                } else {
+                    row.file_bar.set_text(Some(t(
+                        "Прогресс файла неизвестен",
+                        "Current file progress unknown",
+                    )));
+                    row.file_bar.set_fraction(0.);
+                }
                 row.bar.set_visible(job.status.active());
                 if let Some(total) = job.total {
-                    row.bar
-                        .set_fraction((job.bytes as f64 / total as f64).clamp(0., 1.));
+                    let fraction = (job.bytes as f64 / total as f64).clamp(0., 1.);
+                    row.bar.set_fraction(fraction);
+                    row.bar.set_text(Some(&format!("{:.0}%", fraction * 100.)));
                 } else if job.status == Status::Running {
-                    row.bar.pulse();
+                    row.bar
+                        .set_text(Some(t("Общий объём неизвестен", "Total unknown")));
+                    if !job.paused {
+                        row.bar.pulse();
+                    }
                 } else {
                     row.bar.set_fraction(0.);
                 }
@@ -178,11 +251,22 @@ impl Dialogs {
                         }
                     }
                 }
-                if job.processed > 0 {
+                if job.processed > 0 || job.kind == Kind::Extract {
                     text.push_str(&format!("\n{}: {}", t("Записи", "Entries"), job.processed));
                 }
                 if let Some(n) = &job.current {
                     text.push_str(&format!("\n{}: {n}", t("Файл", "File")));
+                }
+                let ratio = match (job.packed_bytes, job.unpacked_bytes) {
+                    (Some(p), Some(u)) if u > 0 => format!("{:.1}%", p as f64 / u as f64 * 100.),
+                    _ => "—".into(),
+                };
+                text.push_str(&format!(
+                    "\n{}: {ratio}",
+                    t("Коэффициент сжатия", "Compression ratio")
+                ));
+                if let Some(path) = &job.archive_path {
+                    text.push_str(&format!("\n{}: {}", t("Архив", "Archive"), path.display()));
                 }
                 if let Some(e) = &job.message {
                     text.push_str(&format!("\n{e}"));
@@ -217,9 +301,25 @@ impl Dialogs {
         });
     }
     pub fn settings(self: &Rc<Self>, parent: &gtk::Window) {
-        let (w, root) = dialog(parent, t("Параметры архиватора", "Archive preferences"));
-        let p = panel();
-        scroll(&root, &p);
+        self.settings_with_ui(parent, |_, _| Box::new(|| Ok(())))
+    }
+    pub fn settings_with_ui<F>(self: &Rc<Self>, parent: &gtk::Window, build: F)
+    where
+        F: FnOnce(&gtk::Window, SettingsPages<'_>) -> Box<dyn Fn() -> io::Result<()>>,
+    {
+        let (w, root) = dialog(parent, t("Настройки", "Settings"));
+        let tabs = gtk::Notebook::new();
+        tabs.set_scrollable(true);
+        tabs.set_vexpand(true);
+        root.append(&tabs);
+        let general = page(&tabs, t("Общие", "General"));
+        let compression = page(&tabs, t("Сжатие", "Compression"));
+        let paths = page(&tabs, t("Пути", "Paths"));
+        let file_list = page(&tabs, t("Список файлов", "File List"));
+        let viewer = page(&tabs, t("Просмотр", "Viewer"));
+        let security = page(&tabs, t("Безопасность", "Security"));
+        let integration = page(&tabs, t("Интеграция", "Integration"));
+        let p = group(&security, t("Ограничения ресурсов", "Resource limits"));
         if let Some(e) = self.config_error.borrow().as_ref() {
             p.append(&note(&format!(
                 "{}: {e}",
@@ -317,7 +417,7 @@ impl Dialogs {
         let nt =
             gtk::CheckButton::with_label(t("Уведомления о завершении", "Completion notifications"));
         nt.set_active(cfg.notifications);
-        p.append(&nt);
+        general.append(&nt);
         let a = par.clone();
         let b = threads.clone();
         let c = memory.clone();
@@ -342,12 +442,79 @@ impl Dialogs {
         });
         p.append(&note(t("Извлечение использует защищённую область рядом с назначением; права не повышаются. Потолки backend могут быть ниже пользовательских. Эти лимиты не являются глобальным лимитом RAM для всего приложения.","Extraction stages beside the destination without elevation. Backend ceilings may be lower than your settings. These are not a global memory limit for the application.")));
         let profiles = action(t("Профили архивирования…", "Archive presets…"));
-        p.append(&profiles);
+        compression.append(&profiles);
         let s = self.clone();
         let win = w.clone();
         profiles.connect_clicked(move |_| s.profiles(&win));
-        let save = action(t("Сохранить", "Save"));
-        root.append(&save);
+        let dest = gtk::Entry::new();
+        if let Some(path) = cfg.extraction_destination.as_ref() {
+            dest.set_text(&path.to_string_lossy());
+        }
+        field(
+            &paths,
+            t(
+                "Путь извлечения (пусто: рядом с архивом)",
+                "Extraction path (empty: beside archive)",
+            ),
+            &dest,
+        );
+        let browse = action(t("Обзор…", "Browse…"));
+        paths.append(&browse);
+        let top = w.clone();
+        let entry = dest.clone();
+        browse.connect_clicked(move |_| browse_dir(&top, &entry));
+        let open = gtk::CheckButton::with_label(t(
+            "Открывать папку после извлечения",
+            "Open folder after extraction",
+        ));
+        open.set_active(cfg.open_after_extract);
+        paths.append(&open);
+        let scratch = gtk::Entry::new();
+        if let Some(path) = cfg.viewer_temp.as_ref() {
+            scratch.set_text(&path.to_string_lossy());
+        }
+        field(
+            &paths,
+            t(
+                "Временная папка вложенных архивов",
+                "Nested archive scratch folder",
+            ),
+            &scratch,
+        );
+        let choose = action(t("Обзор…", "Browse…"));
+        paths.append(&choose);
+        let top = w.clone();
+        let entry = scratch.clone();
+        choose.connect_clicked(move |_| browse_dir(&top, &entry));
+        paths.append(&note(t("Пустое поле: системная временная папка. Извлечение всегда создаёт защищённую область рядом с назначением.", "Empty: system temporary folder. Extraction always stages beside the destination.")));
+        let wrap = gtk::CheckButton::with_label(t("Перенос текста", "Wrap text"));
+        wrap.set_active(cfg.viewer_wrap);
+        viewer.append(&wrap);
+        let mono = gtk::CheckButton::with_label(t("Моноширинный шрифт", "Monospace font"));
+        mono.set_active(cfg.viewer_monospace);
+        viewer.append(&mono);
+        viewer.append(&note(t(
+            "Просмотр ограничен безопасным размером; код не исполняется.",
+            "Preview uses bounded data and never executes code.",
+        )));
+        let apply = build(
+            &w,
+            SettingsPages {
+                notebook: &tabs,
+                general: &general,
+                file_list: &file_list,
+                viewer: &viewer,
+                integration: &integration,
+            },
+        );
+        let save = footer(
+            &root,
+            &w,
+            t(
+                "Изменения вступают в силу после ОК. Профили управляются отдельно.",
+                "Settings apply on OK. Presets are managed separately.",
+            ),
+        );
         let s = self.clone();
         let win = w.clone();
         save.connect_clicked(move |_| {
@@ -362,6 +529,55 @@ impl Dialogs {
             p.io_idle = idle.is_active();
             p.timeout_seconds = timeout.value_as_int() as u64;
             p.notifications = nt.is_active();
+            p.viewer_wrap = wrap.is_active();
+            p.viewer_monospace = mono.is_active();
+            p.open_after_extract = open.is_active();
+            let text = dest.text();
+            p.extraction_destination = (!text.is_empty()).then(|| PathBuf::from(text.as_str()));
+            let text = scratch.text();
+            p.viewer_temp = if text.is_empty() {
+                None
+            } else {
+                let path = PathBuf::from(text.as_str());
+                match path.canonicalize() {
+                    Ok(canonical)
+                        if path.is_absolute() && canonical.is_dir() && path == canonical =>
+                    {
+                        Some(canonical)
+                    }
+                    _ => {
+                        notify_error(
+                            &win,
+                            t(
+                                "Выберите существующую абсолютную папку без символических ссылок.",
+                                "Choose an existing absolute directory without symbolic links.",
+                            ),
+                        );
+                        return;
+                    }
+                }
+            };
+            if let Some(dir) = &p.extraction_destination
+                && (!dir.is_absolute() || !dir.is_dir())
+            {
+                notify_error(
+                    &win,
+                    t(
+                        "Выберите существующий абсолютный путь.",
+                        "Choose an existing absolute directory.",
+                    ),
+                );
+                return;
+            }
+            if let Err(e) = p.validate().and_then(|_| {
+                if s.config_error.borrow().is_some() {
+                    return Err(io::Error::other("Invalid preference file"));
+                }
+                apply()
+            }) {
+                notify_error(&win, &e.to_string());
+                return;
+            }
             match s.save(p) {
                 Ok(()) => win.close(),
                 Err(e) => notify_error(&win, &e.to_string()),

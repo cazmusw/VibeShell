@@ -265,7 +265,7 @@ def main():
             timeout=8,
         )
         frm = wait(lambda: find("Test archive integrity"), "test dialog")
-        action(button("Test", frm))
+        action(button("OK", frm))
         con = Gio.bus_get_sync(Gio.BusType.SESSION)
 
         def jobs():
@@ -301,7 +301,7 @@ def main():
         )
         action(op)
         wait(
-            lambda: find("Background operations"),
+            lambda: find("Archive operation progress"),
             "archive job window in accessibility tree",
         )
         # Read actual Settings UI; this only toggles the synthetic keyfile in our private HOME.

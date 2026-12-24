@@ -53,6 +53,10 @@ pub fn inspect(path: &Path, password: Option<&str>, cancel: &AtomicBool) -> io::
                     c.entries.push(e);
                 }
                 b'F' => {}
+                b'C' => {
+                    c.comment_lossy = std::str::from_utf8(b).is_err();
+                    c.comment = Some(String::from_utf8_lossy(b).into_owned());
+                }
                 b'A' => {
                     let x: Value = serde_json::from_slice(b)?;
                     c.format = x["format"]
@@ -370,6 +374,7 @@ pub fn update(
     let dir = parent(path)?;
     let mut paths = vec![path.to_owned()];
     let action = match change {
+        Change::SetComment { comment } => json!({"action":"set_comment","comment":comment}),
         Change::Synchronize { sources, confirmed } => {
             overlap(sources, &dir)?;
             paths.extend(sources.iter().cloned());

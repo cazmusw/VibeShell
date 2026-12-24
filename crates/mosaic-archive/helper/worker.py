@@ -11,6 +11,7 @@ import reader
 import writer
 import zip_edit
 import seven
+import zip_comment
 
 def emit(tag,payload):
     if not isinstance(payload,bytes):
@@ -47,16 +48,29 @@ def run(job,root="/inputs",dest="/output/archive"):
             info=reader.extra_zip(path)
             if info and any(v.compress_type==9 for v in info.values()):extended="ZIP (Deflate64)"
             elif pw and seven.available() and info and any(v.compress_type==99 for v in info.values()):extended="ZIP (AES)"
+        if op=="list" and magic.startswith(b"PK") and not multi:
+            comment=zip_comment.read(path)
+            if comment is not None:emit("C",comment)
         if extended:
             with tempfile.TemporaryDirectory(prefix="volumes-",dir="/tmp") as tmp:
                 seven.walk(seven_parts(paths,tmp) if multi else path,pw,job.get("selected"),op,emit,extended)
         else:
             reader.walk(paths if multi else path,pw,job.get("selected"),op!="list",output,zip_extra=info)
-    elif op=="create":writer.create(paths,job["names"],dest,job["options"],pw,emit)
+    elif op=="create":
+        opts=job["options"];comment=opts.get("comment")
+        if comment is not None:
+            if opts.get("format")!="zip":raise native.Failure("unsupported-option")
+            zip_comment.encode(comment)
+        writer.create(paths,job["names"],dest,opts,pw,emit)
+        if comment is not None:zip_comment.set_comment(dest,comment)
     elif op=="plan_sync":zip_edit.plan(paths[0],paths[1:],job["names"],emit)
     elif op=="update":
         if pw:raise native.Failure("unsupported-encryption")
-        zip_edit.update(paths[0],dest,paths[1:],job["names"],job["change"],emit)
+        change=job["change"]
+        if change.get("action")=="set_comment":
+            if len(paths)!=1:raise native.Failure("invalid-input")
+            zip_comment.copy_edit(paths[0],dest,change.get("comment"),emit)
+        else:zip_edit.update(paths[0],dest,paths[1:],job["names"],change,emit)
     else:raise native.Failure("invalid-request")
     emit("Z",b"")
 if __name__=="__main__":

@@ -1,6 +1,6 @@
 use super::{
     commands, customize,
-    data::{Index, Item, Source, clean, parent},
+    data::{Index, Item, Source, clean},
     shell::{Tab, Window},
     tr,
 };
@@ -29,12 +29,38 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
     let writable = archive && ix.is_some_and(|i| i.update);
     let named = t.source.borrow().is_some();
     let single = rows.len() == 1 && !rows[0].folder;
+    let parent_only = rows.is_empty() && w.table.parent_selected();
     let path = t.source.borrow().as_ref().is_some_and(|s| s.temp.is_none());
     let can_back = t.nav.borrow().can_back();
     let can_fwd = t.nav.borrow().can_next();
     for c in commands::COMMANDS {
         let (ok, reason) = match c.0 {
-            "add" | "paste" | "mkdir" | "sync" => (
+            "add" => (
+                writable || !archive,
+                tr(
+                    "Формат архива не поддерживает изменение",
+                    "This format does not support editing",
+                ),
+            ),
+            "sfx" => (
+                false,
+                tr(
+                    "Поставляемый архивный движок не поддерживает создание SFX",
+                    "The packaged archive engine cannot create SFX archives",
+                ),
+            ),
+            "comment" => (
+                archive
+                    && ix.is_some_and(|i| i.format.to_ascii_lowercase().starts_with("zip"))
+                    && mosaic_archive::backend::supports_comment(
+                        mosaic_archive::backend::Format::Zip,
+                    ),
+                tr(
+                    "Комментарии поддерживаются для архивов ZIP",
+                    "Archive comments are supported for ZIP archives",
+                ),
+            ),
+            "paste" | "mkdir" | "sync" => (
                 writable,
                 tr(
                     "Требуется редактируемый архив",
@@ -70,15 +96,35 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                 archive && single,
                 tr("Выберите один файл архива", "Select one archived file"),
             ),
-            "extract" | "test" | "advanced" | "convert" | "compare" | "checksum" => (
+            "extract" => (
+                archive && !parent_only,
+                tr(
+                    "Выберите файлы архива, а не переход вверх",
+                    "Select archive files, not the parent location",
+                ),
+            ),
+            "test" | "advanced" | "convert" | "compare" | "checksum" => (
                 archive,
                 tr("Сначала откройте архив", "Open an archive first"),
             ),
             "repair" => (
-                named && !ix.is_some_and(|i| i.directory),
-                tr("Выберите исходный архив", "Select an archive"),
+                named
+                    && ix.is_none_or(|i| {
+                        !i.directory && i.format.to_ascii_lowercase().starts_with("zip")
+                    }),
+                tr(
+                    "Восстановление поддерживает только ZIP",
+                    "Repair supports ZIP archives only",
+                ),
             ),
-            "unlock" | "info" | "refresh" | "copy-address" | "detach" => {
+            "info" => (
+                named && !ix.is_some_and(|i| i.directory),
+                tr(
+                    "Откройте архив для просмотра сведений",
+                    "Open an archive to view information",
+                ),
+            ),
+            "unlock" | "refresh" | "copy-address" | "detach" => {
                 (named, tr("Нет открытого расположения", "No location open"))
             }
             "bookmark" => (
@@ -89,9 +135,13 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                 ),
             ),
             "copy" => (!rows.is_empty(), tr("Нет выделения", "Nothing selected")),
-            "root" | "up" => (
+            "root" => (
                 !t.nav.borrow().at.is_empty(),
                 tr("Уже в корне", "Already at root"),
+            ),
+            "up" => (
+                w.can_up(),
+                tr("Нет родительского каталога", "No parent location"),
             ),
             "back" => (can_back, tr("Нет предыдущего пути", "No previous path")),
             "forward" => (can_fwd, tr("Нет следующего пути", "No next path")),
@@ -148,6 +198,8 @@ pub fn tool(w: &Rc<Window>, key: &str, member: Option<PathBuf>) {
         ));
         return;
     }
+    let parent_tab = t.as_ref().map(Rc::downgrade);
+    let parent_route = t.as_ref().and_then(|t| t.nav.borrow().route());
     let weak = Rc::downgrade(w);
     let depth = src.1;
     let base = src.2;
@@ -164,6 +216,8 @@ pub fn tool(w: &Rc<Window>, key: &str, member: Option<PathBuf>) {
                     label: format!("{base} › {label}"),
                     depth: depth + 1,
                     temp: Some(tmp),
+                    parent_tab: parent_tab.clone(),
+                    parent_route: parent_route.clone(),
                 });
             }
         },
@@ -382,7 +436,7 @@ pub fn run(w: &Rc<Window>, id: &str) {
         "wizard" => d.wizard(w.base(), vec![]),
         "profiles" => d.profiles(w.base()),
         "jobs" => d.show_jobs(w.base()),
-        "settings" => d.settings(w.base()),
+        "settings" => customize::settings(w, 0),
         "extract" => {
             let ids = selected_ids(w);
             if !w.table.selected().is_empty() && ids.is_empty() {
@@ -407,7 +461,8 @@ pub fn run(w: &Rc<Window>, id: &str) {
             w.table.selected().first().map(|r| r.path.clone().into()),
         ),
         "advanced" => tool(w, "find", None),
-        "benchmark" | "convert" | "compare" => tool(w, id, None),
+        "benchmark" => mosaic_archive::tools_ui::benchmark(w.base()),
+        "info" | "comment" | "convert" | "compare" => tool(w, id, None),
         "checksum" => tool(
             w,
             id,
@@ -423,6 +478,17 @@ pub fn run(w: &Rc<Window>, id: &str) {
             }
         }
         "find" => {
+            if tab
+                .as_ref()
+                .and_then(|t| t.index.borrow().clone())
+                .is_some_and(|ix| !ix.directory)
+            {
+                tool(w, "find", None);
+            } else {
+                w.search.grab_focus();
+            }
+        }
+        "filter" => {
             w.search.grab_focus();
         }
         "address" => {
@@ -430,26 +496,13 @@ pub fn run(w: &Rc<Window>, id: &str) {
             w.address.grab_focus();
             w.address.select_region(0, -1);
         }
-        "up" | "root" | "back" | "forward" => {
-            if let Some(t) = tab {
-                match id {
-                    "back" => t.nav.borrow_mut().prev(),
-                    "forward" => t.nav.borrow_mut().forward(),
-                    _ => {
-                        let at = t.nav.borrow().at.clone();
-                        t.nav.borrow_mut().go(if id == "root" {
-                            String::new()
-                        } else {
-                            parent(&at).into()
-                        });
-                    }
-                }
-                w.show_tab();
-            }
-        }
-        "select-all" => {
-            w.table.sel.select_all();
-        }
+        "back" => w.navigate_back(),
+        "forward" => w.navigate_forward(),
+        "up" => w.navigate_up(),
+        "root" => w.navigate_root(),
+        "select-drive" => w.select_drive(),
+        "select-all" => w.table.select_all_members(),
+        "invert-selection" => w.table.invert_selection(),
         "copy" => {
             let text = w
                 .table
@@ -463,10 +516,8 @@ pub fn run(w: &Rc<Window>, id: &str) {
             }
         }
         "copy-address" => {
-            if let (Some(t), Some(p)) = (tab, path) {
-                w.win
-                    .clipboard()
-                    .set_text(&format!("{}!/{}", p.display(), t.nav.borrow().at));
+            if let Some(address) = w.display_address() {
+                w.win.clipboard().set_text(&address);
             }
         }
         "paste" => {
@@ -497,7 +548,25 @@ pub fn run(w: &Rc<Window>, id: &str) {
                 }
             });
         }
-        "add" => picks(w, false, add_files),
+        "add" => {
+            if tab
+                .as_ref()
+                .and_then(|t| t.index.borrow().clone())
+                .is_some_and(|ix| !ix.directory)
+            {
+                picks(w, false, add_files);
+            } else if let Some(folder) = path.filter(|p| p.is_dir()) {
+                let selected = w
+                    .table
+                    .selected()
+                    .iter()
+                    .map(|r| folder.join(&r.path))
+                    .collect::<Vec<_>>();
+                d.create(w.base(), selected);
+            } else {
+                d.create(w.base(), vec![]);
+            }
+        }
         "drag-copy" => super::drag::show(w),
         "sync" => super::sync::open(w),
         "mkdir" => {
@@ -561,13 +630,11 @@ pub fn run(w: &Rc<Window>, id: &str) {
                 ));
             }
         }
-        "favorites" | "recent" => customize::locations(w, id == "recent"),
-        "tree" | "details" | "info" => {
+        "favorites" | "recent" | "saved-locations" => customize::locations(w, id == "recent"),
+        "tree" | "details" => {
             let mut p = app.prefs.borrow_mut();
             if id == "tree" {
                 p.tree = !p.tree;
-            } else if id == "info" {
-                p.details = true;
             } else {
                 p.details = !p.details;
             }
@@ -575,7 +642,10 @@ pub fn run(w: &Rc<Window>, id: &str) {
             app.save();
             w.render();
         }
-        "interface" => customize::show(w),
+        "interface" | "toolbar-options" => customize::settings(w, 0),
+        "file-list-options" => customize::settings(w, 3),
+        "shortcuts" => customize::shortcuts(w),
+        "themes" => customize::themes(w),
         "help" => alert(
             w,
             commands::title(id),

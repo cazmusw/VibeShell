@@ -66,7 +66,7 @@ pub const COMMANDS: &[Command] = &[
     (
         "close",
         "Закрыть вкладку",
-        "Close tab",
+        "Close archive",
         "window-close-symbolic",
         "<Control>w",
     ),
@@ -108,15 +108,66 @@ pub const COMMANDS: &[Command] = &[
     (
         "exit",
         "Закрыть окно",
-        "Close window",
+        "Exit",
         "application-exit-symbolic",
         "<Control><Shift>w",
+    ),
+    (
+        "select-drive",
+        "Выбрать диск…",
+        "Select drive…",
+        "drive-harddisk",
+        "",
+    ),
+    (
+        "invert-selection",
+        "Инвертировать выделение",
+        "Invert selection",
+        "edit-select-all-symbolic",
+        "<Control>i",
+    ),
+    ("comment", "Комментарий", "Comment", "document-edit", ""),
+    ("sfx", "SFX", "SFX", "application-x-executable", ""),
+    (
+        "themes",
+        "Темы…",
+        "Themes…",
+        "preferences-desktop-theme",
+        "",
+    ),
+    (
+        "toolbar-options",
+        "Панель инструментов…",
+        "Toolbar…",
+        "preferences-desktop",
+        "",
+    ),
+    (
+        "file-list-options",
+        "Список файлов…",
+        "File list…",
+        "view-list-details",
+        "",
+    ),
+    (
+        "shortcuts",
+        "Сочетания клавиш…",
+        "Keyboard shortcuts…",
+        "preferences-desktop-keyboard",
+        "",
+    ),
+    (
+        "saved-locations",
+        "Сохранённые расположения…",
+        "Saved locations…",
+        "folder-bookmark",
+        "",
     ),
     ("add", "Добавить", "Add", "list-add-symbolic", ""),
     (
         "extract",
         "Извлечь",
-        "Extract",
+        "Extract To",
         "folder-download-symbolic",
         "",
     ),
@@ -156,7 +207,14 @@ pub const COMMANDS: &[Command] = &[
         "edit-rename-symbolic",
         "F2",
     ),
-    ("find", "Найти", "Find", "edit-find-symbolic", "<Control>f"),
+    ("find", "Найти", "Find", "edit-find-symbolic", ""),
+    (
+        "filter",
+        "Фильтр по имени",
+        "Filter by name",
+        "edit-find-symbolic",
+        "<Control>f",
+    ),
     (
         "advanced",
         "Расширенный поиск…",
@@ -202,7 +260,7 @@ pub const COMMANDS: &[Command] = &[
     (
         "info",
         "Сведения",
-        "Information",
+        "Info",
         "dialog-information-symbolic",
         "<Alt>Return",
     ),
@@ -216,7 +274,7 @@ pub const COMMANDS: &[Command] = &[
     (
         "repair",
         "Восстановить",
-        "Recover",
+        "Repair",
         "tools-check-spelling-symbolic",
         "",
     ),
@@ -273,7 +331,7 @@ pub const COMMANDS: &[Command] = &[
     (
         "settings",
         "Общие параметры…",
-        "General settings…",
+        "Settings…",
         "preferences-system-symbolic",
         "",
     ),
@@ -294,7 +352,7 @@ pub const COMMANDS: &[Command] = &[
     (
         "help",
         "Краткое руководство",
-        "Quick guide",
+        "Help contents",
         "help-browser-symbolic",
         "F1",
     ),
@@ -305,7 +363,13 @@ pub const COMMANDS: &[Command] = &[
         "package-x-generic-symbolic",
         "",
     ),
-    ("about", "О приложении", "About", "help-about-symbolic", ""),
+    (
+        "about",
+        "О приложении",
+        "About Mosaic Archive Manager",
+        "help-about-symbolic",
+        "",
+    ),
     (
         "address",
         "Ввести путь",
@@ -360,7 +424,7 @@ pub const COMMANDS: &[Command] = &[
     (
         "associations",
         "Приложения по умолчанию…",
-        "Default applications…",
+        "File associations…",
         "preferences-system-symbolic",
         "",
     ),
@@ -371,6 +435,26 @@ pub fn meta(id: &str) -> Option<&'static Command> {
 pub fn title(id: &str) -> &'static str {
     meta(id).map(|c| tr(c.1, c.2)).unwrap_or("")
 }
+fn menu_title(id: &str) -> &'static str {
+    match id {
+        "add" => tr("Добавить файлы в архив", "Add files to archive"),
+        "extract" => tr("Извлечь файлы", "Extract files"),
+        "test" => tr("Проверить файлы архива", "Test archived files"),
+        "preview" => tr("Просмотреть файл", "View file"),
+        "remove" => tr("Удалить файлы", "Delete files"),
+        "rename" => tr("Переименовать файл…", "Rename file…"),
+        "find" => tr("Найти файлы", "Find files"),
+        "info" => tr("Информация об архиве", "Archive information"),
+        "convert" => tr("Конвертация архивов", "Convert archives"),
+        "repair" => tr("Восстановить архив", "Repair archive"),
+        "comment" => tr("Комментарий к архиву", "Archive comment"),
+        "sfx" => tr(
+            "Создать SFX-архив (движок не поддерживает)",
+            "Create SFX archive (engine does not support)",
+        ),
+        _ => title(id),
+    }
+}
 pub fn menu() -> gtk::gio::Menu {
     let menu = gtk::gio::Menu::new();
     for (ru, en, sections) in [
@@ -378,8 +462,8 @@ pub fn menu() -> gtk::gio::Menu {
             "Файл",
             "File",
             &[
-                "create open open-folder recent unlock",
-                "new-tab close reopen detach next-tab prev-tab",
+                "open open-folder select-drive close recent create unlock",
+                "new-tab reopen detach next-tab prev-tab",
                 "exit",
             ][..],
         ),
@@ -387,8 +471,9 @@ pub fn menu() -> gtk::gio::Menu {
             "Команды",
             "Commands",
             &[
-                "add mkdir extract test preview edit copy-member drag-copy remove rename sync refresh",
-                "find advanced select-all copy paste",
+                "add extract test preview remove rename find select-all invert-selection",
+                "mkdir edit copy-member drag-copy sync refresh",
+                "advanced filter copy paste",
                 "back forward up root address copy-address",
             ][..],
         ),
@@ -396,26 +481,36 @@ pub fn menu() -> gtk::gio::Menu {
             "Инструменты",
             "Tools",
             &[
-                "wizard convert batch batch-extract compare checksum repair benchmark",
+                "wizard info convert repair benchmark comment sfx",
+                "batch batch-extract compare checksum",
                 "jobs",
             ][..],
         ),
-        ("Избранное", "Favorites", &["bookmark favorites"][..]),
+        (
+            "Избранное",
+            "Favorites",
+            &["bookmark favorites saved-locations"][..],
+        ),
         (
             "Настройки",
-            "Settings",
+            "Options",
             &[
-                "settings profiles interface tree details",
-                "look associations",
+                "settings themes toolbar-options file-list-options associations",
+                "profiles interface tree details",
             ][..],
         ),
-        ("Справка", "Help", &["help formats about"][..]),
+        ("Справка", "Help", &["help shortcuts formats about"][..]),
     ] {
         let sub = gtk::gio::Menu::new();
         for group in sections {
             let sec = gtk::gio::Menu::new();
             for cmd in group.split_whitespace() {
-                sec.append(Some(title(cmd)), Some(&format!("win.{cmd}")))
+                let item =
+                    gtk::gio::MenuItem::new(Some(menu_title(cmd)), Some(&format!("win.{cmd}")));
+                if let Some(meta) = meta(cmd) {
+                    item.set_icon(&gtk::gio::ThemedIcon::new(meta.3));
+                }
+                sec.append_item(&item);
             }
             sub.append_section(None, &sec);
         }

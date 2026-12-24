@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
+import zipfile
 
 # Official libarchive-3.8.11 release tarball, same integrity pin as nix/archive-library.nix.
 UPSTREAM = base64.b64decode("o9wIcrGznaNNwY7xuUTw8R/9N0JdcK4EvmeSefHPQ9I=").hex()
@@ -64,6 +65,24 @@ def roundtrips(w,d):
     alternate=d/"notes-without-extension";alternate.write_bytes((d/"tar_zst.fixture").read_bytes())
     frames,_=run(w,[alternate],{"op":"list"});desc=next(json.loads(v) for k,v in frames if k=="A");assert "zstd" in desc["filters"]
 
+def classic(w,d):
+    src=d/'classic-src';payload=b'abc12345'*(1<<19);src.write_bytes(payload)
+    comment='Привет\nclassic ZIP'
+    for method in ('deflate','lzma'):
+        out=d/(method+'-comment.zip');out.touch(mode=0o600)
+        run(w,[src],dict(op='create',names=[src.name],options=dict(format='zip',method=method,comment=comment)),out)
+        frames,_=run(w,[out],dict(op='list'));assert ('C',comment.encode()) in frames
+        with zipfile.ZipFile(out) as z:assert z.comment==comment.encode() and z.read(src.name)==payload
+        original=out.read_bytes();edited=d/(method+'-edited.zip');edited.touch(mode=0o600)
+        run(w,[out],dict(op='update',names=[],change=dict(action='set_comment',comment='changed')),edited)
+        with zipfile.ZipFile(edited) as z:assert z.comment==b'changed' and z.read(src.name)==payload
+        assert out.read_bytes()==original
+    for method in ('lzma1','lzma2'):
+        out=d/(method+'-dictionary.7z');out.touch(mode=0o600)
+        run(w,[src],dict(op='create',names=[src.name],options=dict(format='seven_zip',method=method,dictionary_bytes=1<<20)),out)
+        frames,_=run(w,[out],dict(op='visit'));assert b''.join(v for k,v in frames if k=='D')==payload
+    print('Classic ZIP comments and LZMA dictionary: verified guarded roundtrips')
+
 def rar(w,d,upstream):
     with upstream.open("rb") as f:assert hashlib.file_digest(f,"sha256").hexdigest()==UPSTREAM
     with tarfile.open(upstream) as dist:
@@ -84,5 +103,5 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser();parser.add_argument("worker",type=Path);parser.add_argument("--upstream",type=Path)
     args=parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mosaic-archive-cases-") as temp:
-        directory=Path(temp);roundtrips(args.worker.resolve(),directory)
+        directory=Path(temp);roundtrips(args.worker.resolve(),directory);classic(args.worker.resolve(),directory)
         if args.upstream:rar(args.worker.resolve(),directory,args.upstream)

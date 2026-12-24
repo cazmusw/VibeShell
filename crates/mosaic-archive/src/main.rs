@@ -70,7 +70,6 @@ fn main() -> glib::ExitCode {
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
     app.connect_startup(|g| {
-        mosaic_design::install(g);
         ui::style();
         let app = ui::App::new(g);
         mosaic_archive::tools_ui::use_dialogs(&app.dialogs);
@@ -109,16 +108,10 @@ fn main() -> glib::ExitCode {
             let snapshot = app.dialogs.public_jobs().to_variant();
             if public.state().as_ref() != Some(&snapshot) {
                 public.set_state(&snapshot);
-                let active = app
-                    .dialogs
-                    .scheduler
-                    .list()
-                    .iter()
-                    .filter(|j| j.status.active())
-                    .count();
-                for w in app.windows.borrow().iter() {
-                    w.jobs_state(active);
-                }
+            }
+            let jobs = app.dialogs.scheduler.list();
+            for w in app.windows.borrow().iter() {
+                w.jobs_state(&jobs);
             }
             glib::ControlFlow::Continue
         });
@@ -185,7 +178,7 @@ fn main() -> glib::ExitCode {
             ),
             "test" => d.test(w.base(), paths),
             "operations" => d.show_jobs(w.base()),
-            "settings" => d.settings(w.base()),
+            "settings" => ui::settings(&w, 0),
             "convert" => {
                 w.open_file(paths[0].clone());
                 w.convert(&paths[0]);

@@ -7,7 +7,8 @@ pub(super) fn open(parent: &gtk::Window, session: w::EditSession) {
         .default_width(670)
         .default_height(530)
         .build();
-    win.add_css_class("mosaic-surface");
+    win.add_css_class("archive-dialog");
+    crate::dialogs::escape_closes(&win);
     if let Some(app) = parent.application() {
         win.set_application(Some(&app))
     }

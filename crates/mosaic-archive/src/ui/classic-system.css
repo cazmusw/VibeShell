@@ -1,0 +1,19 @@
+/* Resolve semantic roles against the actual GTK theme. The geometry lives in
+   style.css and is not changed by the native color scheme. */
+:root {
+    --archive-bg: @theme_bg_color;
+    --archive-list: @theme_base_color;
+    --archive-panel: @theme_bg_color;
+    --archive-text: @theme_fg_color;
+    --archive-secondary: @theme_fg_color;
+    --archive-disabled: alpha(@theme_fg_color, 0.65);
+    --archive-divider: mix(@theme_bg_color, @theme_fg_color, 0.23);
+    --archive-control-line: mix(@theme_bg_color, @theme_fg_color, 0.56);
+    --archive-hover: mix(@theme_base_color, @theme_fg_color, 0.09);
+    --archive-hover-line: mix(@theme_bg_color, @theme_fg_color, 0.48);
+    --archive-pressed: mix(@theme_base_color, @theme_fg_color, 0.16);
+    --archive-select: @theme_selected_bg_color;
+    --archive-on-select: @theme_selected_fg_color;
+    --archive-focus: @theme_fg_color;
+    --archive-danger: @error_color;
+}

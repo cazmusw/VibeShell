@@ -1,6 +1,47 @@
 use super::*;
-use crate::security::{self, Conflict, ExtractOptions, Limits};
+use crate::security::{self, Conflict, ExtractOptions, Limits, UpdateMode};
 use std::sync::{atomic::Ordering, mpsc};
+type SourceStamp = Vec<(PathBuf, u64, u64, u64, i64, i64, i64, i64)>;
+fn source_stamp(path: &Path) -> Option<SourceStamp> {
+    use std::os::unix::fs::MetadataExt;
+    backend::source_parts(path)
+        .ok()?
+        .into_iter()
+        .map(|p| {
+            let m = p.symlink_metadata().ok()?;
+            m.is_file().then_some((
+                p,
+                m.dev(),
+                m.ino(),
+                m.len(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            ))
+        })
+        .collect()
+}
+fn extraction_total(cat: &backend::Catalog, selected: Option<&[u64]>) -> Option<u64> {
+    let ids = selected.map(|ids| {
+        ids.iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>()
+    });
+    cat.entries
+        .iter()
+        .filter(|e| e.kind == "file" && ids.as_ref().is_none_or(|ids| ids.contains(&e.id)))
+        .try_fold(0_u64, |sum, e| sum.checked_add(e.size?))
+}
+fn observed_catalog(
+    path: &Path,
+    password: Option<&str>,
+    c: &Context,
+) -> Option<(backend::Catalog, SourceStamp)> {
+    let before = source_stamp(path)?;
+    let catalog = backend::inspect(path, password, &c.cancel).ok()?;
+    (source_stamp(path).as_ref() == Some(&before)).then_some((catalog, before))
+}
 fn base_name(p: &Path) -> String {
     let name = display_name(p);
     for ext in [
@@ -16,6 +57,64 @@ fn base_name(p: &Path) -> String {
 struct Ask {
     msg: String,
     reply: mpsc::SyncSender<Option<usize>>,
+}
+// Directory branches are enumerated only when expanded, off the GTK thread.
+fn directory_branch(path: PathBuf, destination: &gtk::Entry) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    let exp = gtk::Expander::new(Some(&display_name(&path)));
+    let child = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    child.set_margin_start(12);
+    exp.set_child(Some(&child));
+    let select = action(t("Выбрать эту папку", "Select this folder"));
+    child.append(&select);
+    let selection = path.clone();
+    let dest = destination.clone();
+    select.connect_clicked(move |_| {
+        if let Some(p) = selection.to_str() {
+            dest.set_text(p);
+        }
+    });
+    let loaded = Cell::new(false);
+    let dest = destination.clone();
+    exp.connect_expanded_notify(move |e| {
+        if !e.is_expanded() || loaded.replace(true) {
+            return;
+        }
+        let path = path.clone();
+        let child = child.clone();
+        let dest = dest.clone();
+        glib::spawn_future_local(async move {
+            let listing = gio::spawn_blocking(move || {
+                std::fs::read_dir(path).map(|items| {
+                    let mut paths = items
+                        .take(1025)
+                        .flatten()
+                        .filter(|e| e.file_type().is_ok_and(|f| f.is_dir() && !f.is_symlink()))
+                        .map(|e| e.path())
+                        .collect::<Vec<_>>();
+                    paths.sort();
+                    paths
+                })
+            })
+            .await;
+            if let Ok(Ok(paths)) = listing {
+                let more = paths.len() > 1024;
+                for path in paths.into_iter().take(1024) {
+                    child.append(&directory_branch(path, &dest));
+                }
+                if more {
+                    child.append(&note(t(
+                        "Список ограничен. Укажите путь вручную.",
+                        "List is limited. Enter a path manually.",
+                    )));
+                }
+            } else {
+                child.append(&note(t("Каталог недоступен", "Directory unavailable")));
+            }
+        });
+    });
+    b.append(&exp);
+    b
 }
 impl Dialogs {
     pub fn extract_preset(
@@ -36,48 +135,122 @@ impl Dialogs {
             });
             return;
         }
-        let (win, root) = dialog(parent, t("Извлечение файлов", "Extract files"));
-        let opts = panel();
-        scroll(&root, &opts);
+        let (win, root) = dialog(
+            parent,
+            t("Путь и параметры извлечения", "Extraction path and options"),
+        );
         let dest = gtk::Entry::new();
         let dir = archives[0].parent().unwrap_or_else(|| Path::new("."));
-        dest.set_text(dir.to_str().unwrap_or("."));
+        let cfg = self.prefs.borrow().clone();
+        dest.set_text(
+            cfg.extraction_destination
+                .as_deref()
+                .filter(|p| p.is_dir())
+                .unwrap_or(dir)
+                .to_str()
+                .unwrap_or("."),
+        );
+        let dest_row = boxrow();
+        root.append(&dest_row);
         field(
-            &opts,
+            &dest_row,
             t("Каталог назначения", "Destination directory"),
             &dest,
         );
         let browse = action(t("Обзор…", "Browse…"));
-        opts.append(&browse);
+        dest_row.append(&browse);
         let w = win.clone();
         let d = dest.clone();
         browse.connect_clicked(move |_| browse_dir(&w, &d));
+        let panes = gtk::Paned::new(gtk::Orientation::Horizontal);
+        panes.set_vexpand(true);
+        panes.set_position(340);
+        let opts = panel();
+        let left = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&opts)
+            .build();
+        panes.set_start_child(Some(&left));
+        let tree = panel();
+        tree.append(&note(t("Диски и каталоги", "Drives and directories")));
+        tree.append(&directory_branch(PathBuf::from("/"), &dest));
+        if dir.is_absolute() && dir != Path::new("/") {
+            tree.append(&directory_branch(dir.to_path_buf(), &dest));
+        }
+        for mount in gio::VolumeMonitor::get().mounts() {
+            if let Some(path) = mount
+                .root()
+                .path()
+                .filter(|p| p != Path::new("/") && p != dir)
+            {
+                tree.append(&directory_branch(path, &dest));
+            }
+        }
+        let right = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .child(&tree)
+            .build();
+        panes.set_end_child(Some(&right));
+        root.append(&panes);
+        let misc = group(&opts, t("Разное", "Miscellaneous"));
+
         let separate = gtk::CheckButton::with_label(t(
             "Создавать отдельную папку для каждого архива",
             "Create a separate folder for each archive",
         ));
         separate.set_active(!matches!(mode, "here" | "flat"));
-        opts.append(&separate);
+        misc.append(&separate);
         let selected =
             gtk::CheckButton::with_label(t("Только выбранные записи", "Only selected entries"));
         selected.set_active(!members.is_empty() && archives.len() == 1);
         selected.set_sensitive(!members.is_empty() && archives.len() == 1);
-        opts.append(&selected);
+        misc.append(&selected);
         let flat =
             gtk::CheckButton::with_label(t("Без структуры каталогов", "Flatten directories"));
         flat.set_active(mode == "flat");
-        opts.append(&flat);
+        misc.append(&flat);
         let times = gtk::CheckButton::with_label(t(
             "Сохранять поддерживаемые временные метки",
             "Preserve supported timestamps",
         ));
         times.set_active(true);
-        opts.append(&times);
+        misc.append(&times);
         let perms = gtk::CheckButton::with_label(t(
             "Сохранять разрешённые пользовательские права",
             "Preserve safe owner permissions",
         ));
-        opts.append(&perms);
+        misc.append(&perms);
+        let update_group = group(&opts, t("Режим обновления", "Update mode"));
+        let update = gtk::DropDown::from_strings(&[
+            t("Извлечь с заменой", "Extract and replace files"),
+            t("Извлечь и обновить", "Extract and update files"),
+            t("Обновить только существующие", "Fresh existing files only"),
+        ]);
+        field(
+            &update_group,
+            t("Обновление файлов", "Update files"),
+            &update,
+        );
+        let sep = separate.clone();
+        update.connect_selected_notify(move |d| {
+            if d.selected() != 0 {
+                sep.set_active(false);
+            }
+            sep.set_sensitive(d.selected() == 0);
+        });
+        let broken = gtk::CheckButton::with_label(t(
+            "Сохранить повреждённые данные отдельно",
+            "Keep broken files separately",
+        ));
+        let plain_zip_candidate = archives.len() == 1
+            && archives[0]
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+        broken.set_sensitive(plain_zip_candidate);
+        broken.set_tooltip_text(Some(t("Только незашифрованный ZIP: непроверенные данные сохраняются отдельно, операция остаётся ошибкой.", "Plain ZIP only: unverified bytes are kept separately; the operation remains failed.")));
+        misc.append(&broken);
+        let overwrite = group(&opts, t("Режим перезаписи", "Overwrite mode"));
         let conflicts = gtk::DropDown::from_strings(&[
             t("Спросить", "Ask"),
             t("Заменить", "Replace"),
@@ -87,7 +260,7 @@ impl Dialogs {
             t("Заменить только старые", "Replace only older files"),
         ]);
         field(
-            &opts,
+            &overwrite,
             t(
                 "Конфликты при извлечении в существующую папку",
                 "Conflicts when merging into an existing directory",
@@ -101,21 +274,29 @@ impl Dialogs {
             "Открыть папку после успешного завершения",
             "Open folder after success",
         ));
-        can_open.set_active(mode == "open");
-        opts.append(&can_open);
+        can_open.set_active(mode == "open" || cfg.open_after_extract);
+        misc.append(&can_open);
         let pass = passentry();
         field(
             &opts,
             t("Пароль, если требуется", "Password, if required"),
             &pass,
         );
+        let br = broken.clone();
+        pass.connect_changed(move |p| br.set_sensitive(plain_zip_candidate && p.text().is_empty()));
         opts.append(&note(&format!(
             "{}: {}",
             t("Архивы", "Archives"),
             archives.len()
         )));
-        let go = action(t("Извлечь", "Extract"));
-        root.append(&go);
+        let go = footer(
+            &root,
+            &win,
+            t(
+                "Выберите каталог назначения. При конфликте выберите правило; данные извлекаются через защищённую временную область.",
+                "Choose a destination and conflict rule. Files are staged in a protected temporary area.",
+            ),
+        );
         let w = win.clone();
         let s = self.clone();
         let p = parent.clone();
@@ -136,6 +317,8 @@ impl Dialogs {
                 let cfg = s.prefs.borrow().clone();
                 let selected = selected.is_active().then(|| members.clone());
                 let idx = conflicts.selected();
+                let update = match update.selected() { 1 => UpdateMode::Update, 2 => UpdateMode::Fresh, _ => UpdateMode::Replace };
+                let keep_broken = broken.is_sensitive() && broken.is_active();
                 if archives.len() > s.scheduler.available_slots() {
                     return Err(io::Error::other(t("Недостаточно свободных мест в очереди для пакета.", "Not enough free queue slots for this batch.")));
                 }
@@ -225,6 +408,7 @@ impl Dialogs {
                         Kind::Extract,
                         &label,
                         Arc::new(move |c: &Context| {
+                            c.archive_path(&src);
                             let key = secret.lock().map_err(|_| io::Error::other("Password unavailable"))?.take();
 
                             let mut opt = ExtractOptions {
@@ -242,18 +426,38 @@ impl Dialogs {
                                     _ => Conflict::Ask,
                                 },
                                 limits: limits.clone(),
+                                update,
+                                keep_broken,
                             };
 
                             let extract = |o: &ExtractOptions| {
-                                security::extract(
+                                let observation = observed_catalog(&src, key.as_ref().map(|p| p.as_str()), c);
+                                let mut total = observation.as_ref().and_then(|(cat, _)| extraction_total(cat, o.selected.as_deref()));
+                                let stamp = observation.as_ref().map(|(_, stamp)| stamp);
+                                if let Some((cat, _)) = &observation { c.compression_sizes(Some(cat.archive_size), cat.total_size); }
+                                else { c.compression_sizes(None, None); }
+                                let mut checked = std::time::Instant::now();
+                                let result = security::extract_detailed(
                                     &src,
                                     &path,
                                     o,
                                     key.as_ref().map(|p| p.as_str()),
                                     &c.cancel,
-                                    &mut |bytes, n| c.progress(bytes, None, n, None),
-                                )
-                                .map(drop)
+                                    &mut |p| {
+                                        if checked.elapsed() >= Duration::from_secs(1) {
+                                            if stamp.is_some_and(|expected| source_stamp(&src).as_ref() != Some(expected)) {
+                                                total = None;
+                                                c.compression_sizes(None,None);
+                                            }
+                                            checked = std::time::Instant::now();
+                                        }
+                                        c.progress_detail(p.bytes, total, p.processed, p.current.as_deref(), p.current_bytes, p.current_total)
+                                    },
+                                ).map(drop);
+                                if stamp.is_some_and(|expected| source_stamp(&src).as_ref() != Some(expected)) {
+                                    c.compression_sizes(None,None);
+                                }
+                                result
                             };
 
                             let r = match extract(&opt) {
@@ -378,12 +582,14 @@ impl Dialogs {
                 &pass,
             );
         }
-        let ok = action(if repair {
-            t("Создать восстановленную копию", "Create repaired copy")
-        } else {
-            t("Проверить", "Test")
-        });
-        root.append(&ok);
+        let ok = footer(
+            &root,
+            &win,
+            t(
+                "Проверка читает данные архива; восстановление ZIP создаёт отдельную копию.",
+                "Integrity testing reads the archive; ZIP repair creates a separate copy.",
+            ),
+        );
         let s = self.clone();
         let w = win.clone();
         let p = parent.clone();
@@ -409,6 +615,7 @@ impl Dialogs {
                         if repair { Kind::Repair } else { Kind::Test },
                         &label,
                         Arc::new(move |c| {
+                            c.archive_path(&src);
                             if repair {
                                 crate::workflows::repair_zip(&src, &dst, &c.cancel)
                                     .map(|report| c.report(&report))
@@ -417,6 +624,11 @@ impl Dialogs {
                                     .lock()
                                     .map_err(|_| io::Error::other("Password unavailable"))?
                                     .take();
+                                if let Some((cat, _)) =
+                                    observed_catalog(&src, sec.as_ref().map(|v| v.as_str()), c)
+                                {
+                                    c.compression_sizes(Some(cat.archive_size), cat.total_size);
+                                }
                                 match crate::workflows::integrity(
                                     &src,
                                     sec.as_ref().map(|v| v.as_str()),
@@ -457,5 +669,39 @@ impl Dialogs {
             }
         });
         win.present();
+    }
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+    #[test]
+    fn totals_count_only_selected_files_and_never_guess_unknown() {
+        let c = backend::Catalog {
+            entries: vec![
+                backend::Entry {
+                    id: 1,
+                    kind: "file".into(),
+                    size: Some(12),
+                    ..Default::default()
+                },
+                backend::Entry {
+                    id: 2,
+                    kind: "directory".into(),
+                    size: None,
+                    ..Default::default()
+                },
+                backend::Entry {
+                    id: 3,
+                    kind: "file".into(),
+                    size: None,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(extraction_total(&c, Some(&[1, 2])), Some(12));
+        assert_eq!(extraction_total(&c, Some(&[2])), Some(0));
+        assert_eq!(extraction_total(&c, None), None);
     }
 }

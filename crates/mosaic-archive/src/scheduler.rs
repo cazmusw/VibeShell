@@ -47,6 +47,14 @@ pub struct Job {
     pub total: Option<u64>,
     pub processed: u64,
     pub current: Option<String>,
+    pub archive_path: Option<std::path::PathBuf>,
+    pub current_bytes: Option<u64>,
+    pub current_total: Option<u64>,
+    pub packed_bytes: Option<u64>,
+    pub unpacked_bytes: Option<u64>,
+    pub can_pause: bool,
+    pub pause_requested: bool,
+    pub paused: bool,
     pub message: Option<String>,
     pub elapsed: Duration,
     pub priority: i8,
@@ -69,6 +77,61 @@ impl Context {
                     .take(2048)
                     .collect(),
             );
+        }
+    }
+    pub fn archive_path(&self, path: &std::path::Path) {
+        if let Some(row) = self
+            .queue
+            .lock()
+            .items
+            .iter_mut()
+            .find(|r| r.job.id == self.id)
+        {
+            row.job.archive_path = Some(path.to_owned());
+        }
+    }
+    pub fn compression_sizes(&self, packed: Option<u64>, unpacked: Option<u64>) {
+        if let Some(row) = self
+            .queue
+            .lock()
+            .items
+            .iter_mut()
+            .find(|r| r.job.id == self.id)
+        {
+            row.job.packed_bytes = packed;
+            row.job.unpacked_bytes = unpacked;
+        }
+    }
+    pub fn progress_detail(
+        &self,
+        bytes: u64,
+        total: Option<u64>,
+        processed: u64,
+        current: Option<&str>,
+        current_bytes: Option<u64>,
+        current_total: Option<u64>,
+    ) {
+        self.progress(bytes, total, processed, current);
+        loop {
+            let wait = {
+                let mut g = self.queue.lock();
+                let Some(row) = g.items.iter_mut().find(|r| r.job.id == self.id) else {
+                    return;
+                };
+                row.job.current = current
+                    .map(|name| name.chars().filter(|c| !c.is_control()).take(256).collect());
+                row.job.current_bytes = current_bytes;
+                row.job.current_total =
+                    current_total.filter(|n| current_bytes.is_none_or(|b| b <= *n));
+                row.job.paused = row.job.can_pause
+                    && row.job.pause_requested
+                    && !self.cancel.load(Ordering::Acquire);
+                row.job.paused
+            };
+            if !wait {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
     pub fn progress(&self, bytes: u64, total: Option<u64>, processed: u64, current: Option<&str>) {
@@ -174,6 +237,14 @@ impl Scheduler {
                     total: None,
                     processed: 0,
                     current: None,
+                    archive_path: None,
+                    current_bytes: None,
+                    current_total: None,
+                    packed_bytes: None,
+                    unpacked_bytes: None,
+                    can_pause: kind == Kind::Extract,
+                    pause_requested: false,
+                    paused: false,
                     message: None,
                     elapsed: Duration::ZERO,
                     priority: 0,
@@ -269,6 +340,9 @@ impl Scheduler {
             };
             r.job.elapsed = r.started.take().map_or(Duration::ZERO, |t| t.elapsed());
             r.job.current = None;
+            r.job.paused = false;
+            r.job.pause_requested = false;
+            r.job.can_pause = false;
             if r.job.status == Status::Completed {
                 r.retry = None;
             }
@@ -289,6 +363,22 @@ impl Scheduler {
                 }
                 _ => {}
             }
+        }
+    }
+    pub fn set_paused(&self, id: u64, pause: bool) -> bool {
+        let mut g = self.lock();
+        if let Some(row) = g
+            .items
+            .iter_mut()
+            .find(|r| r.job.id == id && r.job.can_pause && r.job.status == Status::Running)
+        {
+            row.job.pause_requested = pause;
+            if !pause {
+                row.job.paused = false;
+            }
+            true
+        } else {
+            false
         }
     }
     pub fn priority(&self, id: u64, value: i8) {
@@ -459,5 +549,55 @@ mod tests {
         assert_eq!(data[0].status, Status::Completed);
         assert_eq!(data[1].status, Status::Cancelled);
         assert!(!q.public_json().contains("private"));
+    }
+}
+
+#[cfg(test)]
+mod pause_tests {
+    use super::*;
+    use std::{sync::mpsc, time::Duration};
+    #[test]
+    fn extraction_pause_acknowledges_boundary_and_cancel_unblocks() {
+        let q = Scheduler::new(1);
+        let (ready, rx) = mpsc::channel();
+        let (go, wait) = mpsc::channel();
+        let wait = Mutex::new(wait);
+        let id = q
+            .submit(
+                Kind::Extract,
+                "fixture",
+                Arc::new(move |c| {
+                    ready.send(()).unwrap();
+                    wait.lock().unwrap().recv().unwrap();
+                    c.progress_detail(3, Some(8), 0, Some("entry"), Some(3), Some(8));
+                    if c.cancel.load(Ordering::Acquire) {
+                        return Err(io::Error::from(io::ErrorKind::Interrupted));
+                    }
+                    panic!("paused extraction ran past boundary")
+                }),
+                false,
+            )
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(q.set_paused(id, true));
+        assert!(!q.list()[0].paused);
+        go.send(()).unwrap();
+        for _ in 0..100 {
+            if q.list()[0].paused {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(q.list()[0].paused);
+        assert_eq!(q.list()[0].current_bytes, Some(3));
+        q.cancel(id);
+        for _ in 0..100 {
+            if q.list()[0].status == Status::Cancelled {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(q.list()[0].status, Status::Cancelled);
+        assert!(!q.list()[0].paused);
     }
 }

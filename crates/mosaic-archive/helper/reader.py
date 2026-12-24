@@ -1,6 +1,7 @@
 """Read numbered entries and bounded data; never use archive_read_extract on a filesystem."""
 import ctypes as C
 import os
+import re
 import stat
 import zipfile
 import native as n
@@ -82,7 +83,10 @@ def walk(path, password, selected, visit, emit, budget=MAX_STREAM, zip_extra=Non
                 total=0
                 while True:
                     count=n.read_data(a,buf,CHUNK)
-                    if count<0:n.ok(count,a)
+                    if count<0:
+                        if fmt.startswith("ZIP") and encrypt is False and re.fullmatch(rb"ZIP bad CRC: 0x[0-9a-f]+ should be 0x[0-9a-f]+",n.err(a) or b""):
+                            raise n.Failure("zip-crc-failure")
+                        n.ok(count,a)
                     if count==0:break
                     total+=count;size_seen+=count
                     if size_seen>budget or (size is not None and total>size):raise n.Failure("data-limit")

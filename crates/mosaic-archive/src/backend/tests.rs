@@ -207,3 +207,64 @@ fn synchronization_publishes_only_the_explicitly_confirmed_plan() {
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].path, "b");
 }
+
+#[test]
+#[ignore = "Requires packaged MOSAIC_ARCHIVE_WORKER and Linux user namespaces"]
+fn crc_only_opt_in_exports_non_executable_partial_and_preserves_source() {
+    assert!(protocol::available());
+    let t = tempfile::tempdir().unwrap();
+    let source = t.path().join("member.bin");
+    fs::write(&source, vec![b'a'; 1 << 20]).unwrap();
+    let archive = t.path().join("fixture.zip");
+    let cancel = AtomicBool::new(false);
+    create(
+        &[source],
+        &archive,
+        &CreateOptions {
+            method: Some("store".into()),
+            ..Default::default()
+        },
+        None,
+        &cancel,
+        &mut |_| {},
+    )
+    .unwrap();
+    let mut damaged = fs::read(&archive).unwrap();
+    let at = damaged.windows(100).position(|w| w == [b'a'; 100]).unwrap();
+    damaged[at + 123] ^= 1;
+    fs::write(&archive, &damaged).unwrap();
+    let dest = t.path().join("out");
+    fs::create_dir(&dest).unwrap();
+    let opts = crate::security::ExtractOptions::default();
+    assert!(
+        crate::security::extract(&archive, &dest, &opts, None, &cancel, &mut |_, _| {}).is_err()
+    );
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+    let opts = crate::security::ExtractOptions {
+        keep_broken: true,
+        ..opts
+    };
+    let error = crate::security::extract(&archive, &dest, &opts, None, &cancel, &mut |_, _| {})
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unverified partial data saved separately"),
+        "{error}"
+    );
+    assert!(!dest.join("member.bin").exists());
+    let rows = fs::read_dir(&dest)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    let partial = rows[0].path().join("unverified-data.partial");
+    use std::os::unix::fs::PermissionsExt;
+    assert!(partial.metadata().unwrap().len() > 0);
+    assert_eq!(
+        partial.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(rows[0].path().join("README.txt").is_file());
+    assert_eq!(fs::read(&archive).unwrap(), damaged);
+}

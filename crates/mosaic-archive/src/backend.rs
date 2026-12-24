@@ -31,6 +31,7 @@ pub struct CreateOptions {
     pub method: Option<String>,
     pub threads: Option<u16>,
     pub solid: Option<bool>,
+    pub dictionary_bytes: Option<u64>,
     pub volume_bytes: Option<u64>,
     pub encrypt_names: bool,
     pub comment: Option<String>,
@@ -68,6 +69,8 @@ pub struct Catalog {
     pub total_size: Option<u64>,
     pub archive_size: u64,
     pub capabilities: Capabilities,
+    pub comment: Option<String>,
+    pub comment_lossy: bool,
 }
 pub enum Event<'a> {
     Entry(&'a Entry),
@@ -89,6 +92,9 @@ pub struct SyncPlan {
 }
 #[derive(Clone, Debug)]
 pub enum Change {
+    SetComment {
+        comment: String,
+    },
     Synchronize {
         sources: Vec<PathBuf>,
         confirmed: SyncPlan,
@@ -125,6 +131,15 @@ pub fn capabilities(f: Format) -> Capabilities {
         encrypt_names: ready && seven && f == Format::SevenZip,
         volumes: ready && f == Format::SevenZip,
     }
+}
+pub fn supports_dictionary(f: Format, method: Option<&str>) -> bool {
+    f == Format::SevenZip
+        && option_env!("MOSAIC_ARCHIVE_SEVENZIP") == Some("1")
+        && protocol::available()
+        && matches!(method, None | Some("lzma1" | "lzma2"))
+}
+pub fn supports_comment(f: Format) -> bool {
+    f == Format::Zip && protocol::available()
 }
 pub fn methods(f: Format) -> Vec<&'static str> {
     match f {

@@ -3,7 +3,7 @@ use mosaic_archive::backend::Catalog;
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 #[derive(Clone, Default)]
@@ -24,8 +24,37 @@ pub struct Item {
     pub encrypted: Option<bool>,
     pub comment: Option<String>,
     pub inferred: bool,
+    type_labels: [OnceLock<String>; 2],
+}
+// A minimal GTK/Nix environment may not include the shared MIME database.
+// This hint selects *artwork only*: it does not identify a format, change the
+// member type, or authorize any archive operation by its filename.
+fn archive_artwork_hint(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        ".zip", ".zipx", ".7z", ".rar", ".tar", ".tgz", ".tbz", ".tbz2", ".txz", ".gz", ".bz2",
+        ".xz", ".zst", ".lz4", ".cpio", ".cab", ".iso", ".deb", ".ar", ".lha", ".lzh", ".xar",
+        ".wim", ".arj", ".jar", ".apk",
+    ]
+    .iter()
+    .any(|suffix| name.ends_with(suffix))
+        || name.rsplit_once('.').is_some_and(|(stem, suffix)| {
+            stem.ends_with(".7z") && suffix.len() == 3 && suffix.bytes().all(|c| c.is_ascii_digit())
+        })
 }
 impl Item {
+    // The parent row is never an indexed archive member or a real filesystem entry.
+    pub fn parent_row() -> Arc<Self> {
+        Arc::new(Self {
+            name: "..".into(),
+            folder: true,
+            kind: "parent".into(),
+            ..Default::default()
+        })
+    }
+    pub fn is_parent(&self) -> bool {
+        self.kind == "parent" && self.id.is_none()
+    }
     pub fn ratio(&self) -> Option<f64> {
         self.size
             .filter(|v| *v != 0)
@@ -35,17 +64,80 @@ impl Item {
     pub fn icon(&self) -> gtk::gio::Icon {
         use gtk::prelude::*;
         if self.folder {
-            return gtk::gio::ThemedIcon::new("folder-symbolic").upcast();
+            return gtk::gio::ThemedIcon::from_names(&["mosaic-files-folder", "folder"]).upcast();
         }
         let (t, _) = gtk::gio::content_type_guess(Some(&self.name), None);
-        gtk::gio::content_type_get_symbolic_icon(&t)
+        if self.kind == "file" && self.mode.is_some_and(|m| m & 0o111 != 0) {
+            return gtk::gio::ThemedIcon::from_names(&[
+                "application-x-executable",
+                "mosaic-files-code",
+                "mosaic-files-file",
+            ])
+            .upcast();
+        }
+        if self.kind == "file"
+            && gtk::gio::content_type_is_unknown(&t)
+            && archive_artwork_hint(&self.name)
+        {
+            return gtk::gio::ThemedIcon::from_names(&[
+                "mosaic-files-archive",
+                "package-x-generic",
+                "application-x-generic",
+            ])
+            .upcast();
+        }
+        let icon = gtk::gio::content_type_get_icon(&t);
+        if let Some(themed) = icon.downcast_ref::<gtk::gio::ThemedIcon>() {
+            // Preserve a native regular MIME icon wherever the theme provides
+            // one. Resource names are the colored fallback, not another app's
+            // branding; don't mutate a potentially shared GIO icon object.
+            let mime = t.as_str();
+            let fallback = if mime.starts_with("image/") {
+                "mosaic-files-pictures"
+            } else if mime.starts_with("audio/") {
+                "mosaic-files-music"
+            } else if mime.starts_with("video/") {
+                "mosaic-files-videos"
+            } else if mime == "application/pdf" {
+                "mosaic-files-pdf"
+            } else if matches!(
+                mime,
+                "application/zip"
+                    | "application/x-7z-compressed"
+                    | "application/vnd.rar"
+                    | "application/x-rar"
+                    | "application/x-tar"
+                    | "application/gzip"
+                    | "application/x-gzip"
+                    | "application/x-bzip2"
+                    | "application/x-xz"
+                    | "application/zstd"
+            ) {
+                "mosaic-files-archive"
+            } else if mime.starts_with("text/") {
+                "mosaic-files-document"
+            } else {
+                "mosaic-files-file"
+            };
+            let names = themed.names();
+            let mut regular = names
+                .iter()
+                .map(|n| n.as_str())
+                .filter(|n| !n.ends_with("-symbolic"))
+                .collect::<Vec<_>>();
+            regular.push(fallback);
+            return gtk::gio::ThemedIcon::from_names(&regular).upcast();
+        }
+        icon
     }
-    pub fn kind_label(&self) -> String {
-        match self.kind.as_str() {
+    pub fn kind_label(&self) -> &str {
+        let ru = tr("ru", "en") == "ru";
+        self.type_labels[usize::from(ru)].get_or_init(|| match self.kind.as_str() {
+            "parent" => tr("На уровень выше", "Parent folder").into(),
             "directory" => tr("Папка", "Folder").into(),
             "file" => {
                 let (t, _) = gtk::gio::content_type_guess(Some(&self.name), None);
-                if tr("ru", "en") == "ru" {
+                if ru {
                     match t.as_str() {
                         "text/plain" => "Текстовый документ".into(),
                         "application/zip" => "Архив ZIP".into(),
@@ -61,7 +153,7 @@ impl Item {
             "symlink" => tr("Символическая ссылка", "Symbolic link").into(),
             "hardlink" => tr("Жёсткая ссылка", "Hard link").into(),
             _ => tr("Специальный объект", "Special entry").into(),
-        }
+        })
     }
 }
 #[derive(Default)]
@@ -157,6 +249,7 @@ impl Index {
                 encrypted: e.encrypted,
                 comment: e.comment,
                 inferred: false,
+                type_labels: Default::default(),
             };
             if folder {
                 dirs.insert(path.clone(), Some(row));
@@ -192,6 +285,7 @@ impl Index {
         out.finish();
         out
     }
+    #[cfg(test)]
     pub fn has_column(&self, k: &str) -> bool {
         let bit = match k {
             "size" => 0,
@@ -254,6 +348,7 @@ impl Index {
         let mut out = Self {
             directory: true,
             format: tr("Каталог", "Directory").into(),
+            unpacked: Some(0),
             ..Default::default()
         };
         for ent in std::fs::read_dir(path)? {
@@ -263,6 +358,9 @@ impl Index {
             };
             let m = e.path().symlink_metadata()?;
             let dir = m.is_dir();
+            if m.is_file() {
+                out.unpacked = out.unpacked.and_then(|total| total.checked_add(m.len()));
+            }
             if dir {
                 out.dirs += 1
             } else {
@@ -294,13 +392,18 @@ impl Index {
     }
     pub fn rows(&self, dir: &str, query: &str) -> Vec<Arc<Item>> {
         if query.trim().is_empty() {
-            return self
-                .children
-                .get(dir)
-                .into_iter()
-                .flatten()
-                .map(|&i| self.items[i].clone())
-                .collect();
+            let mut rows = Vec::new();
+            if !self.directory && !dir.is_empty() && self.is_dir(dir) {
+                rows.push(Item::parent_row());
+            }
+            rows.extend(
+                self.children
+                    .get(dir)
+                    .into_iter()
+                    .flatten()
+                    .map(|&i| self.items[i].clone()),
+            );
+            return rows;
         }
         let needle = query.to_lowercase();
         let prefix = format!("{dir}/");
@@ -319,28 +422,122 @@ impl Index {
             || self.items.iter().any(|e| e.folder && clean(&e.path) == p)
     }
 }
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Route {
+    pub file: PathBuf,
+    pub at: String,
+}
+impl Route {
+    pub fn root(file: PathBuf) -> Self {
+        Self {
+            file,
+            at: String::new(),
+        }
+    }
+    pub fn address(&self, directory: bool, nested_label: Option<&str>) -> String {
+        if directory {
+            self.file.display().to_string()
+        } else {
+            let root = nested_label
+                .map(str::to_owned)
+                .unwrap_or_else(|| self.file.display().to_string());
+            format!("{root}!/{}", self.at)
+        }
+    }
+}
+const HISTORY_LIMIT: usize = 32;
 #[derive(Default)]
 pub struct Nav {
+    // Member-relative location, retained for archive backend operations.
     pub at: String,
-    back: Vec<String>,
-    next: Vec<String>,
+    file: Option<PathBuf>,
+    back: Vec<Route>,
+    next: Vec<Route>,
+    visited: Vec<Route>,
 }
 impl Nav {
-    pub fn go(&mut self, p: String) {
-        if p != self.at {
-            self.back.push(std::mem::replace(&mut self.at, p));
+    pub fn attach(&mut self, file: PathBuf) {
+        if self.file.as_ref() != Some(&file) {
+            *self = Self {
+                file: Some(file),
+                ..Default::default()
+            };
+            if let Some(route) = self.route() {
+                self.remember(route);
+            }
+        }
+    }
+    pub fn route(&self) -> Option<Route> {
+        Some(Route {
+            file: self.file.clone()?,
+            at: self.at.clone(),
+        })
+    }
+    fn set(&mut self, route: Route) {
+        self.file = Some(route.file.clone());
+        self.at.clone_from(&route.at);
+        self.remember(route);
+    }
+    fn remember(&mut self, route: Route) {
+        self.visited.retain(|p| p != &route);
+        self.visited.insert(0, route);
+        self.visited.truncate(HISTORY_LIMIT);
+    }
+    fn push(stack: &mut Vec<Route>, route: Route) {
+        if stack.len() == HISTORY_LIMIT {
+            stack.remove(0);
+        }
+        stack.push(route);
+    }
+    pub fn go_to(&mut self, route: Route) {
+        if self.route().as_ref() != Some(&route) {
+            if let Some(old) = self.route() {
+                Self::push(&mut self.back, old);
+            }
+            self.set(route);
             self.next.clear();
+        }
+    }
+    pub fn go(&mut self, p: String) {
+        if let Some(file) = self.file.clone() {
+            self.go_to(Route { file, at: p });
         }
     }
     pub fn prev(&mut self) {
         if let Some(p) = self.back.pop() {
-            self.next.push(std::mem::replace(&mut self.at, p))
+            if let Some(old) = self.route() {
+                Self::push(&mut self.next, old);
+            }
+            self.set(p);
         }
     }
     pub fn forward(&mut self) {
         if let Some(p) = self.next.pop() {
-            self.back.push(std::mem::replace(&mut self.at, p))
+            if let Some(old) = self.route() {
+                Self::push(&mut self.back, old);
+            }
+            self.set(p);
         }
+    }
+    pub fn fallback_root(&mut self) {
+        let invalid = self.route();
+        self.visited.retain(|r| Some(r) != invalid.as_ref());
+        self.at.clear();
+        if let Some(route) = self.route() {
+            self.remember(route);
+        }
+    }
+    pub fn previous(&self) -> Option<&Route> {
+        self.back.last()
+    }
+    pub fn following(&self) -> Option<&Route> {
+        self.next.last()
+    }
+    pub fn history(&self) -> impl Iterator<Item = &Route> {
+        let current = self.route();
+        self.visited
+            .iter()
+            .filter(move |r| Some(*r) != current.as_ref())
     }
     pub fn can_back(&self) -> bool {
         !self.back.is_empty()
@@ -349,11 +546,106 @@ impl Nav {
         !self.next.is_empty()
     }
 }
+/// Normalize archive navigation without interpreting member names as host paths.
+pub fn archive_location(base: &str, path: &str) -> Option<String> {
+    let mut parts = if path.starts_with('/') {
+        Vec::new()
+    } else {
+        base.split('/')
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+    };
+    for p in path.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            p => parts.push(p),
+        }
+    }
+    Some(parts.join("/"))
+}
+fn local_route(path: PathBuf) -> Option<Route> {
+    if path.is_dir() {
+        // Directory navigation resolves dot and parent components. Archive-file
+        // paths preserve their final component for the backend's no-follow checks.
+        Some(Route::root(std::fs::canonicalize(path).ok()?))
+    } else if path.is_file() {
+        let parent = std::fs::canonicalize(path.parent()?).ok()?;
+        Some(Route::root(parent.join(path.file_name()?)))
+    } else {
+        None
+    }
+}
+/// Exact existing local paths win over the !/ display delimiter. For a virtual
+/// location only the archive's member path is normalized, never traversed on disk.
+pub fn resolve_address(
+    input: &str,
+    current: Option<&Route>,
+    directory: bool,
+    nested_label: Option<&str>,
+) -> Option<Route> {
+    if input.is_empty() {
+        return None;
+    }
+    // Pressing Enter on the displayed address must preserve its identity even
+    // when an unrelated real directory happens to contain the same !/ spelling.
+    if let Some(route) = current.filter(|r| r.address(directory, nested_label) == input) {
+        return Some(route.clone());
+    }
+    let path = PathBuf::from(input);
+    if path.is_absolute()
+        && let Some(route) = local_route(path.clone())
+    {
+        return Some(route);
+    }
+    if let Some(route) = current.filter(|_| !directory) {
+        let root = nested_label
+            .map(str::to_owned)
+            .unwrap_or_else(|| route.file.display().to_string());
+        if input == root {
+            return Some(Route::root(route.file.clone()));
+        }
+        if let Some(member) = input.strip_prefix(&format!("{root}!/")) {
+            return Some(Route {
+                file: route.file.clone(),
+                at: archive_location("", member)?,
+            });
+        }
+    }
+    // Search from the right so !/ in a real archive filename remains unambiguous.
+    for (offset, _) in input.rmatch_indices("!/") {
+        let file = PathBuf::from(&input[..offset]);
+        if file.is_absolute() && file.is_file() {
+            let mut route = local_route(file)?;
+            route.at = archive_location("", &input[offset + 2..])?;
+            return Some(route);
+        }
+    }
+    if path.is_absolute() {
+        return None;
+    }
+    if let Some(route) = current {
+        if directory {
+            local_route(route.file.join(path))
+        } else {
+            Some(Route {
+                file: route.file.clone(),
+                at: archive_location(&route.at, input)?,
+            })
+        }
+    } else {
+        local_route(std::env::current_dir().ok()?.join(path))
+    }
+}
 pub struct Source {
     pub file: PathBuf,
     pub label: String,
     pub depth: usize,
     pub temp: Option<tempfile::TempDir>,
+    pub parent_tab: Option<std::rc::Weak<super::shell::Tab>>,
+    pub parent_route: Option<Route>,
 }
 impl Source {
     pub fn plain(file: PathBuf) -> Self {
@@ -363,9 +655,11 @@ impl Source {
                 .unwrap_or(file.as_os_str())
                 .to_string_lossy()
                 .into(),
-            file,
+            file: std::path::absolute(&file).unwrap_or(file),
             depth: 0,
             temp: None,
+            parent_tab: None,
+            parent_route: None,
         }
     }
 }
@@ -427,6 +721,147 @@ mod tests {
         assert!(!ix.has_column("packed"));
         assert!(ix.has_column("size"));
         assert!(!ix.has_column("crc"));
+    }
+    #[test]
+    fn classic_internal_parent_is_navigation_only() {
+        let ix = Index::archive(Catalog {
+            entries: vec![Entry {
+                id: 12,
+                path: "src/main.rs".into(),
+                kind: "file".into(),
+                size: Some(12),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let rows = ix.rows("src", "");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].name, "..");
+        assert_eq!(rows[0].kind, "parent");
+        assert_eq!(rows[0].id, None);
+        assert_eq!(rows[0].size, None);
+        assert_eq!(rows[1].id, Some(12));
+        assert_eq!(ix.rows("src", "main").len(), 1);
+        assert_eq!((ix.files, ix.dirs, ix.items.len()), (1, 1, 2));
+    }
+    #[test]
+    fn classic_filesystem_data_size_is_only_real_direct_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("one"), b"abc").unwrap();
+        std::fs::create_dir(d.path().join("nested")).unwrap();
+        std::fs::write(d.path().join("nested/large"), [0; 120]).unwrap();
+        std::os::unix::fs::symlink("one", d.path().join("link")).unwrap();
+        let ix = Index::folder(d.path()).unwrap();
+        assert_eq!((ix.files, ix.dirs), (2, 1));
+        assert_eq!(ix.unpacked, Some(3));
+        assert_eq!(ix.bytes, None);
+    }
+    #[test]
+    fn classic_icons_use_colored_folder_and_regular_file_fallbacks() {
+        use gtk::prelude::*;
+        let folder = Item {
+            folder: true,
+            kind: "directory".into(),
+            ..Default::default()
+        };
+        let icon = folder.icon().downcast::<gtk::gio::ThemedIcon>().unwrap();
+        assert_eq!(icon.names()[0], "mosaic-files-folder");
+        let archive = Item {
+            name: "sample.zip".into(),
+            kind: "file".into(),
+            ..Default::default()
+        };
+        let icon = archive.icon().downcast::<gtk::gio::ThemedIcon>().unwrap();
+        assert!(
+            icon.names()
+                .iter()
+                .any(|n| n.as_str() == "mosaic-files-archive")
+        );
+        // A filename hint is only visual: compound/case-insensitive archive
+        // names are recognized while ordinary or deceptive suffixes are not.
+        for name in ["BACKUP.ZIP", "data.tar.gz", "part.7z.002", "archive.RAR"] {
+            assert!(archive_artwork_hint(name), "{name}");
+        }
+        for name in ["archive.zip.txt", "zip", "data.unknown", "part.7z.txt"] {
+            assert!(!archive_artwork_hint(name), "{name}");
+        }
+        let exec = Item {
+            name: "program".into(),
+            kind: "file".into(),
+            mode: Some(0o755),
+            ..Default::default()
+        };
+        assert_eq!(
+            exec.icon()
+                .downcast::<gtk::gio::ThemedIcon>()
+                .unwrap()
+                .names()[0],
+            "application-x-executable"
+        );
+    }
+    #[test]
+    fn classic_navigation_history_retains_source_and_member_path() {
+        let a = PathBuf::from("/fixture");
+        let b = a.join("archive.zip");
+        let mut nav = Nav::default();
+        nav.attach(a.clone());
+        nav.go_to(Route::root(b.clone()));
+        nav.go("data".into());
+        nav.prev();
+        assert_eq!(nav.route(), Some(Route::root(b.clone())));
+        nav.prev();
+        assert_eq!(nav.route(), Some(Route::root(a.clone())));
+        nav.forward();
+        nav.forward();
+        assert_eq!(
+            nav.route(),
+            Some(Route {
+                file: b,
+                at: "data".into()
+            })
+        );
+        nav.prev();
+        nav.go("another".into());
+        assert!(!nav.can_next());
+        for i in 0..100 {
+            nav.go(format!("d{i}"));
+        }
+        assert!(nav.history().count() < HISTORY_LIMIT);
+        assert_eq!(nav.back.len(), HISTORY_LIMIT);
+    }
+    #[test]
+    fn classic_address_distinguishes_filesystem_and_archive_members() {
+        let root = tempfile::tempdir().unwrap();
+        let d = root.path().join("real!");
+        std::fs::create_dir(&d).unwrap();
+        let file = d.join("archive.zip");
+        std::fs::write(&file, b"synthetic").unwrap();
+        let active = Route::root(file.clone());
+        assert_eq!(
+            resolve_address(file.to_str().unwrap(), Some(&active), false, None),
+            Some(Route::root(file.clone()))
+        );
+        let member = resolve_address(
+            &format!("{}!/a/b/../c", file.display()),
+            Some(&active),
+            false,
+            None,
+        )
+        .unwrap();
+        assert_eq!(member.at, "a/c");
+        assert_eq!(member.file, file);
+        assert!(resolve_address("../../escape", Some(&member), false, None).is_some());
+        assert!(resolve_address("../../../escape", Some(&member), false, None).is_none());
+        assert_eq!(
+            resolve_address(d.to_str().unwrap(), Some(&member), false, None),
+            Some(Route::root(d))
+        );
+        let nested = member.address(false, Some("outer › nested.zip"));
+        assert_eq!(nested, "outer › nested.zip!/a/c");
+        assert_eq!(
+            resolve_address(&nested, Some(&member), false, Some("outer › nested.zip")),
+            Some(member)
+        );
     }
     #[test]
     fn generation_is_not_needed_to_rebuild_a_hundred_thousand_virtual_rows() {

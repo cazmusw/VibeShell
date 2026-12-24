@@ -1,0 +1,18 @@
+/* Same structure and dimensions as Classic Light; neutral, not tinted. */
+:root {
+    --archive-bg: #242424;
+    --archive-list: #181818;
+    --archive-panel: #292929;
+    --archive-text: #F2F2F2;
+    --archive-secondary: #C9C9C9;
+    --archive-disabled: #999999;
+    --archive-divider: #525252;
+    --archive-control-line: #888888;
+    --archive-hover: #333D49;
+    --archive-hover-line: #819EBB;
+    --archive-pressed: #394B60;
+    --archive-select: #0056A6;
+    --archive-on-select: #FFFFFF;
+    --archive-focus: #B5DBFF;
+    --archive-danger: #FFA0A0;
+}
