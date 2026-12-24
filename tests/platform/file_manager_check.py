@@ -13,6 +13,7 @@ import time
 import tomllib
 import zipfile
 import zlib
+from files_index_cache import last_allocated
 
 
 def run(args, env, root, children, logs, ctl, wait, windows):
@@ -960,15 +961,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     counted_file = deep / "nested.txt"
     counted_file.write_bytes(b"y" * 221)
     (measured / "outside").symlink_to(notes, target_is_directory=True)
-    size_cache = Path(files_env["XDG_CACHE_HOME"]) / "mosaic-files/folder-sizes.json"
-
     def cached_folder_bytes():
-        if not size_cache.exists():
-            return None
-        for record in json.loads(size_cache.read_text())["entries"]:
-            if bytes(record["path"]) == os.fsencode(measured):
-                return record["bytes"]
-        return None
+        return last_allocated(files_env["XDG_CACHE_HOME"], measured)
 
     open_folder(size_fixture)
     def disk_usage():

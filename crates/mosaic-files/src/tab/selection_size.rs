@@ -7,6 +7,7 @@ pub(super) struct SelectionSize {
     unknown: u64,
     bytes: u64,
     approximate: bool,
+    overflow: bool,
 }
 impl SelectionSize {
     // All values come from the list model / async folder-size service. No stat
@@ -22,13 +23,18 @@ impl SelectionSize {
                 let entry = row.borrow::<FileEntry>();
                 let size = entry.size.or_else(|| {
                     let folder = entry.folder_size.as_ref()?;
-                    out.approximate |= folder.text().starts_with('≈');
-                    folder.bytes()
+                    let bytes = folder.bytes();
+                    out.approximate |= bytes.is_some() && folder.approximate();
+                    bytes
                 });
                 match size {
                     Some(bytes) => {
                         out.known += 1;
-                        out.bytes = out.bytes.saturating_add(bytes);
+                        if let Some(total) = out.bytes.checked_add(bytes) {
+                            out.bytes = total;
+                        } else {
+                            out.overflow = true;
+                        }
                     }
                     None => out.unknown += 1,
                 }
@@ -37,6 +43,9 @@ impl SelectionSize {
         out
     }
     pub(super) fn label(&self) -> Option<String> {
+        if self.overflow {
+            return Some(tr("Размер превышает предел").to_owned());
+        }
         if self.known == 0 {
             return (self.unknown > 0).then(|| tr("Нет данных о размере").to_owned());
         }

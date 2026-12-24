@@ -20,6 +20,11 @@ def sandbox_for(root, binary, with_search):
         "--dir", "/tmp", "--bind", str(root), str(root),
         "--ro-bind", str(binary), "/dev/mosaic-fixture-files", "--chdir", "/",
     ]
+    # The independent indexer is a sibling of the actual Files executable.
+    # Bind just this binary, not its parent directory or any user filesystem.
+    daemon = binary.with_name("mosaic-folder-index")
+    if daemon.is_file():
+        argv.extend(("--ro-bind", str(daemon), "/dev/mosaic-folder-index"))
     if with_search:
         outside = root.parent / (root.name + "-outside")
         outside.mkdir(mode=0o700)

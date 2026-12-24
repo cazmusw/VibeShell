@@ -1,6 +1,42 @@
 use crate::locale::tr;
 use gtk::{gio, glib, prelude::*};
 
+/// Presentation state, deliberately independent of the localized string and
+/// of the last coherent logical/allocated totals. The availability/status
+/// survives source notifications even though the numeric key does not change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SizeCompleteness {
+    #[default]
+    Unknown,
+    Partial,
+    Complete,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SizeWork {
+    #[default]
+    Idle,
+    Queued,
+    Scanning,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SizeReason {
+    Permission,
+    Virtual,
+    Unwatched,
+    Overflow,
+    Disconnected,
+    Changed,
+    Limit,
+    Other,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SizeState {
+    pub verified: bool,
+    pub completeness: SizeCompleteness,
+    pub work: SizeWork,
+    pub reason: Option<SizeReason>,
+}
+
 mod size_object {
     use gtk::glib::{self, subclass::prelude::*};
     use gtk::prelude::*;
@@ -11,7 +47,14 @@ mod size_object {
     pub struct FolderSize {
         #[property(get, set)]
         text: RefCell<String>,
+        #[property(get, set)]
+        status: RefCell<String>,
+        #[property(get, set)]
+        description: RefCell<String>,
         pub(super) bytes: Cell<Option<u64>>,
+        pub(super) state: Cell<super::SizeState>,
+        pub(super) allocated: Cell<Option<u64>>,
+        pub(super) sort_bytes: Cell<Option<u64>>,
     }
 
     #[glib::object_subclass]
@@ -29,8 +72,12 @@ glib::wrapper! {
 }
 
 impl FolderSize {
-    fn pending() -> Self {
-        glib::Object::builder().property("text", "…").build()
+    pub(crate) fn pending() -> Self {
+        glib::Object::builder()
+            .property("text", "—")
+            .property("status", "…")
+            .property("description", tr("Нет данных о размере"))
+            .build()
     }
 
     pub fn bytes(&self) -> Option<u64> {
@@ -38,14 +85,55 @@ impl FolderSize {
         self.imp().bytes.get()
     }
 
+    pub fn approximate(&self) -> bool {
+        use glib::subclass::prelude::ObjectSubclassIsExt;
+        !self.imp().state.get().verified
+    }
+
+    pub fn sort_bytes(&self) -> Option<u64> {
+        use glib::subclass::prelude::ObjectSubclassIsExt;
+        self.imp().sort_bytes.get()
+    }
+
+    pub fn commit_sort_key(&self) -> bool {
+        use glib::subclass::prelude::ObjectSubclassIsExt;
+        self.imp().sort_bytes.replace(self.bytes()) != self.bytes()
+    }
+
+    pub fn allocated(&self) -> Option<u64> {
+        use glib::subclass::prelude::ObjectSubclassIsExt;
+        self.imp().allocated.get()
+    }
+
+    pub fn remember_allocated(&self, allocated: u64) {
+        use glib::subclass::prelude::ObjectSubclassIsExt;
+        self.imp().allocated.set(Some(allocated));
+    }
+
+    pub fn describe(&self, state: SizeState, indicator: &str, description: &str) -> bool {
+        use glib::subclass::prelude::ObjectSubclassIsExt;
+        let mut changed = self.imp().state.replace(state) != state;
+        if self.status() != indicator {
+            changed = true;
+            self.set_status(indicator);
+        }
+        if self.description() != description {
+            changed = true;
+            self.set_description(description);
+        }
+        changed
+    }
+
     pub fn update(&self, bytes: Option<u64>, text: &str) -> bool {
         use glib::subclass::prelude::ObjectSubclassIsExt;
-        let changed = self.imp().bytes.replace(bytes) != bytes;
-        let label_changed = self.text() != text;
-        if label_changed {
+        // An unavailable or partially scanned result cannot revoke a previously
+        // committed numeric value. Only a new coherent total changes the key.
+        let Some(bytes) = bytes else { return false };
+        let changed = self.imp().bytes.replace(Some(bytes)) != Some(bytes);
+        if self.text() != text {
             self.set_text(text);
         }
-        changed || label_changed
+        changed
     }
 }
 
@@ -200,6 +288,87 @@ pub fn resolve_location(text: &str, directory: &gio::File) -> gio::File {
 #[cfg(test)]
 mod tests {
     use super::permission_label;
+
+    #[test]
+    fn known_size_remains_visible_during_background_revalidation() {
+        let size = super::FolderSize::pending();
+        assert!(size.update(Some(8192), "8.2 kB"));
+        size.update(None, "Меняется");
+        assert_eq!(size.bytes(), Some(8192));
+        assert_eq!(size.text(), "8.2 kB");
+        size.describe(
+            super::SizeState {
+                completeness: super::SizeCompleteness::Partial,
+                work: super::SizeWork::Scanning,
+                reason: Some(super::SizeReason::Changed),
+                ..Default::default()
+            },
+            "≈",
+            "Предварительный размер",
+        );
+        assert!(size.approximate());
+        assert_eq!(size.bytes(), Some(8192));
+        assert_eq!(size.status(), "≈");
+        assert_eq!(size.description(), "Предварительный размер");
+        assert!(!size.update(Some(8192), "8.2 kB"));
+        assert!(size.update(Some(16384), "16.4 kB"));
+        assert_eq!(size.bytes(), Some(16384));
+        assert_eq!(size.sort_bytes(), None);
+        assert!(size.commit_sort_key());
+        assert_eq!(size.sort_bytes(), Some(16384));
+        assert!(!size.commit_sort_key());
+        size.remember_allocated(4096);
+        assert_eq!(size.allocated(), Some(4096));
+    }
+
+    #[test]
+    fn typed_states_are_independent_of_placeholder_and_numeric_value() {
+        use super::{SizeCompleteness, SizeReason, SizeState, SizeWork};
+        let size = super::FolderSize::pending();
+        size.update(Some(24), "24 B");
+        for completeness in [
+            SizeCompleteness::Unknown,
+            SizeCompleteness::Partial,
+            SizeCompleteness::Complete,
+        ] {
+            for work in [SizeWork::Idle, SizeWork::Queued, SizeWork::Scanning] {
+                for reason in [
+                    SizeReason::Permission,
+                    SizeReason::Virtual,
+                    SizeReason::Unwatched,
+                    SizeReason::Overflow,
+                    SizeReason::Disconnected,
+                    SizeReason::Changed,
+                    SizeReason::Limit,
+                    SizeReason::Other,
+                ] {
+                    size.describe(
+                        SizeState {
+                            verified: false,
+                            completeness,
+                            work,
+                            reason: Some(reason),
+                        },
+                        "≈",
+                        "stale",
+                    );
+                    assert!(size.approximate());
+                    assert_eq!(size.bytes(), Some(24));
+                }
+            }
+        }
+        size.describe(
+            SizeState {
+                verified: true,
+                completeness: SizeCompleteness::Complete,
+                work: SizeWork::Idle,
+                reason: None,
+            },
+            "",
+            "current",
+        );
+        assert!(!size.approximate());
+    }
 
     #[test]
     fn attributes_render_unix_permissions_without_file_type_bits() {

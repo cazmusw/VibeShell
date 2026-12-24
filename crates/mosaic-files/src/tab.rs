@@ -2,7 +2,7 @@ use crate::address::AddressBar;
 use crate::filesystem::{self, FileEntry, display_location, resolve_location};
 use crate::locale::tr;
 use crate::transfer::{self, Batch, Kind, TransferError};
-use crate::{Browser, admin, archives, folder_sizes, photos, properties, system_search, templates};
+use crate::{Browser, admin, archives, photos, properties, system_search, templates};
 use glib::translate::IntoGlib;
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use mosaic_core::files::navigation::{History, Navigation};
@@ -110,6 +110,13 @@ pub struct Tab {
     selection: gtk::MultiSelection,
     size_sorter: gtk::CustomSorter,
     resort_pending: Cell<bool>,
+    folder_roster: RefCell<Rc<HashMap<PathBuf, filesystem::FolderSize>>>,
+    open_size_paths: RefCell<Vec<PathBuf>>,
+    pending_size_keys: RefCell<HashMap<PathBuf, filesystem::FolderSize>>,
+    size_epoch: Cell<u64>,
+    size_status_dirty: Cell<bool>,
+    visible_folders: RefCell<HashMap<usize, PathBuf>>,
+    priority_pending: Cell<bool>,
 }
 
 impl Drop for Tab {

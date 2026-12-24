@@ -146,3 +146,14 @@
 Показать все результаты	Show all results
 В этой папке совпадений нет	No matches in this folder
 Ctrl+F · Поиск по системе при вводе. Enter — все результаты.	Ctrl+F · Search the system as you type. Press Enter for all results.
+Выделенные блоки	Allocated blocks
+Размер актуален	Size up to date
+Предварительный размер	Last known size (stale)
+Неполное измерение	Incomplete measurement
+Индексирование	Indexing
+Недостаточно прав	Permission denied
+Нет наблюдения за изменениями	Change watching unavailable
+Потеря событий файловой системы	Filesystem events lost
+Индексатор недоступен	Indexer unavailable
+Ограничение ресурсов индексатора	Indexer resource limit
+Размер превышает предел	Size exceeds numeric limit

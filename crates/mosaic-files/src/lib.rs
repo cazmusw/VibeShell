@@ -23,3 +23,6 @@ pub mod files_locale;
 pub mod trash;
 #[cfg(feature = "file-ui")]
 pub mod windows_launch;
+
+#[cfg(feature = "indexer")]
+pub mod folder_index;

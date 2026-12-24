@@ -12,6 +12,7 @@ import shutil
 import subprocess as sp
 import time
 from gi.repository import Atspi, Gio, GLib
+from files_index_cache import last_allocated
 
 
 def verify(b, root, launch, wait, walk, find, owner):
@@ -268,13 +269,8 @@ def verify(b, root, launch, wait, walk, find, owner):
     file.write_bytes(b"a" * 100)
     command(b / "mosaic-files", parent)
     node = wait(lambda: find("Indexed folder"), "visible test folder")
-    cache = root / "cache/mosaic-files/folder-sizes.json"
-
     def cached():
-        if cache.exists():
-            for record in json.loads(cache.read_text())["entries"]:
-                if bytes(record["path"]) == os.fsencode(indexed):
-                    return record["bytes"]
+        return last_allocated(root / "cache", indexed)
 
     def allocated():
         return sum(x.lstat().st_blocks * 512 for x in (indexed, *indexed.rglob("*")))

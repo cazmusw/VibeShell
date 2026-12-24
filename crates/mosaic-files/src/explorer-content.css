@@ -61,3 +61,7 @@
    spacing increase, independent of entry type or hover/selection state. */
 .mosaic-files .files-grid .files-compact-row { padding-top: 2px; padding-bottom: 2px; }
 .mosaic-files .files-grid .files-ordinary-row { padding-top: 1px; padding-bottom: 1px; }
+
+/* The state glyph occupies the same slot for every row, including files and
+   verified sizes; updates cannot resize cells or alter row spacing. */
+.mosaic-files .files-size-state { font-variant-numeric: tabular-nums; min-width: 1.3em; }

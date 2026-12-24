@@ -26,14 +26,7 @@ impl Tab {
         match command {
             Command::Back => self.navigate(Navigation::Back),
             Command::Forward => self.navigate(Navigation::Forward),
-            Command::Refresh => {
-                if let Some(browser) = self.active_browser() {
-                    browser
-                        .folder_sizes
-                        .verify_children(self.directory().path());
-                }
-                self.navigate(Navigation::Reload);
-            }
+            Command::Refresh => self.navigate(Navigation::Reload),
             Command::Up if self.virtual_page().is_none() => {
                 if let Some(parent) = self.directory().parent() {
                     self.open_directory(parent);
@@ -49,7 +42,7 @@ impl Tab {
                     self.search.emit_by_name::<()>("search-changed", &[]);
                 }
                 self.update_filter();
-                self.schedule_folder_sizes();
+                self.schedule_folder_priorities();
             }
             Command::Properties | Command::CopyPath => {
                 let selection = self.selection.selection();

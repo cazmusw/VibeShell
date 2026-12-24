@@ -24,8 +24,13 @@ parser.add_argument("--narrow-light", action="store_true", help="430px light lay
 parser.add_argument("--system-search", action="store_true", help="check the live system search on a synthetic mount")
 parser.add_argument("--crumb-layout", action="store_true", help="private root, long breadcrumb and icon alignment regression")
 parser.add_argument("--layout-hidpi", action="store_true", help="run the breadcrumb regression on a 2x monitor")
+parser.add_argument("--folder-index", action="store_true", help="real size index service, stable GTK rows and sort regression")
+parser.add_argument("--folder-index-english", action="store_true", help="run real index GUI in English")
+parser.add_argument("--folder-index-hz", type=int, choices=(60,120), help="opt-in actual GTK interval profiling at a configured refresh rate")
 args = parser.parse_args()
 assert not args.layout_hidpi or (args.crumb_layout and not args.narrow_light)
+assert not args.folder_index_english or args.folder_index
+assert not args.folder_index_hz or args.folder_index
 out, binary = args.out.resolve(), args.binary.resolve()
 assert out.is_dir() and binary.is_file() and os.getuid() != 0
 root = Path(tempfile.mkdtemp(prefix="mosaic-files-ui-", dir=out))
@@ -43,6 +48,11 @@ pinned = home / "Pinned fixture"
 pinned.mkdir()
 (root / "config/mosaic-files").mkdir()
 (root / "config/mosaic-files/bookmarks.toml").write_text(f'folders=["{pinned}"]\n')
+if args.folder_index:
+    from files_folder_index_ui import create_fixture
+    create_fixture(folder)
+    if args.folder_index_english:
+        (root / "config/mosaic-files/language").write_text("en")
 when = datetime.now(timezone.utc).isoformat()
 (root / "share/recently-used.xbel").write_text(
     f'<xbel version="1.0" xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" '
@@ -97,6 +107,8 @@ env = dict(
     GTK_USE_PORTAL="0",
     GSETTINGS_BACKEND="memory",
 )
+if args.folder_index_hz:
+    env["MOSAIC_FILES_INDEX_PROFILE_HZ"] = str(args.folder_index_hz)
 files_command = files_system_search.sandbox_for(root, binary, args.system_search)
 children = []
 logs = []
@@ -199,6 +211,9 @@ try:
     spawn([tool("at-spi2-registryd", "*-at-spi2-core-*/libexec/at-spi2-registryd")], "registry")
     spawn(["labwc", "-C", str(root / "labwc")], "labwc")
     wait(lambda: (root / "runtime/wayland-0").is_socket())
+    if args.folder_index_hz:
+        subprocess.run([tool("wlr-randr", "*-wlr-randr-*/bin/wlr-randr"), "--output", "HEADLESS-1", "--custom-mode", f"1068x900@{args.folder_index_hz}Hz"], env=env, check=True, timeout=5)
+        print(subprocess.check_output([tool("wlr-randr", "*-wlr-randr-*/bin/wlr-randr")],env=env,text=True,timeout=5),flush=True)
     if args.narrow_light:
         subprocess.run([tool("wlr-randr", "*-wlr-randr-*/bin/wlr-randr"), "--output",
                         "HEADLESS-1", "--custom-mode", "430x700@60Hz"], env=env, check=True, timeout=5)
@@ -208,7 +223,7 @@ try:
                        env=env, check=True, timeout=5)
     keyboard = tool("wtype", "*-wtype-*/bin/wtype")
     spawn([keyboard, "-s", "180000"], "keyboard")
-    spawn([*files_command, *([str(folder)] if args.system_search else [])], "files")
+    spawn([*files_command, *([str(folder)] if args.system_search or args.folder_index else [])], "files")
     wait(
         lambda: (
             (home / "Desktop").is_dir()
@@ -245,6 +260,16 @@ try:
     if args.crumb_layout:
         from files_crumb_layout import check
         check(folder, files_command, env, snapshot, rect, wait, activate, capture, screen)
+        raise SystemExit(0)
+
+    if args.folder_index:
+        from files_folder_index_ui import check
+        pointer = str(args.pointer.resolve()) if args.pointer else tool("mosaic-pointer-fixture", "*mosaic-pointer-fixture*/bin/mosaic-pointer-fixture")
+        width, height, _ = screen()
+        proc = spawn([pointer, str(2 * width), str(2 * height)], "pointer", pipe=True)
+        check(folder, root, files_command, keyboard, env, snapshot, rect, at, wait, activate, capture, proc, args.folder_index_english)
+        if args.folder_index_hz:
+            time.sleep(2.4)  # enough mapped GTK ticks, not UI polling
         raise SystemExit(0)
 
     if args.system_search:

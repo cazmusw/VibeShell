@@ -80,6 +80,7 @@ pkgs.rustPlatform.buildRustPackage {
     test -x $out/bin/mosaic-services
     test -x $out/bin/shellctl
     test -x $out/bin/mosaic-files
+    test -x $out/bin/mosaic-folder-index
     test -x $out/bin/mosaic-task-manager
     test -x $out/bin/mosaic-share-picker
   '';

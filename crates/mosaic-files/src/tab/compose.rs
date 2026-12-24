@@ -216,11 +216,23 @@ impl Tab {
             selection,
             size_sorter,
             resort_pending: Cell::new(false),
+            folder_roster: RefCell::default(),
+            open_size_paths: RefCell::default(),
+            pending_size_keys: RefCell::default(),
+            size_epoch: Cell::new(0),
+            size_status_dirty: Cell::new(false),
+            visible_folders: RefCell::default(),
+            priority_pending: Cell::new(false),
         });
         *item_context.borrow_mut() = Rc::downgrade(&tab);
         crate::commands::install_filter(&filter_menu, Rc::downgrade(&tab));
         crate::commands::install_view(&view, Rc::downgrade(&tab));
         tab.connect(&list, &grid);
+        let weak = Rc::downgrade(&tab);
+        crate::folder_sizes::attach_profile(&tab.page, move || {
+            weak.upgrade()
+                .is_some_and(|tab| tab.active_browser().is_some())
+        });
         tab.sync_address();
         tab.clipboard.tabs.borrow_mut().push(Rc::downgrade(&tab));
         tab.update_filter();
