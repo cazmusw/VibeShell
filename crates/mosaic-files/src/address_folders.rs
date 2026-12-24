@@ -52,6 +52,22 @@ fn note(text: &str) -> gtk::Label {
     label
 }
 
+// With GtkPolicyType::Never the scrolled window follows the minimum width of
+// its child, not min-content-width. An ellipsized label's minimum is just an
+// ellipsis; after the loading row is removed that can collapse the whole menu.
+// Give the actual content a readable minimum and bound its natural width via
+// each label's max-width-chars. Both breadcrumb menus use the same contract.
+fn folder_scroll(rows: &gtk::Box) -> gtk::ScrolledWindow {
+    rows.set_size_request(192, -1);
+    gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_width(true)
+        .propagate_natural_height(true)
+        .max_content_height(320)
+        .child(rows)
+        .build()
+}
+
 pub(super) fn button(
     directory: &gio::File,
     hidden: Rc<Cell<bool>>,
@@ -89,13 +105,7 @@ pub(super) fn button(
         rows.add_css_class("files-crumb-list");
         let status = note(tr("Загрузка…"));
         rows.append(&status);
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(320)
-            .min_content_width(170)
-            .child(&rows)
-            .build();
+        let scroll = folder_scroll(&rows);
         popup.set_child(Some(&scroll));
         let weak = popup.downgrade();
         let directory = directory.clone();
@@ -201,13 +211,7 @@ pub(super) fn ancestors(
             });
             rows.append(&item);
         }
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(320)
-            .min_content_width(170)
-            .child(&rows)
-            .build();
+        let scroll = folder_scroll(&rows);
         popup.set_child(Some(&scroll));
     });
     button

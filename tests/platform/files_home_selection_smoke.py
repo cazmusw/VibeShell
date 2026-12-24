@@ -22,7 +22,10 @@ parser.add_argument("binary", type=Path)
 parser.add_argument("pointer", type=Path, nargs="?")
 parser.add_argument("--narrow-light", action="store_true", help="430px light layout and compact table check")
 parser.add_argument("--system-search", action="store_true", help="check the live system search on a synthetic mount")
+parser.add_argument("--crumb-layout", action="store_true", help="private root, long breadcrumb and icon alignment regression")
+parser.add_argument("--layout-hidpi", action="store_true", help="run the breadcrumb regression on a 2x monitor")
 args = parser.parse_args()
+assert not args.layout_hidpi or (args.crumb_layout and not args.narrow_light)
 out, binary = args.out.resolve(), args.binary.resolve()
 assert out.is_dir() and binary.is_file() and os.getuid() != 0
 root = Path(tempfile.mkdtemp(prefix="mosaic-files-ui-", dir=out))
@@ -199,6 +202,10 @@ try:
     if args.narrow_light:
         subprocess.run([tool("wlr-randr", "*-wlr-randr-*/bin/wlr-randr"), "--output",
                         "HEADLESS-1", "--custom-mode", "430x700@60Hz"], env=env, check=True, timeout=5)
+    if args.layout_hidpi:
+        subprocess.run([tool("wlr-randr", "*-wlr-randr-*/bin/wlr-randr"), "--output",
+                        "HEADLESS-1", "--custom-mode", "2136x1800@60Hz", "--scale", "2"],
+                       env=env, check=True, timeout=5)
     keyboard = tool("wtype", "*-wtype-*/bin/wtype")
     spawn([keyboard, "-s", "180000"], "keyboard")
     spawn([*files_command, *([str(folder)] if args.system_search else [])], "files")
@@ -234,6 +241,11 @@ try:
                                  "--object-path", path, "--method", "org.a11y.atspi.Action.DoAction", "0"],
                                 env=env, text=True, capture_output=True, check=True, timeout=5)
         assert "true" in result.stdout, result.stdout
+
+    if args.crumb_layout:
+        from files_crumb_layout import check
+        check(folder, files_command, env, snapshot, rect, wait, activate, capture, screen)
+        raise SystemExit(0)
 
     if args.system_search:
         files_system_search.check(snapshot, at, activate, wait, keyboard, env)
@@ -293,7 +305,7 @@ try:
     boxes = [rect(p) for p in rows]
     print("row boxes:", boxes, flush=True)
     # Same fixture, GTK version, default text scale and font as pre-bc120585:
-    # those 26px rows must not become a 42px invitation to right-click.
+    # those compact rows must not become a 42px invitation to right-click.
     assert all(w > 400 for x, y, w, h in boxes)
     selected = lambda i: bool(at(rows[i], "Accessible.GetState")[0] & (1 << 23))
     width, height, _ = screen()
@@ -399,8 +411,8 @@ try:
     move(x + w // 2, boxes[-1][1] + h + 24)
     down()
     up()
-    assert [r[3] for r in boxes] == [26] * len(rows), boxes
-    print("PASS secondary button: outer/right, left, cell padding and name; exact targets, background menu, historical 26px rows.", flush=True)
+    assert [r[3] for r in boxes] == [28] * len(rows), boxes
+    print("PASS secondary button: outer/right, left, cell padding and name; exact targets, background menu, stable 28px rows.", flush=True)
     # Far edge, 3 pixels below the top, far away from text/icons.
     move(x + w - 4, y + 3)
     down()

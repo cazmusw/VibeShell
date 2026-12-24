@@ -46,18 +46,10 @@ impl ViewMode {
             Self::Small | Self::Medium | Self::Large | Self::ExtraLarge
         )
     }
+    /// One centered, exact native hicolor rendition per presentation. A file
+    /// and a folder share the same canvas even when their silhouettes differ;
+    /// the name column and the tile's label never move on item rebinding.
     pub(super) const fn icon_size(self) -> i32 {
-        match self {
-            Self::Details | Self::Compact => 16,
-            Self::List | Self::Small => 24,
-            Self::Medium => 48,
-            Self::Large => 76,
-            Self::ExtraLarge => 112,
-        }
-    }
-    /// Use native hicolor sizes so GTK can pick an exact raster on either scale.
-    /// Cap extra-large folders at the largest rendition; never upscale thumbnails.
-    pub(super) const fn folder_icon_size(self) -> i32 {
         match self {
             Self::Details | Self::Compact => 22,
             Self::List | Self::Small => 32,

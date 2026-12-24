@@ -81,6 +81,13 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
         let icon = gtk::Image::builder()
             .accessible_role(gtk::AccessibleRole::Presentation)
             .build();
+        let side = mode.icon_size();
+        icon.set_pixel_size(side);
+        icon.set_size_request(side, side);
+        icon.set_valign(gtk::Align::Center);
+        if tile {
+            icon.set_halign(gtk::Align::Center);
+        }
         let name = gtk::Label::new(None);
         let row = if tile {
             name.set_width_chars(mode.label_width());
@@ -134,15 +141,8 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
         };
         let entry = data.borrow::<FileEntry>();
         if let Some(icon) = row.first_child().and_downcast::<gtk::Image>() {
-            // GtkListItem recycles the same widgets for folders and regular files.
-            // Reset both the image size and the row class on every bind.
-            if entry.is_directory {
-                row.add_css_class("files-folder-row");
-                icon.set_pixel_size(mode.folder_icon_size());
-            } else {
-                row.remove_css_class("files-folder-row");
-                icon.set_pixel_size(mode.icon_size());
-            }
+            // The factory owns one native-size icon slot for all recycled
+            // entries. Only the image content changes between bindings.
             if let Some(source) = &entry.icon {
                 icon.set_from_gicon(source);
             } else if entry.is_directory {

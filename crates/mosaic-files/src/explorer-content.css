@@ -1,15 +1,9 @@
-/* Keep the native 26px default row (24px inside its two 1px borders).
+/* A slight 2px increase over the old 26px default row.
    The Segoe/Noto line box is taller than the old font: reserve a small cell
    inset and allow GTK to grow the row at large user font sizes. */
-.mosaic-files .files-list > listview > row { min-height: 24px; }
+.mosaic-files .files-list > listview > row { min-height: 26px; }
 .mosaic-files .files-list > listview > row > cell {
     padding: 2px var(--files-s2);
-}
-/* A 22px folder fits the name cell without increasing the 26px row.
-   Keep the other columns' text insets, even for large user fonts. */
-.mosaic-files .files-list > listview > row > cell:first-child {
-    padding-top: 1px;
-    padding-bottom: 1px;
 }
 .mosaic-files .files-list > header button {
     min-height: 28px;
@@ -63,11 +57,7 @@
     border-spacing: 0;
 }
 
-/* Reuse the original compact/list row instead of adding icon height on top.
-   Regular-file rows (including thumbnail previews) keep their old padding. */
-.mosaic-files .files-grid .files-compact-row.files-folder-row,
-.mosaic-files .files-grid .files-ordinary-row.files-folder-row {
-    padding-top: 0;
-    padding-bottom: 0;
-}
-.mosaic-files .files-grid .files-compact-row.files-folder-row { min-height: 23px; }
+/* Equal image canvases for files and folders: give each row the same slight
+   spacing increase, independent of entry type or hover/selection state. */
+.mosaic-files .files-grid .files-compact-row { padding-top: 2px; padding-bottom: 2px; }
+.mosaic-files .files-grid .files-ordinary-row { padding-top: 1px; padding-bottom: 1px; }
