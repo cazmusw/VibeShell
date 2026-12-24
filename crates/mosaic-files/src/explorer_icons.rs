@@ -34,7 +34,9 @@ artwork! {
     File => "file", Text => "text", Document => "document", Pdf => "pdf", Sheet => "sheet", Slides => "slides",
     Archive => "archive", Code => "code", Pin => "pin",
     Projects => "projects", Fonts => "fonts", Games => "games", Books => "books",
-    Compressed => "compressed", Settings => "settings",
+    Compressed => "compressed", Settings => "settings", Temporary => "temporary", Git => "git",
+    Cache => "cache", Binaries => "binaries", Build => "build", Tests => "tests",
+    Packages => "packages", Logs => "logs",
 }
 impl Art {
     fn icon(self) -> gio::Icon {
@@ -104,6 +106,14 @@ fn folder_by_name(name: &str) -> Option<Art> {
         "games" | "игры" | "steamapps" => Games,
         "books" | "ebooks" | "книги" => Books,
         "archives" | "архивы" | "backups" | "резервные копии" => Compressed,
+        "tmp" | "temp" | ".tmp" => Temporary,
+        ".git" | "git" => Git,
+        ".cache" | "cache" | "caches" | "__pycache__" => Cache,
+        "bin" | "sbin" => Binaries,
+        "build" | "dist" | "target" => Build,
+        "test" | "tests" | "spec" | "specs" | "__tests__" => Tests,
+        "vendor" | "node_modules" | "packages" | "deps" => Packages,
+        "log" | "logs" => Logs,
         ".config" | "config" | "configs" | "настройки" => Settings,
         _ => return None,
     })
@@ -234,7 +244,7 @@ mod tests {
         let bytes = glib::Bytes::from_static(include_bytes!("explorer_icons/artwork.gresource"));
         let resource = gio::Resource::from_data(&bytes).unwrap();
         for art in Art::ALL {
-            for side in [16u32, 24, 32, 48, 64, 96, 128] {
+            for side in [16u32, 22, 24, 32, 48, 64, 96, 128] {
                 for (scale, suffix) in [(1, ""), (2, "@2")] {
                     let path = format!(
                         "/org/mosaic/Files/artwork/{side}x{side}{suffix}/places/{}.png",
@@ -264,6 +274,16 @@ mod tests {
         let decorated: gio::Icon = gio::EmblemedIcon::new(&custom, Some(&emblem)).upcast();
         assert_eq!(
             file_gicon("fonts", true, None, Some(decorated.clone())),
+            decorated
+        );
+        let xdg: gio::Icon = gio::ThemedIcon::new("folder-download").upcast();
+        assert_eq!(
+            file_gicon("tmp", true, None, Some(xdg)),
+            Art::Downloads.icon()
+        );
+        assert_eq!(file_gicon(".git", true, None, Some(custom.clone())), custom);
+        assert_eq!(
+            file_gicon("bin", true, None, Some(decorated.clone())),
             decorated
         );
         assert!(folder_by_name("not-a-project").is_none());

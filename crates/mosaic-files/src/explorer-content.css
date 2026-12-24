@@ -5,6 +5,12 @@
 .mosaic-files .files-list > listview > row > cell {
     padding: 2px var(--files-s2);
 }
+/* A 22px folder fits the name cell without increasing the 26px row.
+   Keep the other columns' text insets, even for large user fonts. */
+.mosaic-files .files-list > listview > row > cell:first-child {
+    padding-top: 1px;
+    padding-bottom: 1px;
+}
 .mosaic-files .files-list > header button {
     min-height: 28px;
     font-weight: normal;
@@ -56,3 +62,12 @@
     margin: 0;
     border-spacing: 0;
 }
+
+/* Reuse the original compact/list row instead of adding icon height on top.
+   Regular-file rows (including thumbnail previews) keep their old padding. */
+.mosaic-files .files-grid .files-compact-row.files-folder-row,
+.mosaic-files .files-grid .files-ordinary-row.files-folder-row {
+    padding-top: 0;
+    padding-bottom: 0;
+}
+.mosaic-files .files-grid .files-compact-row.files-folder-row { min-height: 23px; }

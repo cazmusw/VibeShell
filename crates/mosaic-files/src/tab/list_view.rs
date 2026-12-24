@@ -82,7 +82,6 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
             .accessible_role(gtk::AccessibleRole::Presentation)
             .build();
         let name = gtk::Label::new(None);
-        icon.set_pixel_size(mode.icon_size());
         let row = if tile {
             name.set_width_chars(mode.label_width());
             name.set_max_width_chars(mode.label_width());
@@ -135,6 +134,15 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
         };
         let entry = data.borrow::<FileEntry>();
         if let Some(icon) = row.first_child().and_downcast::<gtk::Image>() {
+            // GtkListItem recycles the same widgets for folders and regular files.
+            // Reset both the image size and the row class on every bind.
+            if entry.is_directory {
+                row.add_css_class("files-folder-row");
+                icon.set_pixel_size(mode.folder_icon_size());
+            } else {
+                row.remove_css_class("files-folder-row");
+                icon.set_pixel_size(mode.icon_size());
+            }
             if let Some(source) = &entry.icon {
                 icon.set_from_gicon(source);
             } else if entry.is_directory {

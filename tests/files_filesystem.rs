@@ -151,6 +151,60 @@ fn actual_folder_names_select_distinguishable_art_without_relabeling_files() {
 }
 
 #[test]
+fn project_and_system_directories_use_exact_names_without_reclassifying_files() {
+    let dir = TestDirectory::new();
+    let groups: &[(&str, &[&str])] = &[
+        ("temporary", &["tmp", "TEMP"]),
+        ("git", &[".git", "GIT"]),
+        ("cache", &["cache", ".cache", "__pycache__"]),
+        ("binaries", &["bin", "sbin"]),
+        ("build", &["build", "dist", "target"]),
+        ("tests", &["tests", "spec"]),
+        ("packages", &["vendor", "node_modules"]),
+        ("logs", &["log", "logs"]),
+    ];
+    for (_, names) in groups {
+        for name in *names {
+            fs::create_dir(dir.0.join(name)).unwrap();
+        }
+    }
+    for name in ["git-old", "template", "binoculars", "testament"] {
+        fs::create_dir(dir.0.join(name)).unwrap();
+    }
+    fs::write(dir.0.join("git"), "a regular file").unwrap();
+    let files = glib::MainContext::new()
+        .block_on(read_directory(&dir.file()))
+        .unwrap();
+    let icon = |name: &str| {
+        files
+            .iter()
+            .find(|f| f.name.as_str() == name)
+            .unwrap()
+            .icon
+            .as_ref()
+            .unwrap()
+    };
+    for (stem, names) in groups {
+        let expected: gio::Icon = gio::ThemedIcon::new(&format!("mosaic-files-{stem}")).upcast();
+        for name in *names {
+            assert!(
+                icon(name).equal(Some(&expected)),
+                "{name}: {:?}",
+                icon(name).to_string()
+            );
+        }
+    }
+    for name in ["git-old", "template", "binoculars", "testament"] {
+        assert_eq!(
+            icon(name),
+            &explorer_icons::gicon("folder-symbolic"),
+            "{name}"
+        );
+    }
+    assert_ne!(icon("git"), icon(".git"));
+}
+
+#[test]
 fn address_round_trips_percent_escaped_local_paths() {
     let directory = TestDirectory::new();
     let file = directory.file().child("100% # ready");

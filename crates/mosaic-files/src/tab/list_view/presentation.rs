@@ -55,6 +55,18 @@ impl ViewMode {
             Self::ExtraLarge => 112,
         }
     }
+    /// Use native hicolor sizes so GTK can pick an exact raster on either scale.
+    /// Cap extra-large folders at the largest rendition; never upscale thumbnails.
+    pub(super) const fn folder_icon_size(self) -> i32 {
+        match self {
+            Self::Details | Self::Compact => 22,
+            Self::List | Self::Small => 32,
+            Self::Medium => 64,
+            Self::Large => 96,
+            Self::ExtraLarge => 128,
+        }
+    }
+
     pub(super) const fn label_width(self) -> i32 {
         match self {
             Self::Small => 8,

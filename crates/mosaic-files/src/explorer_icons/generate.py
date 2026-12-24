@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
 HERE = Path(__file__).resolve().parent
-SIZES = (16, 24, 32, 48, 64, 96, 128)
+SIZES = (16, 22, 24, 32, 48, 64, 96, 128)
 if __name__ == "__main__":
     with TemporaryDirectory() as work:
         root = Path(work)
@@ -17,13 +17,17 @@ if __name__ == "__main__":
         resources = ET.SubElement(bundle, "gresource", prefix="/org/mosaic/Files/artwork")
         for svg in sorted(HERE.glob("*.svg")):
             name = "mosaic-files-" + svg.stem + ".png"
+            optical = HERE / "optical-22" / svg.name
             for logical in SIZES:
                 for scale in (1, 2):
                     px = logical * scale
-                    raster = f"{svg.stem}-{px}.png"
+                    # At both scales, the row uses the same hinted 22px drawing.
+                    hinted = logical == 22 and optical.is_file()
+                    source = optical if hinted else svg
+                    raster = f"{svg.stem}-{'row-' if hinted else ''}{px}.png"
                     if not (root / raster).exists():
                         run(["rsvg-convert", "-w", str(px), "-h", str(px),
-                             "-o", str(root / raster), str(svg)], check=True)
+                             "-o", str(root / raster), str(source)], check=True)
                     directory = f"{logical}x{logical}" + ("@2" if scale == 2 else "")
                     ET.SubElement(resources, "file", alias=f"{directory}/places/{name}").text = raster
             # GTK's unthemed fallback if the host lacks a hicolor index.
