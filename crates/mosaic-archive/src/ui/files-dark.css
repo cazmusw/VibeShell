@@ -1,0 +1,30 @@
+/* Color roles only: the existing Archive controls, layout and focus targets
+ * keep their classic geometry. The Files palette is loaded by apply_theme. */
+:root {
+    --archive-bg: var(--files-nav);
+    --archive-list: var(--files-canvas);
+    --archive-panel: var(--files-nav);
+    --archive-field: var(--files-field);
+    --archive-status-bg: var(--files-status);
+    --archive-text: var(--files-text);
+    --archive-secondary: var(--files-secondary);
+    --archive-disabled: var(--files-secondary);
+    --archive-divider: var(--files-line);
+    /* Files' decorative divider is too subtle for a required control edge. */
+    --archive-control-line: var(--files-disabled);
+    --archive-hover: var(--files-hover);
+    --archive-hover-line: var(--files-secondary);
+    --archive-pressed: var(--files-selected);
+    --archive-select: var(--files-selected);
+    --archive-on-select: var(--files-text);
+    --archive-focus: var(--files-focus);
+    /* Keep destructive text distinguishable and readable even against the
+     * pressed surface; the native error color can be arbitrarily dark. */
+    --archive-danger: mix(var(--files-text), @error_color, 0.16);
+}
+
+/* GTK paints the notebook body independently of the dialog window. */
+.archive-dialog notebook > stack {
+    background: var(--files-canvas);
+    color: var(--files-text);
+}

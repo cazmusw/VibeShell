@@ -166,7 +166,11 @@ impl Tab {
                     self.rename.is_sensitive(),
                 ),
                 (
-                    "В корзину",
+                    if mosaic_files::trash::is_root(&directory) {
+                        "Удалить из корзины"
+                    } else {
+                        "В корзину"
+                    },
                     ItemAction::Command(Command::Trash),
                     self.trash.is_sensitive(),
                 ),

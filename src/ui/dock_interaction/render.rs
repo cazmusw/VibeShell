@@ -1,23 +1,49 @@
 use super::*;
 
 impl View {
-    fn redraw_dock(&self, dock: &DockView, windows: &[Window]) {
+    fn redraw_dock(self: &Rc<Self>, dock: &Rc<DockView>, windows: &[Window]) {
         if !self.settings.borrow().dock.hover.cards_enabled {
             dock.close_cards();
         }
         let dock_windows: Vec<_> = self.dock_windows(dock, windows).collect();
-        let stale_cards = dock.cards.borrow().as_ref().is_some_and(|open| {
+        let mut reopen = None;
+        let stale_cards = dock.cards.borrow_mut().as_mut().is_some_and(|open| {
             let mut group: Vec<_> = dock_windows
                 .iter()
                 .copied()
                 .filter(|w| self.key(w) == open.app)
                 .collect();
             group.sort_by_key(|w| (w.epoch, w.id));
-            if !group
-                .iter()
-                .map(|w| (w.epoch, w.id))
-                .eq(open.rows.iter().map(|row| row.key))
+            // Remove only vanished windows; keep controls for surviving
+            // previews attached while the compositor acknowledges each close.
+            let lost_focus = open.rows.iter().enumerate().find_map(|(index, row)| {
+                ((row.button.has_focus() || row.close.has_focus())
+                    && group
+                        .binary_search_by_key(&row.key, |w| (w.epoch, w.id))
+                        .is_err())
+                .then_some(index)
+            });
+            open.rows.retain(|row| {
+                if group
+                    .binary_search_by_key(&row.key, |w| (w.epoch, w.id))
+                    .is_ok()
+                {
+                    true
+                } else {
+                    open.list.remove(&row.item);
+                    false
+                }
+            });
+            if let Some(idx) = lost_focus
+                && let Some(row) = open.rows.get(idx.min(open.rows.len().saturating_sub(1)))
             {
+                row.button.grab_focus();
+            }
+            if group.is_empty() {
+                return true;
+            }
+            if group.len() != open.rows.len() {
+                reopen = Some((open.app.clone(), open.keyboard.get()));
                 return true;
             }
             for (row, window) in open.rows.iter().zip(group) {
@@ -31,12 +57,19 @@ impl View {
             dock.close_cards();
         }
         let stale_menu = dock.popup.borrow().as_ref().is_some_and(|open| {
-            !dock_windows
-                .iter()
-                .copied()
-                .filter(|w| self.key(w) == open.app)
-                .map(|w| (w.epoch, w.id))
-                .eq(open.windows.iter().copied())
+            for (key, row) in &open.rows {
+                row.set_sensitive(
+                    dock_windows
+                        .iter()
+                        .copied()
+                        .any(|w| (w.epoch, w.id) == *key && self.key(w) == open.app),
+                );
+            }
+            !open.windows.is_empty()
+                && !dock_windows
+                    .iter()
+                    .copied()
+                    .any(|w| self.key(w) == open.app && open.windows.contains(&(w.epoch, w.id)))
         });
         if stale_menu {
             dock.close_popup();
@@ -104,6 +137,16 @@ impl View {
                 dock.close_popup();
             },
         );
+        drop(settings);
+        if let Some((id, keyboard)) = reopen
+            && let Some(button) = dock.dock.button(&id)
+        {
+            if keyboard {
+                self.focus_cards(dock, &id, &button);
+            } else {
+                self.show_cards(dock, &id, &button);
+            }
+        }
     }
     pub(in crate::ui) fn redraw(self: &Rc<Self>) {
         let windows = self.windows.borrow();

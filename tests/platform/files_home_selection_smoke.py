@@ -24,13 +24,10 @@ parser.add_argument("--narrow-light", action="store_true", help="430px light lay
 parser.add_argument("--system-search", action="store_true", help="check the live system search on a synthetic mount")
 parser.add_argument("--crumb-layout", action="store_true", help="private root, long breadcrumb and icon alignment regression")
 parser.add_argument("--layout-hidpi", action="store_true", help="run the breadcrumb regression on a 2x monitor")
-parser.add_argument("--folder-index", action="store_true", help="real size index service, stable GTK rows and sort regression")
-parser.add_argument("--folder-index-english", action="store_true", help="run real index GUI in English")
-parser.add_argument("--folder-index-hz", type=int, choices=(60,120), help="opt-in actual GTK interval profiling at a configured refresh rate")
+parser.add_argument("--trash-selection", action="store_true", help="real GVfs selected deletion inside the private mount namespace")
+parser.add_argument("--metadata-only", action="store_true", help="folder has no aggregate size or background cache")
 args = parser.parse_args()
 assert not args.layout_hidpi or (args.crumb_layout and not args.narrow_light)
-assert not args.folder_index_english or args.folder_index
-assert not args.folder_index_hz or args.folder_index
 out, binary = args.out.resolve(), args.binary.resolve()
 assert out.is_dir() and binary.is_file() and os.getuid() != 0
 root = Path(tempfile.mkdtemp(prefix="mosaic-files-ui-", dir=out))
@@ -48,11 +45,6 @@ pinned = home / "Pinned fixture"
 pinned.mkdir()
 (root / "config/mosaic-files").mkdir()
 (root / "config/mosaic-files/bookmarks.toml").write_text(f'folders=["{pinned}"]\n')
-if args.folder_index:
-    from files_folder_index_ui import create_fixture
-    create_fixture(folder)
-    if args.folder_index_english:
-        (root / "config/mosaic-files/language").write_text("en")
 when = datetime.now(timezone.utc).isoformat()
 (root / "share/recently-used.xbel").write_text(
     f'<xbel version="1.0" xmlns:bookmark="http://www.freedesktop.org/standards/desktop-bookmarks" '
@@ -107,9 +99,17 @@ env = dict(
     GTK_USE_PORTAL="0",
     GSETTINGS_BACKEND="memory",
 )
-if args.folder_index_hz:
-    env["MOSAIC_FILES_INDEX_PROFILE_HZ"] = str(args.folder_index_hz)
 files_command = files_system_search.sandbox_for(root, binary, args.system_search)
+if args.trash_selection:
+    gvfs = next(path.parents[1] for path in sorted(Path("/nix/store").glob("*-gvfs-*/libexec/gvfsd")) if (path.parents[1] / "lib/gio/modules/libgvfsdbus.so").exists())
+    env["GIO_EXTRA_MODULES"] = str(gvfs / "lib/gio/modules")
+    env["GVFS_DISABLE_FUSE"] = "1"
+if args.metadata_only:
+    from files_selection_regression import monitor_directory_opens
+    measured = folder / "Nested fixture"
+    (measured / "deeper").mkdir(parents=True)
+    (measured / "deeper/data.bin").write_bytes(b"fixture" * 1000)
+    verify_no_walk = monitor_directory_opens(folder)
 children = []
 logs = []
 
@@ -211,9 +211,6 @@ try:
     spawn([tool("at-spi2-registryd", "*-at-spi2-core-*/libexec/at-spi2-registryd")], "registry")
     spawn(["labwc", "-C", str(root / "labwc")], "labwc")
     wait(lambda: (root / "runtime/wayland-0").is_socket())
-    if args.folder_index_hz:
-        subprocess.run([tool("wlr-randr", "*-wlr-randr-*/bin/wlr-randr"), "--output", "HEADLESS-1", "--custom-mode", f"1068x900@{args.folder_index_hz}Hz"], env=env, check=True, timeout=5)
-        print(subprocess.check_output([tool("wlr-randr", "*-wlr-randr-*/bin/wlr-randr")],env=env,text=True,timeout=5),flush=True)
     if args.narrow_light:
         subprocess.run([tool("wlr-randr", "*-wlr-randr-*/bin/wlr-randr"), "--output",
                         "HEADLESS-1", "--custom-mode", "430x700@60Hz"], env=env, check=True, timeout=5)
@@ -223,7 +220,25 @@ try:
                        env=env, check=True, timeout=5)
     keyboard = tool("wtype", "*-wtype-*/bin/wtype")
     spawn([keyboard, "-s", "180000"], "keyboard")
-    spawn([*files_command, *([str(folder)] if args.system_search or args.folder_index else [])], "files")
+    if args.trash_selection:
+        # The daemon, its mount helpers and the Files GTK client must not see real home directories or mount trash.
+        ns = files_command[:files_command.index("--")]
+        spawn([*ns, "--", str(gvfs / "libexec/gvfsd"), "--no-fuse"], "private-gvfs")
+        wait(lambda: "org.gtk.vfs.Daemon" in subprocess.check_output(["gdbus", "call", "--address", addr, "--dest", "org.freedesktop.DBus", "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames"], env=env, text=True, timeout=3))
+        inventory = lambda: set(subprocess.check_output([*ns, "--", str(base / "bin/gio"), "list", "trash:///"], env=env, text=True, timeout=8).splitlines())
+        assert not inventory(), "synthetic trash must start empty"
+        canary = home / "canary"
+        canary.write_text("keep")
+        keep = folder / "keep.txt"
+        keep.write_text("untouched")
+        trash_dir = folder / "delete-directory"
+        trash_dir.mkdir()
+        (trash_dir / "nested").write_text("only fixture data")
+        (trash_dir / "link").symlink_to(canary)
+        targets = [folder / "alpha.txt", trash_dir, keep]
+        subprocess.run([*ns, "--", str(base / "bin/gio"), "trash", *targets], env=env, check=True, timeout=8)
+        assert inventory() == {p.name for p in targets}
+    spawn([*files_command, *(["trash:///"] if args.trash_selection else [str(folder)] if args.system_search or args.metadata_only else [])], "files")
     wait(
         lambda: (
             (home / "Desktop").is_dir()
@@ -257,19 +272,14 @@ try:
                                 env=env, text=True, capture_output=True, check=True, timeout=5)
         assert "true" in result.stdout, result.stdout
 
+    if args.trash_selection or args.metadata_only:
+        from files_selection_regression import check
+        check(args.trash_selection, inventory if args.trash_selection else None, verify_no_walk if args.metadata_only else None, folder, root, env, snapshot, rect, at, wait, activate, capture, screen, tool, spawn, keyboard)
+        raise SystemExit(0)
+
     if args.crumb_layout:
         from files_crumb_layout import check
         check(folder, files_command, env, snapshot, rect, wait, activate, capture, screen)
-        raise SystemExit(0)
-
-    if args.folder_index:
-        from files_folder_index_ui import check
-        pointer = str(args.pointer.resolve()) if args.pointer else tool("mosaic-pointer-fixture", "*mosaic-pointer-fixture*/bin/mosaic-pointer-fixture")
-        width, height, _ = screen()
-        proc = spawn([pointer, str(2 * width), str(2 * height)], "pointer", pipe=True)
-        check(folder, root, files_command, keyboard, env, snapshot, rect, at, wait, activate, capture, proc, args.folder_index_english)
-        if args.folder_index_hz:
-            time.sleep(2.4)  # enough mapped GTK ticks, not UI polling
         raise SystemExit(0)
 
     if args.system_search:

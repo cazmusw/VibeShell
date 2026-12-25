@@ -1,4 +1,4 @@
-"""Real synthetic ZIP smoke: python3 tests/platform/archive_window_smoke.py OUT_DIR BINARY en|ru [light|dark|system].
+"""Real synthetic ZIP smoke: python3 tests/platform/archive_window_smoke.py OUT_DIR BINARY en|ru [light|dark|system|files].
 Set MOSAIC_TEST_ARCHIVE_SCALE=2 to use a real HiDPI headless output.
 Set MOSAIC_TEST_ARCHIVE_ENGINE=1 on the English fixture to edit a synthetic
 ZIP comment and exercise Fresh extraction with actual file contents.
@@ -26,9 +26,9 @@ addr = 'unix:path=' + str(root / 'runtime/session-bus')
 env = {'PATH': str(base), 'LANG': 'C.UTF-8', 'MOSAIC_LANGUAGE': locale, 'HOME': str(root / 'home'), 'XDG_RUNTIME_DIR': str(root / 'runtime'), 'XDG_CONFIG_HOME': str(root / 'config'), 'XDG_CONFIG_DIRS': str(root / 'empty'), 'XDG_DATA_HOME': str(root / 'share'), 'XDG_DATA_DIRS': str(base.parent / 'share'), 'XDG_STATE_HOME': str(root / 'state'), 'XDG_CACHE_HOME': str(root / 'cache'), 'GDK_BACKEND': 'wayland', 'GSK_RENDERER': 'cairo', 'WAYLAND_DISPLAY': 'wayland-0', 'WLR_BACKENDS': 'headless', 'WLR_HEADLESS_OUTPUTS': '1', 'WLR_RENDERER': 'pixman', 'WLR_LIBINPUT_NO_DEVICES': '1', 'GTK_A11Y': 'atspi', 'AT_SPI_BUS_ADDRESS': addr, 'GTK_USE_PORTAL': '0', 'GSETTINGS_BACKEND': 'memory', 'DBUS_SESSION_BUS_ADDRESS': addr, 'DBUS_SYSTEM_BUS_ADDRESS': addr}
 cfg=root/'config/mosaic-shell'
 cfg.mkdir()
-theme={'light':'classic_light','dark':'classic_dark','system':'system'}[sys.argv[4] if len(sys.argv)>4 else 'light']
+theme={'light':'classic_light','dark':'classic_dark','system':'system','files':'files_dark'}[sys.argv[4] if len(sys.argv)>4 else 'light']
 # Deliberately use the opposite shell theme: Archive has its own preference.
-(cfg/'config.toml').write_text('schema_version=2\nrevision=1\npins=[]\n[theme]\nmode="'+('light' if theme=='classic_dark' else 'dark')+'"\n')
+(cfg/'config.toml').write_text('schema_version=2\nrevision=1\npins=[]\n[theme]\nmode="'+('light' if theme in ('classic_dark','files_dark') else 'dark')+'"\n')
 archive_cfg=root/'config/mosaic-archive/interface.json'
 archive_cfg.parent.mkdir()
 archive_cfg.write_text(json.dumps({'theme':theme,'show_single_tab':False}))
@@ -197,6 +197,38 @@ try:
     root_address=str(backup)+'!/'
     search=local('Filter archive contents','Фильтр содержимого')
     wait(lambda:place(root_address,'Root notes.txt'))
+    def verify_files_dark(screen):
+        # Check colors as actually rendered by the Archive binary, not a mock
+        # widget or two source files with coincidentally similar literals.
+        from collections import Counter
+        palette=(Path(__file__).resolve().parents[2] /
+                 'crates/mosaic-files/src/explorer-dark.css').read_text()
+        colors=dict(re.findall(r'--files-([a-z-]+):\s*#([0-9a-fA-F]{6});',palette))
+        frame=root/(screen+'.ppm')
+        capture=call([base/'grim','-t','ppm','-o','HEADLESS-1',frame])
+        assert capture.returncode==0,capture.stderr
+        with frame.open('rb') as f:
+            assert f.readline().strip()==b'P6'
+            width,height=map(int,f.readline().split())
+            assert f.readline().strip()==b'255'
+            rgb=f.read()
+        assert len(rgb)==width*height*3
+        counts=Counter(zip(rgb[0::3],rgb[1::3],rgb[2::3]))
+        sampled={role:counts[tuple(bytes.fromhex(colors[role]))]
+                 for role in ('canvas','nav','field','text')}
+        print('Files Dark exact rendered RGB, pixel counts:',screen,sampled,flush=True)
+        assert sampled['canvas']>2000 and sampled['nav']>1000 and sampled['text']>20, sampled
+        if screen!='settings-files-dark':
+            # The address/filter fields are present in the main window, but a
+            # narrow settings notebook can cover them completely.
+            assert sampled['field']>100, sampled
+        else:
+            # The notebook body (not the small strip of the main window behind
+            # it) must actually take the shared canvas, not Adwaita gray.
+            dominant_surface=next(rgb for rgb,_ in counts.most_common() if rgb!=(0,0,0))
+            assert dominant_surface==tuple(bytes.fromhex(colors['canvas'])), dominant_surface
+    if theme=='files_dark':
+        verify_files_dark('initial-files-dark')
     assert find('Fixture archive.zip — Mosaic Archive Manager',23), 'incorrect native title'
     assert find('CRC32') and find(search), 'missing default CRC32 or real filter'
     with zipfile.ZipFile(backup) as z:
@@ -227,16 +259,33 @@ try:
     # Change theme through the actual dialog, check persistence and restore the
     # fixture's requested theme. Reopen is the check of the saved selection.
     theme_title=local('Themes…','Темы…')
-    theme_values=['Classic Light','Classic Dark','System']
-    theme_keys=['classic_light','classic_dark','system']
+    theme_values=['Classic Light','Classic Dark','System',local('Files Dark','Тёмная, как в Проводнике')]
+    theme_keys=['classic_light','classic_dark','system','files_dark']
     current_theme=theme_keys.index(theme)
-    other_theme=(current_theme+1)%3
+    other_theme=(current_theme+1)%len(theme_keys)
     for old,new in ((current_theme,other_theme),(other_theme,current_theme)):
         invoke('themes');wait(lambda:modal(theme_title))
         choose_dropdown(theme_values[old],theme_values[new],new)
         action_on(wait(lambda:next(iter(find('OK',43)),None)))
         wait(lambda:closed(theme_title))
         assert json.loads(archive_cfg.read_text())['theme']==theme_keys[new]
+    if theme=='files_dark':
+        # The same theme is selectable in General settings, with a keyboard.
+        field=local('Theme','Тема')
+        invoke('settings');wait(lambda:modal(settings_title))
+        verify_files_dark('settings-files-dark')
+        capture=call([base/'grim','-o','HEADLESS-1',root/'settings-files-dark.png'])
+        assert capture.returncode==0
+        choose_dropdown(theme_values[3],theme_values[0],0,field)
+        action_on(wait(lambda:next(iter(find(local('OK','ОК'),43)),None)))
+        wait(lambda:closed(settings_title))
+        assert json.loads(archive_cfg.read_text())['theme']=='classic_light'
+        invoke('settings');wait(lambda:modal(settings_title))
+        choose_dropdown(theme_values[0],theme_values[3],3,field)
+        action_on(wait(lambda:next(iter(find(local('OK','ОК'),43)),None)))
+        wait(lambda:closed(settings_title))
+        assert json.loads(archive_cfg.read_text())['theme']=='files_dark'
+        verify_files_dark('live-files-dark')
     if os.environ.get('MOSAIC_TEST_ARCHIVE_ENGINE')=='1':
         # Apply toolbar size/order and visibility and then restore defaults so
         # subsequent checks still use the user's original control layout.

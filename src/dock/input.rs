@@ -37,6 +37,11 @@ impl Inner {
                 }
             }
         }
+        self.body.add_lens_input(
+            &self.window,
+            &region,
+            self.config.borrow().corner_radius as f32,
+        );
         if let Some(r) = self.scrollbar_bounds(&self.window) {
             let _ = region.union_rectangle(&gtk::cairo::RectangleInt::new(
                 r.x().floor() as i32,

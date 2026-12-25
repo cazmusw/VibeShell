@@ -14,6 +14,15 @@ impl View {
             self.fail(&e);
         }
     }
+    fn live_group_action(&self, dock: &DockView, app: &str, key: (u64, u32), action: &str) {
+        let current = self.windows.borrow();
+        if let Some(window) = self
+            .dock_windows(dock, &current)
+            .find(|w| (w.epoch, w.id) == key && self.key(w) == app)
+        {
+            self.action(window, action);
+        }
+    }
     fn dock_windows<'a>(
         &self,
         dock: &DockView,

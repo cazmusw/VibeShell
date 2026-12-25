@@ -41,15 +41,19 @@ def run(args, env, children, logs, ctl, wait, windows, force=True):
         assert select.select([pointer.stdout], [], [], 3)[0], "virtual pointer timed out"
         assert pointer.stdout.readline().strip() == "ok"
 
-    def click_menu(tabs):
+    def open_menu():
         ctl("dock", "show")
         dock = tomllib.loads(ctl("dock", "state").stdout)
         x, y = first_bottom_icon(dock, width, height, 90)
         send(f"move {x} {y}")
         send("button 273 1")
         send("button 273 0")
-        subprocess.run([args.wtype, "-s", "150", *["-k", "Tab"] * tabs, "-k", "Return"],
-                       env=env, check=True, timeout=5)
+    def keyboard(*keys):
+        subprocess.run([args.wtype, "-s", "100", *[part for key in keys for part in ("-k", key)]], env=env, check=True, timeout=5)
+
+    def click_menu(tabs):
+        open_menu()
+        keyboard(*(["Tab"] * tabs), "Return")
 
     _, first, _ = fixture("--preview-red")
     _, second, _ = fixture("--preview-blue")
@@ -65,15 +69,43 @@ def run(args, env, children, logs, ctl, wait, windows, force=True):
     assert keys(other_id) == {unrelated_key}
 
     click_menu(1)
+    wait(lambda: stubborn_log.read_text().count("close requested") == 2, seconds=3)
+    assert stubborn.poll() is None, "ordinary × must request close, not kill the application"
     if force:
+        # Force is an explicitly labelled separate action, never an ordinary ×.
+        click_menu(3)
         wait(lambda: not keys(app_id), seconds=5)
         stubborn.wait(timeout=3)
     else:
-        wait(lambda: stubborn_log.read_text().count("close requested") == 2, seconds=5)
         assert keys(app_id) == {stubborn_key} and stubborn.poll() is None
         stubborn.terminate()
         stubborn.wait(timeout=3)
     assert unrelated.poll() is None and keys(other_id) == {unrelated_key}
+    # The window manager sees two distinct toplevels belonging to one PID.
+    ctl("config", "set", "dock.hover.cards_enabled=true")
+    pair = subprocess.Popen([args.probe, "--dock-close-pair"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    children.append(pair)
+    both = wait(lambda: current if len(current := keys(app_id)) == 2 else None)
+    send("move 12 300")
+    ctl("dock", "show")
+    keyboard("Up")
+    wait(lambda: len(ctl("dock", "cards").stdout.split()) == 2, seconds=3)
+    keyboard("End", "Tab", "Return")
+    survivor, = wait(lambda: current if len(current := keys(app_id)) == 1 else None)
+    assert survivor == min(both, key=lambda x: int(x[1])) and pair.poll() is None
+    wait(lambda: len(ctl("dock", "cards").stdout.split()) == 1, seconds=3)
+    keyboard("Escape")
+    wait(lambda: not ctl("dock", "cards").stdout.strip(), seconds=3)
+    _, gone, _ = fixture("--preview-red")
+    open_menu()
+    keyboard("Tab", "Tab", "Tab", "Tab")  # close all of the two shown targets
+    ctl("window", "close", *gone)
+    wait(lambda: keys(app_id) == {survivor})
+    added, later, _ = fixture("--preview-blue")
+    keyboard("Return")
+    wait(lambda: keys(app_id) == {later}, seconds=4)
+    assert added.poll() is None and unrelated.poll() is None
+    ctl("window","close",*later)
     ctl("window", "close", *unrelated_key)
     wait(lambda: not keys(other_id), seconds=3)
 
@@ -81,6 +113,8 @@ def run(args, env, children, logs, ctl, wait, windows, force=True):
     pointer.stdin.flush()
     assert pointer.wait(timeout=3) == 0
     result = {"passed": True, "group_graceful_close": True, "unrelated_window_survives": True,
-              "single_force_close": force, "single_graceful_fallback": not force}
+              "single_force_close": force, "ordinary_x_is_graceful": True,
+              "two_windows_same_process": True, "keyboard_preview_close": True,
+              "group_churn_only_closes_surviving_originals": True}
     report.write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)

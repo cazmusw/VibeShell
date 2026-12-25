@@ -123,12 +123,11 @@ impl View {
                     gio::spawn_blocking(move || crate::dock_preview::capture(&requested)).await;
                 view.preview_busy.set(false);
                 let cards = dock.cards.borrow();
-                let Some(row) = cards
-                    .as_ref()
-                    .filter(|open| open.popup == popup)
-                    .and_then(|open| open.rows.iter().find(|row| row.key == key))
-                else {
+                let Some(open) = cards.as_ref().filter(|open| open.popup == popup) else {
                     break;
+                };
+                let Some(row) = open.rows.iter().find(|row| row.key == key) else {
+                    continue;
                 };
                 if (!row.visible_in(&scroll) && scroll.height() > 0)
                     || view.tracker.borrow().preview_identifier(key) != Some(identifier.as_str())
@@ -156,7 +155,30 @@ impl View {
         });
     }
 
-    fn show_cards(self: &Rc<Self>, dock: &Rc<DockView>, id: &str, button: &gtk::Button) {
+    pub(in crate::ui) fn focus_cards(
+        self: &Rc<Self>,
+        dock: &Rc<DockView>,
+        id: &str,
+        button: &gtk::Button,
+    ) {
+        let same = dock
+            .cards
+            .borrow()
+            .as_ref()
+            .is_some_and(|open| open.app == id);
+        if !same {
+            dock.close_cards();
+            self.show_cards(dock, id, button);
+        }
+        if let Some(open) = dock.cards.borrow().as_ref()
+            && let Some(row) = open.rows.first()
+        {
+            open.keyboard.set(true);
+            row.button.grab_focus();
+        }
+    }
+
+    pub(super) fn show_cards(self: &Rc<Self>, dock: &Rc<DockView>, id: &str, button: &gtk::Button) {
         if !self.settings.borrow().dock.hover.cards_enabled {
             return;
         }
@@ -185,7 +207,17 @@ impl View {
         // The slot stays put while its button grows. Keep the preview still
         // as the pointer moves between the enlarged icon and the preview.
         popover.set_parent(&anchor);
-        let list = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        // One horizontal filmstrip. Bound it to this output; an overflowing
+        // group scrolls instead of stacking previews or leaving the monitor.
+        let output_width = dock.geometry.get().map_or(800, |r| r.width());
+        let reserved = if dock.dock.edge().vertical() {
+            dock.dock.window().width()
+        } else {
+            0
+        };
+        let available = (output_width - reserved - 32).max(64);
+        let tile_width = if windows.len() == 1 { 248 } else { 200 }.min(available);
+        let list = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let app = self.app_entry(id);
         let capture_available = self.tracker.borrow().preview_available();
         let preview_height = if windows.len() == 1 { 144 } else { 106 };
@@ -193,11 +225,13 @@ impl View {
         for window in &windows {
             let card = gtk::Button::new();
             card.add_css_class("dock-window-card");
+            card.set_width_request(tile_width);
             let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let title = label("");
             title.add_css_class("dock-window-caption");
             title.set_xalign(0.5);
-            title.set_max_width_chars(32);
+            title.set_width_chars(1);
+            title.set_max_width_chars(22);
             title.set_ellipsize(gtk::pango::EllipsizeMode::End);
             let contents = gtk::Box::new(gtk::Orientation::Vertical, 5);
             contents.add_css_class("dock-window-content");
@@ -211,6 +245,7 @@ impl View {
             fallback_icon.set_vexpand(true);
             fallback_icon.set_valign(gtk::Align::Center);
             contents.append(&fallback_icon);
+            contents.append(&label("Миниатюра недоступна"));
             let preview = CardPreview::new(&contents, capture_available, preview_height);
             frame.append(&preview.stack);
             frame.append(&title);
@@ -218,8 +253,34 @@ impl View {
             let weak = Rc::downgrade(self);
             let owner = Rc::downgrade(dock);
             let key = (window.epoch, window.id);
+            let item = gtk::Overlay::new();
+            item.set_child(Some(&card));
+            // Sibling of Activate, not a nested button: closing must never
+            // activate the window or transfer input to its application.
+            let close = gtk::Button::with_label("×");
+            close.add_css_class("dock-card-close");
+            close.set_halign(gtk::Align::End);
+            close.set_valign(gtk::Align::Start);
+            item.add_overlay(&close);
+            let view = Rc::downgrade(self);
+            let owner_close = Rc::downgrade(dock);
+            let app_id = id.to_owned();
+            close.connect_clicked(move |_| {
+                if let (Some(v), Some(d)) = (view.upgrade(), owner_close.upgrade()) {
+                    let current = v.windows.borrow();
+                    if let Some(w) = v
+                        .dock_windows(&d, &current)
+                        .find(|w| (w.epoch, w.id) == key && v.key(w) == app_id)
+                        && let Err(e) = v.tracker.borrow().request(w.epoch, w.id, "close")
+                    {
+                        v.fail(&e);
+                    }
+                }
+            });
             let row = WindowCard {
                 key,
+                item: item.clone(),
+                close,
                 button: card.clone(),
                 title,
                 status: Cell::new(""),
@@ -247,12 +308,14 @@ impl View {
                     }
                 }
             });
-            list.append(&card);
+            list.append(&item);
         }
         let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .min_content_width(268)
-            .max_content_height(300)
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .min_content_width(tile_width)
+            .max_content_width(available)
+            .propagate_natural_width(true)
             .propagate_natural_height(true)
             .child(&list)
             .build();
@@ -285,6 +348,94 @@ impl View {
             }
         });
         popover.add_controller(motion);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(dock);
+        let anchor_button = button.downgrade();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(d) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key == gdk::Key::Escape {
+                let was_keyboard = d
+                    .cards
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|open| open.keyboard.get());
+                d.close_cards();
+                if was_keyboard && let Some(b) = anchor_button.upgrade() {
+                    b.grab_focus();
+                }
+                return glib::Propagation::Stop;
+            }
+            // A GtkOverlay's default traversal can send Tab from the last
+            // visible card back to the first Activate button. Give every
+            // card an explicit Activate → its own Close → next-card order.
+            if key == gdk::Key::Tab || key == gdk::Key::ISO_Left_Tab {
+                let backward = key == gdk::Key::ISO_Left_Tab
+                    || modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+                let step = {
+                    let cards = d.cards.borrow();
+                    cards.as_ref().and_then(|open| {
+                        open.rows.iter().enumerate().find_map(|(i, row)| {
+                            (row.button.has_focus() || row.close.has_focus()).then(|| {
+                                let index = 2 * i + usize::from(row.close.has_focus());
+                                let next = if backward {
+                                    index.checked_sub(1)
+                                } else {
+                                    index.checked_add(1)
+                                };
+                                next.and_then(|n| {
+                                    open.rows.get(n / 2).map(|r| {
+                                        if n % 2 == 0 {
+                                            r.button.clone()
+                                        } else {
+                                            r.close.clone()
+                                        }
+                                    })
+                                })
+                            })
+                        })
+                    })
+                };
+                match step {
+                    Some(Some(button)) => {
+                        button.grab_focus();
+                    }
+                    Some(None) => {
+                        d.close_cards();
+                        if let Some(b) = anchor_button.upgrade() {
+                            b.grab_focus();
+                        }
+                    }
+                    None => return glib::Propagation::Proceed,
+                }
+                return glib::Propagation::Stop;
+            }
+            if matches!(
+                key,
+                gdk::Key::Right | gdk::Key::Left | gdk::Key::Home | gdk::Key::End
+            ) && let Some(open) = d.cards.borrow().as_ref()
+                && !open.rows.is_empty()
+            {
+                let current = open
+                    .rows
+                    .iter()
+                    .position(|row| row.button.has_focus() || row.close.has_focus())
+                    .unwrap_or_default();
+                let last = open.rows.len() - 1;
+                let next = match key {
+                    gdk::Key::Home => 0,
+                    gdk::Key::End => last,
+                    gdk::Key::Left => current.saturating_sub(1),
+                    _ => current.saturating_add(1).min(last),
+                };
+                open.rows[next].button.grab_focus();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        popover.add_controller(keys);
         let weak = Rc::downgrade(dock);
         popover.connect_closed(move |p| {
             if let Some(v) = weak.upgrade() {
@@ -300,6 +451,8 @@ impl View {
         });
         *dock.cards.borrow_mut() = Some(WindowCards {
             app: id.into(),
+            list,
+            keyboard: Cell::new(false),
             rows,
             popup: popover.clone(),
         });

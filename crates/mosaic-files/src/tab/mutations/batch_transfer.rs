@@ -63,7 +63,6 @@ impl Tab {
         self.update_status();
         let tab = Rc::downgrade(self);
         let clipboard = self.clipboard.clone();
-        let browser = self.browser.clone();
         let hold = self
             .parent_window()
             .and_then(|window| window.application())
@@ -128,17 +127,6 @@ impl Tab {
             }
             finish_paste(&clipboard, &tab);
             if inserted > 0 {
-                let browser = browser.upgrade();
-                if let Some(browser) = &browser {
-                    browser.folder_sizes.invalidate(
-                        std::iter::once(directory.clone()).chain(
-                            affected
-                                .iter()
-                                .filter(|_| kind == Kind::Move)
-                                .map(|path| path.to_path_buf()),
-                        ),
-                    );
-                }
                 for open in clipboard.tabs() {
                     let current = open.directory().path();
                     if !open.loading()
@@ -149,9 +137,6 @@ impl Tab {
                     {
                         open.navigate(Navigation::Reload);
                     }
-                }
-                if let Some(browser) = browser {
-                    browser.refresh_folder_sizes();
                 }
             }
             if let Some(error) = first_error {

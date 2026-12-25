@@ -3,7 +3,7 @@ use super::*;
 impl Inner {
     pub(super) fn reset_hover(&self) {
         self.hover.borrow_mut().reset();
-        self.body.set_scale(1.);
+        self.body.set_local_backdrop(None);
         self.body.set_backdrop_extension(0.);
         self.divider_slot.set_offset(0.);
         self.tail_slot.set_offset(0.);
@@ -33,9 +33,21 @@ impl Inner {
         hover: &settings::DockHover,
         visual_percent: u32,
     ) -> bool {
-        let mut changed = self
-            .body
-            .set_scale(1. + frame.amount * f64::from(hover.background_percent) / 100.);
+        let lens = frame.axis.and_then(|axis| {
+            let peak = frame.amount as f32 * hover.background_percent as f32 / 100.;
+            if peak <= 0.0001 {
+                return None;
+            }
+            let bounds = self.body.compute_bounds(&self.root)?;
+            let begin = if self.config.borrow().edge.vertical() {
+                bounds.y()
+            } else {
+                bounds.x()
+            };
+            let radius = self.actual_size.get() as f32 * (1. + hover.radius_percent as f32 / 100.);
+            Some((axis as f32 - begin, radius, peak))
+        });
+        let mut changed = self.body.set_local_backdrop(lens);
         let buttons = self.buttons.borrow();
         let Some(axis) = frame.axis else {
             changed |= self.body.set_backdrop_extension(0.);

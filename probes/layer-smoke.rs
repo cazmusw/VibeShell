@@ -78,6 +78,7 @@ fn main() {
     let control = mode.as_deref() == Some("--window-control");
     let other = mode.as_deref() == Some("--dock-close-other");
     let stubborn = mode.as_deref() == Some("--dock-close-ignore");
+    let pair = mode.as_deref() == Some("--dock-close-pair");
     let preview = match mode.as_deref() {
         Some("--preview-red") => Some((c"Red preview fixture", c"window { background: #fb194f; }")),
         Some("--preview-blue") => {
@@ -85,7 +86,8 @@ fn main() {
         }
         _ => None,
     };
-    let hold = mode.as_deref() == Some("--hold-window") || preview.is_some() || other || stubborn;
+    let hold =
+        mode.as_deref() == Some("--hold-window") || preview.is_some() || other || stubborn || pair;
     // SAFETY: ABI declarations checked against GTK 4.22.5 and layer-shell 1.3.0
     // headers. Valid GTK objects only, C string literals, single main thread.
     let passed = unsafe {
@@ -164,6 +166,24 @@ fn main() {
             gtk_label_new(c"Mosaic: GTK4 layer-shell probe (2 seconds)".as_ptr()),
         );
         gtk_window_present(window);
+        // Two independent toplevels on one client connection/process; closing
+        // one must not terminate the other. Only used on the private test seat.
+        let sibling = if pair {
+            let second = gtk_window_new();
+            g_object_ref(second);
+            gtk_widget_realize(second);
+            gdk_wayland_toplevel_set_application_id(
+                gtk_native_get_surface(second),
+                c"mosaic-stage-0-probe".as_ptr(),
+            );
+            gtk_window_set_title(window, c"Pair A".as_ptr());
+            gtk_window_set_title(second, c"Pair B".as_ptr());
+            gtk_window_set_default_size(second, 320, 120);
+            gtk_window_present(second);
+            Some(second)
+        } else {
+            None
+        };
         let deadline = Instant::now()
             + Duration::from_secs(if hold {
                 20
@@ -183,7 +203,11 @@ fn main() {
                 }
             }
             let currently_mapped = gtk_widget_get_mapped(window) != 0;
-            if hold && mapped && !currently_mapped {
+            if hold
+                && mapped
+                && !currently_mapped
+                && sibling.is_none_or(|s| gtk_widget_get_mapped(s) == 0)
+            {
                 break;
             }
             mapped |= currently_mapped
@@ -230,6 +254,10 @@ fn main() {
                 name.to_string_lossy(),
                 gdk_surface_get_scale(gtk_native_get_surface(window))
             );
+        }
+        if let Some(s) = sibling {
+            gtk_window_destroy(s);
+            g_object_unref(s);
         }
         gtk_window_destroy(window);
         for _ in 0..64 {

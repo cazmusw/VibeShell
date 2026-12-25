@@ -12,7 +12,6 @@ import shutil
 import subprocess as sp
 import time
 from gi.repository import Atspi, Gio, GLib
-from files_index_cache import last_allocated
 
 
 def verify(b, root, launch, wait, walk, find, owner):
@@ -259,44 +258,6 @@ def verify(b, root, launch, wait, walk, find, owner):
         )
     report["two_explicit_accents_in_open_files"] = accent_counts
     report["palette_samples"] = {"files": True}
-    # A nested write has no event on the displayed parent directory. No F5,
-    # reopening or redraw request is allowed between these two measurements.
-    parent = root / "fixtures/size-study"
-    indexed = parent / "Indexed folder"
-    deep = indexed / "nested/deep"
-    deep.mkdir(parents=True)
-    file = deep / "sample"
-    file.write_bytes(b"a" * 100)
-    command(b / "mosaic-files", parent)
-    node = wait(lambda: find("Indexed folder"), "visible test folder")
-    def cached():
-        return last_allocated(root / "cache", indexed)
-
-    def allocated():
-        return sum(x.lstat().st_blocks * 512 for x in (indexed, *indexed.rglob("*")))
-
-    def row_frame():
-        r = node.get_extents(Atspi.CoordType.WINDOW)
-        return command(
-            "grim", "-t", "ppm", "-g", f"0,{max(0, r.y)} 1280x{max(1, r.height)}", "-"
-        )
-
-    wait(lambda: cached() == allocated(), "cold folder index", 7)
-    before = cached()
-    time.sleep(0.12)
-    old_frame = row_frame()
-    file.write_bytes(b"b" * 65536)
-    wait(
-        lambda: cached() == allocated() and cached() > before,
-        "nested change without refresh",
-        7,
-    )
-    wait(
-        lambda: row_frame() != old_frame,
-        "visible folder row changed without refreshing",
-        5,
-    )
-    report["live_nested_folder_allocated_bytes"] = [before, cached()]
     stop(files)
     for name, args in [
         ("settings", ["--page", "personalization"]),

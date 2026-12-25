@@ -32,6 +32,7 @@ mod imp {
         pub offset: Cell<f32>,
         pub overhang: Cell<i32>,
         pub span: Cell<f64>,
+        pub lens: Cell<Option<(f32, f32, f32)>>,
     }
     #[glib::object_subclass]
     impl ObjectSubclass for ZoomIcon {
@@ -115,11 +116,15 @@ mod imp {
                     object.snapshot_child(child, snapshot);
                     return;
                 }
-                let (x, y) = anchor(
-                    self.edge.get(),
-                    object.width() as f32,
-                    object.height() as f32,
-                );
+                let w = object.width() as f32;
+                let h = object.height() as f32;
+                if self.mode.get() == Mode::Backdrop
+                    && let Some(lens) = self.lens.get()
+                {
+                    object.snapshot_local_backdrop(child, snapshot, lens);
+                    return;
+                }
+                let (x, y) = object.pivot(w, h);
                 snapshot.save();
                 snapshot.translate(&gtk::graphene::Point::new(x, y));
                 let (sx, sy) = object.axes();
@@ -211,6 +216,145 @@ impl ZoomIcon {
         *widget.imp().child.borrow_mut() = Some(child.clone());
         widget
     }
+    fn pivot(&self, w: f32, h: f32) -> (f32, f32) {
+        if self.imp().mode.get() == Mode::Icon {
+            // Grow around the original center. For very large tiles, reserve
+            // the edge track for running indicators instead of clipping icons.
+            let outward = (self.imp().visual.get() as f32 / 2.).min(12.);
+            return match self.imp().edge.get() {
+                DockEdge::Bottom => (w / 2., h - outward),
+                DockEdge::Left => (outward, h / 2.),
+                DockEdge::Right => (w - outward, h / 2.),
+            };
+        }
+        anchor(self.imp().edge.get(), w, h)
+    }
+    // Snapshot the styled surface once, then reuse the node. Outside the
+    // lens there are just two unchanged regions. The bounded strips inside
+    // it preserve the theme's colours/border/opacity without scaling the
+    // entire plate upwards or relaying out its children.
+    fn snapshot_local_backdrop(
+        &self,
+        child: &gtk::Widget,
+        snap: &gtk::Snapshot,
+        (center, radius, peak): (f32, f32, f32),
+    ) {
+        let scene = gtk::Snapshot::new();
+        self.snapshot_child(child, &scene);
+        let Some(node) = scene.to_node() else {
+            return;
+        };
+        let w = self.width() as f32;
+        let h = self.height() as f32;
+        let edge = self.imp().edge.get();
+        let side = edge.vertical();
+        let length = if side { h } else { w };
+        let (ax, ay) = anchor(edge, w, h);
+        let span = self.imp().span.get() as f32;
+        let outer = (length * (span - 1.) / 2.).ceil();
+        Self::backdrop_strips(length, outer, (center, radius, peak), |p, q, z| {
+            let (sx, sy) = if side { (z, span) } else { (span, z) };
+            let clip = if side {
+                graphene::Rect::new(-w, p, 3. * w, q - p)
+            } else {
+                graphene::Rect::new(p, -h, q - p, 3. * h)
+            };
+            snap.push_clip(&clip);
+            snap.save();
+            snap.translate(&graphene::Point::new(ax, ay));
+            snap.scale(sx, sy);
+            snap.translate(&graphene::Point::new(-ax, -ay));
+            snap.append_node(&node);
+            snap.restore();
+            snap.pop();
+        });
+    }
+    fn backdrop_strips(
+        length: f32,
+        outer: f32,
+        (center, radius, peak): (f32, f32, f32),
+        mut visit: impl FnMut(f32, f32, f32),
+    ) {
+        let mut p = -outer;
+        let end = length + outer;
+        let left = (center - radius).floor().clamp(p, end);
+        let right = (center + radius).ceil().clamp(p, end);
+        while p < end {
+            let q = if p < left {
+                left
+            } else if p >= right {
+                end
+            } else {
+                (p + 3.).min(right)
+            };
+            let f = (((p + q) * 0.5 - center).abs() / radius).min(1.);
+            let z = 1. + peak * (1. - f * f).powi(2);
+            visit(p, q, z);
+            p = q;
+        }
+    }
+    /// Extend the Wayland input mask only over the local painted bulge.
+    /// A bounding box at maximum scale would intercept other windows above
+    /// distant, transparent parts of the dock. Account for rounded ends.
+    pub(crate) fn add_lens_input(
+        &self,
+        native: &impl IsA<gtk::Widget>,
+        region: &gtk::cairo::Region,
+        radius: f32,
+    ) {
+        let Some(lens) = self.imp().lens.get() else {
+            return;
+        };
+        let Some(b) = self.compute_bounds(native) else {
+            return;
+        };
+        let edge = self.imp().edge.get();
+        let side = edge.vertical();
+        let (along, cross, along0, cross0) = if side {
+            (b.height(), b.width(), b.y(), b.x())
+        } else {
+            (b.width(), b.height(), b.x(), b.y())
+        };
+        let span = self.imp().span.get() as f32;
+        let exact_outer = along * (span - 1.) / 2.;
+        let r = radius.min(along / 2.).min(cross / 2.);
+        Self::backdrop_strips(along, exact_outer.ceil(), lens, |p, q, z| {
+            if z <= 1.0001 {
+                return;
+            }
+            let p = p.max(-exact_outer);
+            let q = q.min(along + exact_outer);
+            let distance = ((p + exact_outer).min(along + exact_outer - q) / span).clamp(0., r);
+            let inset = r - (r * r - (r - distance).powi(2)).max(0.).sqrt();
+            let new = (cross - inset) * z;
+            let (lo, hi) = if edge == DockEdge::Left {
+                (cross0 + cross / 2., cross0 + new)
+            } else {
+                (cross0 + cross - new, cross0 + cross / 2.)
+            };
+            let a = (along0 + p).ceil() as i32;
+            let b = (along0 + q).ceil() as i32;
+            let c = lo.ceil() as i32;
+            let d = hi.floor() as i32;
+            if b > a && d > c {
+                let rect = if side {
+                    gtk::cairo::RectangleInt::new(c, a, d - c, b - a)
+                } else {
+                    gtk::cairo::RectangleInt::new(a, c, b - a, d - c)
+                };
+                let _ = region.union_rectangle(&rect);
+            }
+        });
+    }
+    /// Lens center is along the stable, unscaled backdrop in its own coordinates.
+    pub fn set_local_backdrop(&self, lens: Option<(f32, f32, f32)>) -> bool {
+        if self.imp().lens.replace(lens) != lens {
+            self.queue_draw();
+            true
+        } else {
+            false
+        }
+    }
     fn axes(&self) -> (f32, f32) {
         let scale = self.scale() as f32;
         let span = self.imp().span.get() as f32;
@@ -257,7 +401,7 @@ impl ZoomIcon {
     }
     pub fn painted_bounds(&self, target: &impl IsA<gtk::Widget>) -> Option<gtk::graphene::Rect> {
         let rect = self.compute_bounds(target)?;
-        let (x, y) = anchor(self.imp().edge.get(), rect.width(), rect.height());
+        let (x, y) = self.pivot(rect.width(), rect.height());
         let (sx, sy) = self.axes();
         let visual = self.imp().visual.get() as f32;
         let (width, height) = if self.imp().mode.get() == Mode::Backdrop {

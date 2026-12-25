@@ -13,6 +13,7 @@ pub(super) enum Operation {
     Create(glib::GString, CreateKind, Option<templates::Source>),
     Rename(gio::File, glib::GString),
     Trash(Vec<gio::File>),
+    DeleteTrashed(Vec<gio::File>),
 }
 
 impl Tab {
@@ -150,10 +151,24 @@ impl Tab {
         let name = self.selected().map(|(_, name)| name);
         let tab = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            if mosaic_files::trash::confirm_move(&parent, name.as_deref(), files.len()).await
+            let in_trash = mosaic_files::trash::is_root(&directory);
+            let accepted = if in_trash {
+                mosaic_files::trash::confirm_delete(&parent, name.as_deref(), files.len()).await
+            } else {
+                mosaic_files::trash::confirm_move(&parent, name.as_deref(), files.len()).await
+            };
+            if accepted
                 && let Some(tab) = tab.upgrade()
+                && tab.directory().equal(&directory)
+                && !tab.loading()
+                && tab.selected_files() == files
             {
-                tab.perform(directory, Operation::Trash(files));
+                let operation = if in_trash {
+                    Operation::DeleteTrashed(files)
+                } else {
+                    Operation::Trash(files)
+                };
+                tab.perform(directory, operation);
             }
         });
     }
@@ -166,7 +181,6 @@ impl Tab {
         self.update_controls();
         self.update_status();
         let tab = Rc::downgrade(self);
-        let browser = self.browser.clone();
         let hold = self
             .parent_window()
             .and_then(|window| window.application())
@@ -206,10 +220,20 @@ impl Tab {
                     "rename_failed",
                     tr("Не удалось переименовать объект"),
                 ),
+                Operation::DeleteTrashed(files) => {
+                    let total = files.len();
+                    let (succeeded, result) = mosaic_files::trash::delete_selected(files).await;
+                    trashed = Some((succeeded, total, tr("Удалено")));
+                    (
+                        result,
+                        "delete_trashed_failed",
+                        tr("Не удалось удалить из корзины"),
+                    )
+                }
                 Operation::Trash(files) => {
                     let total = files.len();
                     let (succeeded, result) = mosaic_files::trash::move_files(files).await;
-                    trashed = Some((succeeded, total));
+                    trashed = Some((succeeded, total, tr("В корзине")));
                     (
                         result,
                         "trash_failed",
@@ -217,31 +241,19 @@ impl Tab {
                     )
                 }
             };
-            let changed = result.is_ok() || trashed.is_some_and(|(done, _)| done > 0);
-            let browser = browser.upgrade().filter(|_| changed);
-            if let Some(browser) = &browser {
-                browser.folder_sizes.invalidate(directory.path());
-            }
-            let Some(tab) = tab.upgrade() else {
-                if let Some(browser) = browser {
-                    browser.refresh_folder_sizes();
-                }
-                return;
-            };
+            let changed = result.is_ok() || trashed.is_some_and(|(done, _, _)| done > 0);
+            let Some(tab) = tab.upgrade() else { return };
             tab.mutating.set(false);
             if changed && tab.directory().equal(&directory) && !tab.loading() {
                 tab.navigate_to(Navigation::Reload, false, created.into_iter().collect());
             }
-            if let Some(browser) = browser {
-                browser.refresh_folder_sizes();
-            }
             if let Err(error) = result {
-                if let Some((done, total)) = trashed
+                if let Some((done, total, progress)) = trashed
                     && total > 1
                 {
                     tab.file_error(
                         event,
-                        &format!("{} {done} {} {total}. {message}", tr("В корзине"), tr("из")),
+                        &format!("{progress} {done} {} {total}. {message}", tr("из")),
                         &error,
                     );
                 } else {

@@ -13,16 +13,10 @@ name = "mosaic-files"
 path = "src/main.rs"
 required-features = ["desktop"]
 
-[[bin]]
-name = "mosaic-folder-index"
-path = "src/bin/mosaic-folder-index.rs"
-required-features = ["indexer"]
-
 [features]
 default = []
 file-ui = ["dep:futures-lite", "dep:gtk", "dep:mosaic-platform", "dep:rustix", "dep:tempfile"]
-indexer = ["dep:rustix", "dep:serde", "dep:serde_json", "dep:rusqlite", "dep:async-channel", "dep:tempfile"]
-desktop = ["indexer", "dep:mosaic-design", "file-ui", "dep:async-channel", "dep:image", "dep:mosaic-core", "dep:serde", "dep:serde_json", "dep:toml", "dep:walkdir", "dep:zip"]
+desktop = ["dep:mosaic-design", "file-ui", "dep:async-channel", "dep:image", "dep:mosaic-core", "dep:serde", "dep:serde_json", "dep:toml", "dep:walkdir", "dep:zip"]
 
 [dependencies]
 mosaic-design = { workspace = true, optional = true }
@@ -36,7 +30,6 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 toml = { workspace = true, optional = true }
-rustix = { workspace = true, features = ["fs", "process", "net", "event"], optional = true }
+rustix = { workspace = true, features = ["fs", "process"], optional = true }
 walkdir = { version = "=2.5.0", optional = true }
 zip = { version = "=9.8.2", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz", "ppmd", "zstd"], optional = true }
-rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "cache"], optional = true }

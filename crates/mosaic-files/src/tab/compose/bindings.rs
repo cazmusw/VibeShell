@@ -134,7 +134,6 @@ impl Tab {
                 tab.close_context_menu();
                 tab.update_controls();
                 tab.update_status();
-                tab.schedule_folder_priorities();
             }
         });
         let tab = Rc::downgrade(self);

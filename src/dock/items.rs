@@ -87,6 +87,19 @@ impl Inner {
                 let id = item.id.clone();
                 let weak = Rc::downgrade(self);
                 keys.connect_key_pressed(move |keys, key, _, modifiers| {
+                    if let Some(i) = weak.upgrade()
+                        && i.config.borrow().hover.cards_enabled
+                        && key
+                            == match i.config.borrow().edge {
+                                DockEdge::Bottom => gdk::Key::Up,
+                                DockEdge::Left => gdk::Key::Right,
+                                DockEdge::Right => gdk::Key::Left,
+                            }
+                        && let Some(button) = keys.widget().and_downcast::<gtk::Button>()
+                    {
+                        i.emit(Action::FocusCards(id.clone(), button));
+                        return glib::Propagation::Stop;
+                    }
                     if (key == gdk::Key::Menu
                         || key == gdk::Key::F10
                             && modifiers.contains(gdk::ModifierType::SHIFT_MASK))

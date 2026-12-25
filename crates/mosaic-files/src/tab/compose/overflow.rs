@@ -44,6 +44,19 @@ pub(super) fn install(
         row.append(&hint);
         let proxy = gtk::Button::builder().has_frame(false).child(&row).build();
         tooltip(&proxy, name, shortcut);
+        if icon == "user-trash-symbolic" {
+            let weak_proxy = proxy.downgrade();
+            let weak_label = label.downgrade();
+            source.connect_tooltip_text_notify(move |s| {
+                if let (Some(proxy), Some(label), Some(tip)) =
+                    (weak_proxy.upgrade(), weak_label.upgrade(), s.tooltip_text())
+                {
+                    let name = tip.strip_suffix(" (Delete)").unwrap_or(&tip);
+                    label.set_text(name);
+                    tooltip(&proxy, name, "Delete");
+                }
+            });
+        }
         source
             .bind_property("sensitive", &proxy, "sensitive")
             .sync_create()

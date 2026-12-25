@@ -66,7 +66,6 @@ pub struct Inspector {
     size: gtk::Label,
     modified: gtk::Label,
     permissions: gtk::Label,
-    size_binding: RefCell<Option<glib::Binding>>,
     created: gtk::Label,
     selected: Selected,
     section: Cell<Option<(Page, Option<u32>)>>,
@@ -164,7 +163,6 @@ impl Inspector {
             created: field(6, "Создан"),
             modified: field(7, "Изменён"),
             properties,
-            size_binding: RefCell::default(),
             section: Cell::new(None),
         }
     }
@@ -184,14 +182,6 @@ impl Inspector {
             .build();
         paned.add_css_class("files-inspector-split");
         paned
-    }
-
-    fn unbind_size(&self) {
-        if let Some(binding) = self.size_binding.take()
-            && binding.source().is_some()
-        {
-            binding.unbind();
-        }
     }
 
     fn context(&self, title: &str, glyph: &str, hint: &str) {
@@ -217,7 +207,6 @@ impl Inspector {
             return;
         }
         self.section.set(Some((page, count)));
-        self.unbind_size();
         // An async preview of the old selection must not paint the new page.
         self.selected.borrow_mut().take();
         self.context(
@@ -239,7 +228,6 @@ impl Inspector {
         selected_size: Option<&str>,
     ) {
         self.section.set(None);
-        self.unbind_size();
         let changed = self.selected.borrow().as_ref() != active_row;
         if changed {
             self.selected.replace(active_row.cloned());
@@ -289,16 +277,8 @@ impl Inspector {
             .parse_name();
         self.location.set_text(&path);
         self.location.set_tooltip_text(Some(&path));
-        if let Some(size) = &entry.folder_size {
-            self.size_binding.replace(Some(
-                size.bind_property("text", &self.size, "label")
-                    .sync_create()
-                    .build(),
-            ));
-        } else {
-            self.size
-                .set_text(entry.size.map(glib::format_size).as_deref().unwrap_or("—"));
-        }
+        self.size
+            .set_text(entry.size.map(glib::format_size).as_deref().unwrap_or("—"));
         self.modified.set_text(
             entry
                 .modified

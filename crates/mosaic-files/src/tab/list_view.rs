@@ -74,8 +74,6 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
     let preview = mode != ViewMode::Details && mode != ViewMode::Compact;
     let factory = gtk::SignalListItemFactory::new();
     let context = context.clone();
-    let bind_context = context.clone();
-    let unbind_context = context.clone();
     factory.connect_setup(move |_, item| {
         let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
             return;
@@ -122,21 +120,6 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
         row.append(&name);
         connect_item_actions(item, &row, &context);
         item.set_child(Some(&row));
-        let weak_item = item.downgrade();
-        let map_context = context.clone();
-        row.connect_map(move |_| {
-            if let (Some(tab), Some(item)) = (map_context.borrow().upgrade(), weak_item.upgrade()) {
-                tab.note_visible_folder(&item, true);
-            }
-        });
-        let weak_item = item.downgrade();
-        let unmap_context = context.clone();
-        row.connect_unmap(move |_| {
-            if let (Some(tab), Some(item)) = (unmap_context.borrow().upgrade(), weak_item.upgrade())
-            {
-                tab.note_visible_folder(&item, false);
-            }
-        });
         if preview {
             let weak_item = item.downgrade();
             icon.connect_map(move |icon| {
@@ -175,19 +158,6 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
             label.set_text(&entry.name);
             label.set_tooltip_text(Some(&entry.name));
         }
-        if row.is_mapped()
-            && let Some(tab) = bind_context.borrow().upgrade()
-        {
-            tab.note_visible_folder(item, true);
-        }
-    });
-    factory.connect_unbind(move |_, item| {
-        if let (Some(tab), Some(item)) = (
-            unbind_context.borrow().upgrade(),
-            item.downcast_ref::<gtk::ListItem>(),
-        ) {
-            tab.note_visible_folder(item, false);
-        }
     });
     factory
 }
@@ -196,7 +166,7 @@ pub(super) fn file_list(
     filtered: &gtk::FilterListModel,
     context: &ItemContext,
     name_width: i32,
-) -> (gtk::ColumnView, gtk::MultiSelection, gtk::CustomSorter) {
+) -> (gtk::ColumnView, gtk::MultiSelection) {
     let view = gtk::ColumnView::new(None::<gtk::SelectionModel>);
     view.add_css_class("files-list");
     view.set_show_column_separators(false);
@@ -230,16 +200,10 @@ pub(super) fn file_list(
     });
     kind.set_sorter(Some(&file_sorter(|a, b| a.type_label.cmp(&b.type_label))));
     view.append_column(&kind);
-    let size = size_column(context);
-    let size_sorter = file_sorter(|a, b| {
-        let bytes = |entry: &FileEntry| {
-            entry
-                .size
-                .or_else(|| entry.folder_size.as_ref()?.sort_bytes())
-        };
-        bytes(a).cmp(&bytes(b))
+    let size = details_column(tr("Размер"), SIZE_WIDTH, context, |entry| {
+        entry.size.map(glib::format_size).unwrap_or_default()
     });
-    size.set_sorter(Some(&size_sorter));
+    size.set_sorter(Some(&file_sorter(|a, b| a.size.cmp(&b.size))));
     view.append_column(&size);
     // GTK allocates spare width only to expanding columns and reserves the
     // final column's outer edge, so keep a flexible column after the data.
@@ -283,8 +247,7 @@ pub(super) fn file_list(
     if let Some(active) = view.sorter() {
         sorters.append(active);
     }
-    // Stable name/URI tie-break independent of active direction. Equal sizes
-    // do not reshuffle merely because the service reports them in another order.
+    // Stable name/URI ordering for ties, including directories with no size.
     sorters.append(file_sorter(|a, b| {
         a.name_key
             .cmp(&b.name_key)
@@ -294,7 +257,7 @@ pub(super) fn file_list(
     let model = gtk::SortListModel::new(Some(filtered.clone()), Some(sorters));
     let selection = gtk::MultiSelection::new(Some(model));
     view.set_model(Some(&selection));
-    (view, selection, size_sorter)
+    (view, selection)
 }
 
 fn file_sorter(compare: fn(&FileEntry, &FileEntry) -> std::cmp::Ordering) -> gtk::CustomSorter {
@@ -313,9 +276,14 @@ fn details_column(
 ) -> gtk::ColumnViewColumn {
     let factory = gtk::SignalListItemFactory::new();
     let context = context.clone();
+    let numeric = title == tr("Размер");
     factory.connect_setup(move |_, item| {
         if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
             let label = detail_label();
+            if numeric {
+                label.set_xalign(1.0);
+                label.add_css_class("files-size");
+            }
             connect_item_actions(item, &label, &context);
             item.set_child(Some(&label));
         }
@@ -345,99 +313,4 @@ fn detail_label() -> gtk::Label {
     label.set_xalign(0.0);
     label.set_ellipsize(pango::EllipsizeMode::End);
     label
-}
-
-impl Tab {
-    pub(super) fn size_sort_active(&self) -> bool {
-        self.list
-            .sorter()
-            .and_downcast::<gtk::ColumnViewSorter>()
-            .is_some_and(|sorter| {
-                (0..sorter.n_sort_columns()).any(|i| {
-                    sorter
-                        .nth_sort_column(i)
-                        .0
-                        .and_then(|column| column.sorter())
-                        .as_ref()
-                        == Some(self.size_sorter.upcast_ref())
-                })
-            })
-    }
-}
-
-fn size_column(context: &ItemContext) -> gtk::ColumnViewColumn {
-    let factory = gtk::SignalListItemFactory::new();
-    let context = context.clone();
-    factory.connect_setup(move |_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
-            return;
-        };
-        let cell = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-        cell.add_css_class("files-size-cell");
-        let label = detail_label();
-        label.set_xalign(1.0);
-        label.set_hexpand(true);
-        label.add_css_class("files-size");
-        let indicator = gtk::Label::builder()
-            .accessible_role(gtk::AccessibleRole::Presentation)
-            .build();
-        indicator.add_css_class("files-size-state");
-        indicator.set_width_chars(1);
-        indicator.set_max_width_chars(1);
-        indicator.set_ellipsize(pango::EllipsizeMode::End);
-        cell.append(&label);
-        cell.append(&indicator);
-        connect_item_actions(item, &cell, &context);
-        item.set_child(Some(&cell));
-        // Screen readers receive the independent localized status description;
-        // the numeric label itself never turns into a progress/status message.
-        label.connect_tooltip_text_notify(|label| {
-            if let Some(text) = label.tooltip_text() {
-                label.update_property(&[gtk::accessible::Property::Description(&text)]);
-            } else {
-                label.reset_property(gtk::AccessibleProperty::Description);
-            }
-        });
-        let label = label.downgrade();
-        let indicator = indicator.downgrade();
-        let bindings: RefCell<Vec<glib::Binding>> = RefCell::default();
-        item.connect_item_notify(move |item| {
-            for binding in bindings.take() {
-                if binding.source().is_some() && binding.target().is_some() {
-                    binding.unbind();
-                }
-            }
-            let (Some(label), Some(indicator)) = (label.upgrade(), indicator.upgrade()) else {
-                return;
-            };
-            let row = item.item().and_downcast::<glib::BoxedAnyObject>();
-            let entry = row.as_ref().map(|row| row.borrow::<FileEntry>());
-            if let Some(size) = entry.as_ref().and_then(|entry| entry.folder_size.as_ref()) {
-                for (property, target) in [("text", "label"), ("description", "tooltip-text")] {
-                    bindings.borrow_mut().push(
-                        size.bind_property(property, &label, target)
-                            .sync_create()
-                            .build(),
-                    );
-                }
-                for (property, target) in [("status", "label"), ("description", "tooltip-text")] {
-                    bindings.borrow_mut().push(
-                        size.bind_property(property, &indicator, target)
-                            .sync_create()
-                            .build(),
-                    );
-                }
-            } else {
-                let text = entry.and_then(|entry| entry.size).map(glib::format_size);
-                label.set_text(text.as_deref().unwrap_or_default());
-                label.set_tooltip_text(text.as_deref());
-                indicator.set_text("");
-                indicator.set_tooltip_text(None);
-            }
-        });
-    });
-    let column = gtk::ColumnViewColumn::new(Some(tr("Размер")), Some(factory));
-    column.set_fixed_width(SIZE_WIDTH);
-    column.set_resizable(true);
-    column
 }

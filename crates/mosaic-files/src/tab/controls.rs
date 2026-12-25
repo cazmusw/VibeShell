@@ -42,7 +42,6 @@ impl Tab {
                     self.search.emit_by_name::<()>("search-changed", &[]);
                 }
                 self.update_filter();
-                self.schedule_folder_priorities();
             }
             Command::Properties | Command::CopyPath => {
                 let selection = self.selection.selection();
@@ -121,7 +120,7 @@ impl Tab {
         );
         self.refresh.set_sensitive(can_navigate);
         self.address.widget.set_sensitive(can_navigate);
-        let trash_root = directory.has_uri_scheme("trash") && directory.parent().is_none();
+        let trash_root = mosaic_files::trash::is_root(&directory);
         self.empty_trash.set_visible(trash_root);
         self.empty_trash.set_sensitive(
             trash_root
@@ -140,8 +139,22 @@ impl Tab {
         let selected = self.selection.selection().size();
         self.create.set_sensitive(editable);
         self.rename.set_sensitive(editable && selected == 1);
-        self.trash
-            .set_sensitive(editable && selected != 0 && !directory.has_uri_scheme("admin"));
+        let trash_ready = trash_root
+            && self.loaded.get()
+            && !self.loading()
+            && can_navigate
+            && self.browser.upgrade().is_some_and(|b| {
+                !b.confirming_trash.get() && b.trash.state() != TrashState::Clearing
+            });
+        if trash_root {
+            self.trash.add_css_class("files-trash-location");
+        } else {
+            self.trash.remove_css_class("files-trash-location");
+        }
+        crate::live_labels::update_trash_label(self.trash.upcast_ref());
+        self.trash.set_sensitive(
+            selected != 0 && (trash_ready || (editable && !directory.has_uri_scheme("admin"))),
+        );
         let clipboard_ready = self.can_transfer(&directory);
         let local_selection = clipboard_ready && selected != 0;
         self.copy.set_sensitive(local_selection);

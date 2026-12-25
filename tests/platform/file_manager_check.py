@@ -13,7 +13,6 @@ import time
 import tomllib
 import zipfile
 import zlib
-from files_index_cache import last_allocated
 
 
 def run(args, env, root, children, logs, ctl, wait, windows):
@@ -953,36 +952,6 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         assert "ppt/slides/slide1.xml" in archive.namelist()
     control("w")
 
-    size_fixture = home / "folder-count-fixture"
-    measured = size_fixture / "counted"
-    deep = measured / "nested" / "deeper"
-    deep.mkdir(parents=True)
-    (measured / "top.txt").write_bytes(b"x" * 100)
-    counted_file = deep / "nested.txt"
-    counted_file.write_bytes(b"y" * 221)
-    (measured / "outside").symlink_to(notes, target_is_directory=True)
-    def cached_folder_bytes():
-        return last_allocated(files_env["XDG_CACHE_HOME"], measured)
-
-    open_folder(size_fixture)
-    def disk_usage():
-        return sum(p.lstat().st_blocks * 512 for p in (measured, *measured.rglob("*")))
-
-    wait(lambda: cached_folder_bytes() == disk_usage(), seconds=5)
-    if args.grim:
-        def size_cell():
-            return subprocess.check_output([args.grim, "-g", "1045,195 87x30", "-"],
-                                           env=env, timeout=5)
-
-        before_size_change = size_cell()
-        preview("preview-files-folder-sizes.png")
-
-    # An external writer under a grandchild must update the visible size without F5.
-    counted_file.write_bytes(b"z" * 65536)
-    wait(lambda: cached_folder_bytes() == disk_usage(), seconds=5)
-    if args.grim:
-        wait(lambda: size_cell() != before_size_change, seconds=5)
-
     shortcuts = home / "shortcuts"
     shortcuts.mkdir()
     open_folder(shortcuts)
@@ -1219,7 +1188,6 @@ def run(args, env, root, children, logs, ctl, wait, windows):
               "context_refresh_reads_external_changes": True,
               "tab_context_moves_and_closes_relative_to_selected_tab": True,
               "tab_context_refresh_reads_its_own_directory": True,
-              "folder_sizes_persist_skip_symlinks_and_refresh_nested_changes": True,
               "access_denied_offer_cancelled": not os.geteuid() == 0}
     Path(args.report).with_name("files.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result), flush=True)

@@ -1,4 +1,4 @@
-/* Only loaded by the Files process. */
+/* Shared Explorer dark palette for Files and Archive Manager. */
 :root {
     --files-canvas: #191919;
     --files-sidebar: #191919;

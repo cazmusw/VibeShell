@@ -46,6 +46,27 @@ pub(crate) fn accessible(w: &impl IsA<gtk::Widget>, key: &'static str) {
         w.update_property(&[gtk::accessible::Property::Label(s)])
     });
 }
+pub(crate) fn update_trash_label(w: &gtk::Widget) {
+    let title = crate::locale::tr(if w.has_css_class("files-trash-location") {
+        "Удалить из корзины"
+    } else {
+        "Переместить в корзину"
+    });
+    let tip = format!("{title} (Delete)");
+    if w.tooltip_text().as_deref() != Some(&tip) {
+        w.set_tooltip_text(Some(&tip));
+        w.update_property(&[gtk::accessible::Property::Label(title)]);
+    }
+}
+pub(crate) fn trash_button() -> gtk::Button {
+    let b = gtk::Button::builder()
+        .icon_name("user-trash-symbolic")
+        .build();
+    track(&b, "Переместить в корзину", |w, _| {
+        update_trash_label(w)
+    });
+    b
+}
 pub(crate) fn icon_button(icon: &str, key: &'static str) -> gtk::Button {
     let b = crate::tab::icon_button(icon, crate::locale::tr(key));
     track(&b, key, |w, s| {

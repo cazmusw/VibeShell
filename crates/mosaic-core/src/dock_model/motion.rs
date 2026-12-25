@@ -40,17 +40,37 @@ pub fn dock_lens(
     hover: &crate::settings::DockHover,
 ) -> Vec<LensSlot> {
     let strength = f64::from(hover.zoom_percent) / 100. * amount;
-    let desired: Vec<_> = centers
+    let mut desired: Vec<_> = centers
         .iter()
         .map(|&center| {
             let distance = center - cursor;
             let spread = (distance / (slot_size * 0.7)).tanh();
+            // Spread nearest neighbours, not every icon on the same side of
+            // the cursor. The compact envelope reaches zero smoothly.
+            let radius = f64::from(hover.radius_percent.clamp(25, 200)) / 100.;
+            let t = ((distance.abs() / slot_size - radius - 0.75) / 3.0).clamp(0., 1.);
+            let taper = 1. - t * t * (3. - 2. * t);
             LensSlot {
-                scale: 1. + (zoom_with(distance, slot_size, true, false, hover) - 1.) * amount,
-                offset: slot_size * spread * strength * 0.46,
+                scale: 1.
+                    + (zoom_with(distance, slot_size, true, false, hover) - 1.) * amount * taper,
+                offset: slot_size * spread * strength * 0.46 * taper,
             }
         })
         .collect();
+    // Respect the available gap even where the envelope falls back to
+    // zero; compressed docks must not push an unscaled neighbour aside.
+    for i in 1..desired.len() {
+        let gap = (centers[i] - centers[i - 1] - visual_size - 2.).max(0.);
+        if desired[i].offset < 0. {
+            desired[i].offset = desired[i].offset.max(desired[i - 1].offset - gap);
+        }
+    }
+    for i in (1..desired.len()).rev() {
+        let gap = (centers[i] - centers[i - 1] - visual_size - 2.).max(0.);
+        if desired[i - 1].offset > 0. {
+            desired[i - 1].offset = desired[i - 1].offset.min(desired[i].offset + gap);
+        }
+    }
     let mut frame = desired.clone();
     for (index, (positions, pair)) in centers.windows(2).zip(desired.windows(2)).enumerate() {
         let distance = (positions[1] + pair[1].offset) - (positions[0] + pair[0].offset);

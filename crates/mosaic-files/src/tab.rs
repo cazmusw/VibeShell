@@ -13,7 +13,7 @@ use mosaic_files::trash::TrashState;
 use mosaic_files::{file_clipboard, file_drag, windows_launch};
 use std::{
     cell::{Cell, RefCell},
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
 };
@@ -108,15 +108,6 @@ pub struct Tab {
     filtered: gtk::FilterListModel,
     filter: gtk::CustomFilter,
     selection: gtk::MultiSelection,
-    size_sorter: gtk::CustomSorter,
-    resort_pending: Cell<bool>,
-    folder_roster: RefCell<Rc<HashMap<PathBuf, filesystem::FolderSize>>>,
-    open_size_paths: RefCell<Vec<PathBuf>>,
-    pending_size_keys: RefCell<HashMap<PathBuf, filesystem::FolderSize>>,
-    size_epoch: Cell<u64>,
-    size_status_dirty: Cell<bool>,
-    visible_folders: RefCell<HashMap<usize, PathBuf>>,
-    priority_pending: Cell<bool>,
 }
 
 impl Drop for Tab {

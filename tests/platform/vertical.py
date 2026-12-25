@@ -50,6 +50,7 @@ p.add_argument('--tray',action='store_true')
 p.add_argument('--tray-fixture')
 p.add_argument('--monitors',action='store_true')
 p.add_argument('--dock-behavior',action='store_true')
+p.add_argument('--dock-hover-geometry',action='store_true')
 p.add_argument('--dock-close',action='store_true')
 p.add_argument('--task-manager')
 p.add_argument('--dock-edges',action='store_true')
@@ -354,6 +355,9 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
         if a.dock_behavior:
             from dock_behavior import run
             run(a,env,children,logs,ctl,wait,fixture,windows,config_file)
+        if a.dock_hover_geometry:
+            from dock_hover_geometry import run
+            run(a,env,children,logs,ctl,wait,windows)
         if a.dock_edges:
             from dock_edges import run
             run(a,env,children,ctl,wait)

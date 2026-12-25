@@ -12,7 +12,6 @@ mod commands;
 mod explorer_icons;
 mod file_manager_bus;
 mod filesystem;
-mod folder_sizes;
 mod inspector;
 mod live_labels;
 mod photos;

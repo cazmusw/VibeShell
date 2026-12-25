@@ -48,7 +48,12 @@ impl DockView {
         if let Some(timer) = self.cards_timer.borrow_mut().take() {
             timer.remove();
         }
-        if self.cards.borrow().is_none() {
+        if self
+            .cards
+            .borrow()
+            .as_ref()
+            .is_none_or(|open| open.keyboard.get())
+        {
             return;
         }
         let weak = Rc::downgrade(self);
@@ -76,16 +81,21 @@ impl DockView {
 pub(super) struct WindowCards {
     pub(super) app: String,
     pub(super) rows: Vec<WindowCard>,
+    pub(super) list: gtk::Box,
+    pub(super) keyboard: Cell<bool>,
     pub(super) popup: gtk::Popover,
 }
 pub(super) struct DockMenu {
     pub(super) app: String,
     pub(super) windows: Vec<(u64, u32)>,
+    pub(super) rows: Vec<((u64, u32), gtk::Box)>,
     pub(super) popup: gtk::Popover,
 }
 pub(super) struct WindowCard {
     pub(super) key: (u64, u32),
     pub(super) button: gtk::Button,
+    pub(super) item: gtk::Overlay,
+    pub(super) close: gtk::Button,
     pub(super) title: gtk::Label,
     pub(super) status: Cell<&'static str>,
     pub(super) preview: CardPreview,
@@ -112,7 +122,7 @@ impl CardPreview {
         stack.add_named(fallback, Some("fallback"));
         if capture_available {
             let canvas = gtk::Overlay::new();
-            canvas.set_size_request(248, height);
+            canvas.set_height_request(height);
             canvas.add_css_class("dock-window-preview");
             canvas.add_overlay(&picture);
             stack.add_named(&canvas, Some("frame"));
@@ -147,7 +157,10 @@ impl CardPreview {
 impl WindowCard {
     pub(super) fn visible_in(&self, scroll: &gtk::ScrolledWindow) -> bool {
         self.button.compute_bounds(scroll).is_some_and(|bounds| {
-            bounds.y() + bounds.height() > 0. && bounds.y() < scroll.height() as f32
+            bounds.x() + bounds.width() > 0.
+                && bounds.x() < scroll.width() as f32
+                && bounds.y() + bounds.height() > 0.
+                && bounds.y() < scroll.height() as f32
         })
     }
 
@@ -164,6 +177,10 @@ impl WindowCard {
         } else {
             "Открыто"
         });
+        let close_label = format!("Закрыть окно: {}", self.title.text());
+        self.close
+            .update_property(&[gtk::accessible::Property::Label(&close_label)]);
+        self.close.set_tooltip_text(Some(&close_label));
         self.describe();
     }
     pub(super) fn describe(&self) {

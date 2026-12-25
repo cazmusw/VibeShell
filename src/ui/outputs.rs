@@ -52,6 +52,7 @@ impl View {
                 match action {
                     Action::Activate(id) => v.activate(&d, &id),
                     Action::Hover(id, button) => v.hover_cards(&d, id, button),
+                    Action::FocusCards(id, button) => v.focus_cards(&d, &id, &button),
                     Action::HoverLeave => d.defer_cards_close(v.cards_hide_delay()),
                     Action::CancelHover => d.close_cards(),
                     Action::Menu(id, b) => v.menu(&d, &b, &id),

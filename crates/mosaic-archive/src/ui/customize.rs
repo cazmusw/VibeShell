@@ -186,17 +186,21 @@ fn dropdown(parent: &gtk::Box, title: &str, values: &[&str], initial: u32) -> gt
     parent.append(&row);
     control
 }
+fn theme_names() -> [&'static str; Theme::ALL.len()] {
+    Theme::ALL.map(|theme| match theme {
+        Theme::ClassicLight => "Classic Light",
+        Theme::ClassicDark => "Classic Dark",
+        Theme::System => "System",
+        Theme::FilesDark => tr("Тёмная, как в Проводнике", "Files Dark"),
+    })
+}
 pub fn themes(w: &Rc<Window>) {
     let (win, body) = dialog(w, commands::title("themes"));
     win.set_modal(true);
     win.set_default_size(360, 170);
     let app = w.app();
-    let list = gtk::DropDown::from_strings(&["Classic Light", "Classic Dark", "System"]);
-    list.set_selected(match app.prefs.borrow().theme {
-        Theme::ClassicLight => 0,
-        Theme::ClassicDark => 1,
-        Theme::System => 2,
-    });
+    let list = gtk::DropDown::from_strings(&theme_names());
+    list.set_selected(app.prefs.borrow().theme.index());
     list.update_property(&[gtk::accessible::Property::Label(tr("Тема", "Theme"))]);
     body.append(&list);
     let ok = gtk::Button::with_label("OK");
@@ -214,11 +218,7 @@ pub fn themes(w: &Rc<Window>) {
     });
     let close = win.downgrade();
     ok.connect_clicked(move |_| {
-        let theme = match list.selected() {
-            1 => Theme::ClassicDark,
-            2 => Theme::System,
-            _ => Theme::ClassicLight,
-        };
+        let theme = Theme::from_index(list.selected());
         let mut next = app.prefs.borrow().clone();
         next.theme = theme;
         if let Err(e) = next.save() {
@@ -267,20 +267,12 @@ pub fn settings(w: &Rc<Window>, page: u32) {
         let theme = dropdown(
             &appearance,
             tr("Тема", "Theme"),
-            &["Classic Light", "Classic Dark", "System"],
-            match initial.theme {
-                Theme::ClassicLight => 0,
-                Theme::ClassicDark => 1,
-                Theme::System => 2,
-            },
+            &theme_names(),
+            initial.theme.index(),
         );
         let d = draft.clone();
         theme.connect_selected_notify(move |s| {
-            d.borrow_mut().theme = match s.selected() {
-                1 => Theme::ClassicDark,
-                2 => Theme::System,
-                _ => Theme::ClassicLight,
-            }
+            d.borrow_mut().theme = Theme::from_index(s.selected());
         });
         let language = dropdown(
             &appearance,

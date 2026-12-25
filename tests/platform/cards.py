@@ -12,14 +12,14 @@ from dock_behavior import DOCK_EDGE_MARGIN, first_bottom_icon
 def indicator_marks(args, env, output, dock):
     x, y = first_bottom_icon(dock, output['width'], output['height'], 90)
     x += output['x'] - 24
-    y = output['y'] + output['height'] - 43
+    y = output['y'] + output['height'] - DOCK_EDGE_MARGIN - 39
     shot = subprocess.check_output(
         [args.grim, '-t', 'ppm', '-s', '1', '-g', f'{x},{y} 48x26', '-'],
         env=env, timeout=5,
     )
     magic, size, maximum, pixels = shot.split(b'\n', 3)
     assert (magic, size, maximum) == (b'P6', b'48 26', b'255')
-    ink = bytes.fromhex('bddaff')
+    ink = bytes.fromhex('ffff00')
     columns = {index // 3 % 48 for index in range(0, len(pixels), 3)
                if pixels[index:index + 3] == ink}
     return sum(column - 1 not in columns for column in columns)
@@ -44,6 +44,9 @@ def check_indicators(args, env, ctl, wait, windows):
             actual = indicator_marks(args, env, output, dock())
             raise AssertionError(f'Expected {expected} marks, saw {actual}: {dock()}') from error
 
+    # Pin a known high-contrast accent in the isolated fixture. Yellow is
+    # already >= 7:1 against this dark palette, so accent-ink stays #FFFF00.
+    ctl("config", "set", "theme.mode='dark'\ntheme.accent='#FFFF00'")
     baseline = dock()
     wait_marks(0)
     for expected in range(1, 5):
@@ -157,9 +160,9 @@ def run(args, env, processes, logs, ctl, wait, windows):
     hover()
     wait(lambda: len(cards()) == 2)
     state = tomllib.loads(ctl("dock", "state").stdout)
-    # The final row is immediately above the bottom-anchored Dock.
+    # The second card is to the right of the anchor in the horizontal strip.
     app_center, _ = first_bottom_icon(state, width, height, 90)
-    send(f"move {app_center} {height - DOCK_EDGE_MARGIN - state['height'] - 20}")
+    send(f"move {min(width - 28, app_center + 110)} {height - DOCK_EDGE_MARGIN - state['height'] - 20}")
     time.sleep(0.30)
     assert cards() == [first[1], second[1]]
     click()

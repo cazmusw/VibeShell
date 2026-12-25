@@ -25,9 +25,11 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     def group():
         return [row for row in windows() if row[2] == '"mosaic-stage-0-probe"']
 
-    originals = [fixture("red", "original"), fixture("blue", "original")]
+    originals = [fixture("red", "original")]
+    wait(lambda: len(group()) == 1)
+    originals.append(fixture("blue", "original"))
     wait(lambda: len(group()) == 2)
-    ctl("config", "set", "dock.magnification=false\ndock.hover.cards_show_delay_ms=100")
+    ctl("config", "set", "dock.magnification=false\ndock.hover.cards_enabled=true\ndock.hover.cards_show_delay_ms=100")
     log = (root / "live-pointer.log").open("w+")
     logs.append(log)
     pointer = subprocess.Popen(
@@ -53,16 +55,27 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         ppm = subprocess.check_output([args.grim, "-t", "ppm", "-o", "HEADLESS-1", "-"], env=env, timeout=5)
         magic, dimensions, max_value, pixels = ppm.split(b"\n", 3)
         assert (magic, dimensions, max_value) == (b"P6", b"1280 720", b"255")
-        # Sample entirely inside the popover's column at the middle of its cards.
-        # The source windows can be behind the popover and visible beside it.
-        region = b"".join(pixels[(y * 1280 + 504) * 3:(y * 1280 + 652) * 3]
-                          for y in (*range(405, 457), *range(530, 582)))
-        return all(region.count(color) > 3500 for color in colors)
+        # Minimized synthetic windows cannot paint the output. Require genuine
+        # neighboring thumbnail pixels on the same scan lines in the popup;
+        # vertical stacks, two copies of one frame and fallback icons fail.
+        together = 0
+        for y in range(300, 630):
+            row = pixels[(y * 1280) * 3:((y + 1) * 1280) * 3]
+            runs = [row.find(color * 30) for color in colors]
+            together += all(x >= 0 for x in runs) and runs == sorted(runs)
+        return together >= 20
 
     red, blue, green = bytes((251, 25, 79)), bytes((20, 170, 246)), bytes((34, 217, 82))
+    for row in group():
+        ctl("window", "minimize", *row[:2])
+    wait(lambda: all(row[4] == "true" for row in group()))
     hover()
     wait(lambda: len(ctl("dock", "cards").stdout.split()) == 2)
-    wait(lambda: count((red, blue)), seconds=5)
+    try:
+        wait(lambda: count((red, blue)), seconds=5)
+    except TimeoutError:
+        subprocess.run([args.grim, "-o", "HEADLESS-1", report / "preview-strip-failure.png"], env=env, check=True, timeout=5)
+        raise
     subprocess.run([args.grim, "-o", "HEADLESS-1", report / "preview-live-cards.png"], env=env, check=True, timeout=5)
     marker.touch()
     wait(lambda: count((green, blue)) and not count((red,)), seconds=5)

@@ -64,4 +64,3 @@
 
 /* The state glyph occupies the same slot for every row, including files and
    verified sizes; updates cannot resize cells or alter row spacing. */
-.mosaic-files .files-size-state { font-variant-numeric: tabular-nums; min-width: 1.3em; }

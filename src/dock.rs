@@ -25,7 +25,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const EDGE_MARGIN: i32 = 4;
+const EDGE_MARGIN: i32 = 12;
+const SIDE_MARGIN: i32 = 4;
 
 pub struct Item {
     pub id: String,
@@ -39,6 +40,7 @@ pub struct Item {
 pub enum Action {
     Activate(String),
     Hover(String, gtk::Button),
+    FocusCards(String, gtk::Button),
     HoverLeave,
     CancelHover,
     Menu(String, gtk::Button),

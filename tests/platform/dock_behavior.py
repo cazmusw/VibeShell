@@ -11,7 +11,7 @@ import zlib
 
 
 DARK_DOCK_FILL = '081537'
-DOCK_EDGE_MARGIN = 4
+DOCK_EDGE_MARGIN = 12
 
 
 def first_bottom_icon(dock, width, height, zoom_percent):
@@ -234,12 +234,12 @@ def run(args, env, children, logs, ctl, wait, fixture, windows, config_file):
     def button(code,down):input(f'button {code} {int(down)}')
     def first():
         return first_bottom_icon(state(), width, height, config()['dock']['hover']['zoom_percent'])
-    def backdrop_top(dock):
+    def backdrop_top(dock, sample_x=None):
         top = height - DOCK_EDGE_MARGIN - dock['height']
         pixel_count = min(75, dock['height'])
         shot = subprocess.check_output(
             [args.grim, '-t', 'ppm', '-s', '1', '-g',
-             f'{width // 2},{top} 1x{pixel_count}', '-'], env=env, timeout=5)
+             f'{width // 2 if sample_x is None else sample_x},{top} 1x{pixel_count}', '-'], env=env, timeout=5)
         magic, size, maximum, pixels = shot.split(b'\n', 3)
         assert (magic, size, maximum) == (b'P6', f'1 {pixel_count}'.encode(), b'255')
         return next(row for row in range(pixel_count)
@@ -264,19 +264,23 @@ def run(args, env, children, logs, ctl, wait, fixture, windows, config_file):
         wait(lambda: not state()['animation_active'])
         baseline = state()
         if args.grim:
-            base_top = backdrop_top(baseline)
+            near, _ = first()
+            far = (width + baseline['width']) // 2 - 60
+            base_top = backdrop_top(baseline, near)
+            far_top = backdrop_top(baseline, far)
         x,y=first();move(x,y)
         wait(lambda: state()['max_scale'] > 1.60)
         enlarged = state()
         for key in ('width', 'height', 'exclusive_zone', 'layout_revision'):
             assert enlarged[key] == baseline[key]
         if args.grim:
-            assert backdrop_top(enlarged) < base_top
+            assert backdrop_top(enlarged, near) < base_top
+            assert backdrop_top(enlarged, far) == far_top
         patch('general.reduced_motion=true')
         wait(lambda: not state()['animation_active'])
         assert state()['max_scale'] == 1.
         if args.grim:
-            assert backdrop_top(state()) == base_top
+            assert backdrop_top(state(), near) == base_top
         move(20,300)
         patch('general.reduced_motion=false\ndock.hover.background_percent=12')
         result['background_zoom_keeps_geometry_and_respects_reduced_motion']=True

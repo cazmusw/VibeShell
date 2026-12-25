@@ -18,7 +18,7 @@ pub fn apply_theme(theme: prefs::Theme) {
             prefs::Theme::ClassicLight => {
                 settings.set_gtk_interface_color_scheme(gtk::InterfaceColorScheme::Light)
             }
-            prefs::Theme::ClassicDark => {
+            prefs::Theme::ClassicDark | prefs::Theme::FilesDark => {
                 settings.set_gtk_interface_color_scheme(gtk::InterfaceColorScheme::Dark)
             }
             prefs::Theme::System => settings.reset_property("gtk-interface-color-scheme"),
@@ -28,6 +28,11 @@ pub fn apply_theme(theme: prefs::Theme) {
         prefs::Theme::ClassicLight => include_str!("classic-light.css"),
         prefs::Theme::ClassicDark => include_str!("classic-dark.css"),
         prefs::Theme::System => include_str!("classic-system.css"),
+        prefs::Theme::FilesDark => concat!(
+            include_str!("../../../mosaic-files/src/explorer-dark.css"),
+            "\n",
+            include_str!("files-dark.css"),
+        ),
     };
     PALETTE.with_borrow(|p| {
         if let Some(provider) = p {

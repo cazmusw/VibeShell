@@ -1,4 +1,12 @@
-use mosaic_shell_tools::dock_preview::unique_identifier;
+use mosaic_shell_tools::dock_preview::{surviving_targets, unique_identifier};
+
+#[test]
+fn group_close_is_scoped_to_surviving_original_windows() {
+    let (a, b, c, new, other_epoch) = ((8, 1), (8, 2), (8, 3), (8, 4), (9, 2));
+    let shown = [a, b, c];
+    assert_eq!(surviving_targets(&shown, [c, new, b]), [b, c]);
+    assert!(surviving_targets(&shown, [new, other_epoch]).is_empty());
+}
 
 #[test]
 fn preview_requires_one_matching_window_in_both_catalogs() {

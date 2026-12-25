@@ -126,6 +126,16 @@ fn magnification_is_symmetric_bounded_and_reduced_motion_is_static() {
 }
 
 #[test]
+fn distant_tiles_stay_put_on_a_long_dock() {
+    let centers: Vec<_> = (0..15).map(|i| f64::from(i * 68)).collect();
+    let hover = mosaic_shell_tools::settings::DockHover::default();
+    let f = dock_lens(&centers, centers[7], 52., 52., 1., &hover);
+    for i in [0, 1, 13, 14] {
+        assert_eq!((f[i].scale, f[i].offset), (1., 0.));
+    }
+}
+
+#[test]
 fn lens_spreads_neighbours_without_overlapping_at_any_pointer_position() {
     use mosaic_shell_tools::settings::DockHover;
     let centers = [-128., -64., 0., 64., 128.];

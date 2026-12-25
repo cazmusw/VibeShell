@@ -31,7 +31,6 @@ impl Browser {
             clipboard: Rc::default(),
             bookmarks: RefCell::new(Bookmarks::load()),
             tab_menu: RefCell::default(),
-            folder_sizes: folder_sizes::Queue::new(),
             trash: Trash::new({
                 let browser = browser.clone();
                 move |_| {
@@ -54,7 +53,6 @@ impl Browser {
         let keep_alive = browser.clone();
         window.connect_close_request(move |_| {
             // The window owns the controller, and the controller holds the window weakly.
-            keep_alive.folder_sizes.cancel();
             let menu = keep_alive.tab_menu.take();
             if let Some(menu) = menu {
                 menu.popdown();
@@ -67,7 +65,6 @@ impl Browser {
         browser.install_actions(&window);
         browser.install_file_keys(&window);
         browser.install_tab_switching(&window);
-        browser.install_folder_sizes();
         (browser, window)
     }
 }

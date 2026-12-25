@@ -51,6 +51,65 @@ pub async fn confirm_move(
         == Ok(1)
 }
 
+pub fn is_root(file: &gio::File) -> bool {
+    file.equal(&gio::File::for_uri(URI))
+}
+
+pub async fn confirm_delete(
+    parent: &impl IsA<gtk::Window>,
+    name: Option<&str>,
+    count: usize,
+) -> bool {
+    use crate::files_locale::tr;
+    let message = match name {
+        Some(name) => format!("{} «{name}»", tr("Удалить из корзины навсегда?")),
+        None => format!(
+            "{} ({count})",
+            tr("Удалить выделенные объекты из корзины навсегда?")
+        ),
+    };
+    gtk::AlertDialog::builder()
+        .message(message)
+        .detail(tr("Файлы будут удалены без возможности восстановления."))
+        .buttons([tr("Отмена"), tr("Удалить навсегда")])
+        .cancel_button(0)
+        .default_button(0)
+        .modal(true)
+        .build()
+        .choose_future(Some(parent))
+        .await
+        == Ok(1)
+}
+
+/// Only the selected virtual entries. GVfs owns recursive removal of a trashed directory.
+/// Preflight the complete batch before deleting anything, including a mixed/invalid batch.
+pub async fn delete_selected(files: Vec<gio::File>) -> (usize, Result<(), glib::Error>) {
+    if files.is_empty()
+        || !files
+            .iter()
+            .all(|f| f.has_uri_scheme("trash") && f.parent().as_ref().is_some_and(is_root))
+    {
+        return (
+            0,
+            Err(glib::Error::new(
+                gio::IOErrorEnum::InvalidArgument,
+                crate::files_locale::tr("Недопустимый объект корзины"),
+            )),
+        );
+    }
+    let mut succeeded = 0;
+    let mut first_error = None;
+    for file in files {
+        match file.delete_future(glib::Priority::DEFAULT).await {
+            Ok(()) => succeeded += 1,
+            Err(error) => {
+                first_error.get_or_insert(error);
+            }
+        }
+    }
+    (succeeded, first_error.map_or(Ok(()), Err))
+}
+
 pub async fn move_files(files: Vec<gio::File>) -> (usize, Result<(), glib::Error>) {
     let mut succeeded = 0;
     let mut first_error = None;
@@ -242,6 +301,37 @@ impl Drop for Trash {
     fn drop(&mut self) {
         if let Some(watcher) = self.owner_watch.get_mut().take() {
             gio::bus_unwatch_name(watcher);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn permanent_delete_refuses_empty_root_and_mixed_targets_before_any_io() {
+        let temp = tempfile::tempdir().unwrap();
+        let local = temp.path().join("not-trash");
+        std::fs::write(&local, b"preserve").unwrap();
+        // Negative preflight only: no valid-only batch is ever submitted to any real trash.
+        for batch in [
+            Vec::new(),
+            vec![gio::File::for_uri(URI)],
+            vec![gio::File::for_path(&local)],
+            vec![
+                gio::File::for_uri("trash:///fixture"),
+                gio::File::for_path(&local),
+            ],
+            vec![gio::File::for_uri("trash:///fixture/child")],
+        ] {
+            let (done, result) = glib::MainContext::new().block_on(delete_selected(batch));
+            assert_eq!(done, 0);
+            assert!(
+                result
+                    .unwrap_err()
+                    .matches(gio::IOErrorEnum::InvalidArgument)
+            );
+            assert_eq!(std::fs::read(&local).unwrap(), b"preserve");
         }
     }
 }

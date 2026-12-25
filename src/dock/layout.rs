@@ -15,8 +15,16 @@ impl Inner {
             (DockEdge::Right, Edge::Right),
         ] {
             self.window.set_anchor(anchor, choice == edge);
-            self.window
-                .set_margin(anchor, if choice == edge { EDGE_MARGIN } else { 0 });
+            self.window.set_margin(
+                anchor,
+                if choice != edge {
+                    0
+                } else if edge.vertical() {
+                    SIDE_MARGIN
+                } else {
+                    EDGE_MARGIN
+                },
+            );
             self.trigger.set_anchor(anchor, choice == edge);
         }
         let side = edge.vertical();

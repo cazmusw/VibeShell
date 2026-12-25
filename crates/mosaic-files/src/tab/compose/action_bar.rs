@@ -52,8 +52,7 @@ impl ActionBar {
         let share = crate::live_labels::icon_button("send-to-symbolic", "Поделиться");
         overflow::tooltip(&share, tr("Поделиться"), "Ctrl+Shift+S");
         share.set_action_name(Some("files-share.open"));
-        let trash = crate::live_labels::icon_button("user-trash-symbolic", "Переместить в корзину");
-        overflow::tooltip(&trash, tr("Переместить в корзину"), "Delete");
+        let trash = crate::live_labels::trash_button();
         for (button, name) in [
             (&cut, "edit-cut-symbolic"),
             (&copy, "edit-copy-symbolic"),

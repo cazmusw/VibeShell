@@ -61,18 +61,11 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertEqual({t["name"]: t["required-features"] for t in files["targets"]
                           if "bin" in t["kind"]}, {
             "mosaic-files": ["desktop"],
-            "mosaic-folder-index": ["indexer"],
         })
         self.assertEqual(files["features"]["default"], [])
         self.assertIn("file-ui", files["features"]["desktop"])
-        self.assertIn("indexer", files["features"]["desktop"])
-        # The independent session daemon must remain buildable headlessly.
-        # Constrain its complete feature dependency set; no GTK, Wayland,
-        # device service, or shell UI is allowed through the indexer feature.
-        self.assertEqual(set(files["features"]["indexer"]), {
-            "dep:rustix", "dep:serde", "dep:serde_json", "dep:rusqlite",
-            "dep:async-channel", "dep:tempfile",
-        })
+        self.assertNotIn("indexer", files["features"])
+        self.assertNotIn("rusqlite", {dep["name"] for dep in files["dependencies"]})
         self.assertEqual(set(files["features"]["file-ui"]), {
             "dep:futures-lite", "dep:gtk", "dep:mosaic-platform", "dep:rustix", "dep:tempfile",
         })

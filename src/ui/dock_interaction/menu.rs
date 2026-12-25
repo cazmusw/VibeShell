@@ -18,12 +18,9 @@ impl View {
         popover.set_parent(button);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
         let windows = self.windows.borrow();
-        let (close_action, close_label) = if self.tracker.borrow().force_close_available() {
-            ("force-close", "Принудительно закрыть окно")
-        } else {
-            ("close", "Закрыть окно")
-        };
+        let force_available = self.tracker.borrow().force_close_available();
         let mut menu_windows = Vec::new();
+        let mut menu_rows = Vec::new();
         for w in self
             .dock_windows(dock, &windows)
             .filter(|w| self.key(w) == id)
@@ -41,11 +38,13 @@ impl View {
                 l.set_ellipsize(gtk::pango::EllipsizeMode::End);
             }
             let weak = Rc::downgrade(self);
-            let window = w.clone();
+            let key = (w.epoch, w.id);
+            let app_id = id.to_owned();
+            let owner = Rc::downgrade(dock);
             let p = popover.downgrade();
             b.connect_clicked(move |_| {
-                if let Some(v) = weak.upgrade() {
-                    v.action(&window, "activate");
+                if let (Some(v), Some(d)) = (weak.upgrade(), owner.upgrade()) {
+                    v.live_group_action(&d, &app_id, key, "activate");
                 }
                 if let Some(p) = p.upgrade() {
                     p.popdown();
@@ -53,14 +52,16 @@ impl View {
             });
             row.append(&b);
             let close = gtk::Button::with_label("×");
-            close.update_property(&[gtk::accessible::Property::Label(close_label)]);
-            close.set_tooltip_text(Some(close_label));
+            let label = format!("Закрыть окно: {}", b.label().unwrap_or_default());
+            close.update_property(&[gtk::accessible::Property::Label(&label)]);
+            close.set_tooltip_text(Some(&label));
             let weak = Rc::downgrade(self);
-            let w = w.clone();
+            let app_id = id.to_owned();
+            let owner = Rc::downgrade(dock);
             let p = popover.downgrade();
             close.connect_clicked(move |_| {
-                if let Some(v) = weak.upgrade() {
-                    v.action(&w, close_action);
+                if let (Some(v), Some(d)) = (weak.upgrade(), owner.upgrade()) {
+                    v.live_group_action(&d, &app_id, key, "close");
                 }
                 if let Some(p) = p.upgrade() {
                     p.popdown();
@@ -68,6 +69,7 @@ impl View {
             });
             row.append(&close);
             content.append(&row);
+            menu_rows.push((key, row));
         }
         if !menu_windows.is_empty() {
             let close = gtk::Button::with_label("Закрыть все");
@@ -78,12 +80,15 @@ impl View {
             let p = popover.downgrade();
             close.connect_clicked(move |_| {
                 if let (Some(v), Some(dock)) = (weak.upgrade(), owner.upgrade()) {
-                    let is_current = v
-                        .dock_windows(&dock, &v.windows.borrow())
-                        .filter(|window| v.key(window) == app)
-                        .map(|w| (w.epoch, w.id))
-                        .eq(targets.iter().copied());
-                    if is_current {
+                    let current = v.windows.borrow();
+                    let targets = crate::dock_preview::surviving_targets(
+                        &targets,
+                        v.dock_windows(&dock, &current)
+                            .filter(|window| v.key(window) == app)
+                            .map(|w| (w.epoch, w.id)),
+                    );
+                    drop(current);
+                    if !targets.is_empty() {
                         v.release_dock_focus();
                         let tracker = v.tracker.borrow();
                         for &(epoch, id) in &targets {
@@ -98,6 +103,33 @@ impl View {
                 }
             });
             content.append(&close);
+            if force_available
+                && menu_windows.len() == 1
+                && windows.iter().filter(|w| self.key(w) == id).count() == 1
+            {
+                let target = menu_windows[0];
+                let force = gtk::Button::with_label("Принудительно завершить приложение");
+                let weak = Rc::downgrade(self);
+                let owner = Rc::downgrade(dock);
+                let app = id.to_owned();
+                let popup = popover.downgrade();
+                force.connect_clicked(move |_| {
+                    if let Some(p) = popup.upgrade() {
+                        p.popdown();
+                    }
+                    if let (Some(v), Some(d)) = (weak.upgrade(), owner.upgrade()) {
+                        let all = v.windows.borrow();
+                        let mut group = v.dock_windows(&d, &all).filter(|w| v.key(w) == app);
+                        if let Some(window) = group.next().filter(|w| (w.epoch, w.id) == target)
+                            && group.next().is_none()
+                            && all.iter().filter(|w| v.key(w) == app).count() == 1
+                        {
+                            v.action(window, "force-close");
+                        }
+                    }
+                });
+                content.append(&force);
+            }
         }
         let known = self.app_entry(id).is_some();
         let pins = self.settings.borrow().pins.clone();
@@ -233,6 +265,7 @@ impl View {
         *dock.popup.borrow_mut() = Some(DockMenu {
             app: id.into(),
             windows: menu_windows,
+            rows: menu_rows,
             popup: popover.clone(),
         });
         dock.dock.menu(true);

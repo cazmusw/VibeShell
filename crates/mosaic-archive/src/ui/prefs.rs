@@ -11,6 +11,26 @@ pub enum Theme {
     ClassicLight,
     ClassicDark,
     System,
+    FilesDark,
+}
+impl Theme {
+    pub const ALL: [Self; 4] = [
+        Self::ClassicLight,
+        Self::ClassicDark,
+        Self::System,
+        Self::FilesDark,
+    ];
+
+    pub fn from_index(index: u32) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
+    pub fn index(self) -> u32 {
+        Self::ALL
+            .iter()
+            .position(|theme| *theme == self)
+            .expect("all themes have an option") as u32
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -149,6 +169,20 @@ mod tests {
         assert_eq!(old.theme, Theme::ClassicLight);
         assert_eq!(old.toolbar_icon_size, 36);
     }
+    #[test]
+    fn theme_choices_preserve_existing_preferences_and_round_trip() {
+        for (index, key) in ["classic_light", "classic_dark", "system", "files_dark"]
+            .iter()
+            .enumerate()
+        {
+            let theme: Theme = serde_json::from_value(serde_json::json!(key)).unwrap();
+            assert_eq!(Theme::from_index(index as u32), theme);
+            assert_eq!(theme.index(), index as u32);
+            assert_eq!(serde_json::to_value(theme).unwrap(), *key);
+        }
+        assert_eq!(Theme::from_index(u32::MAX), Theme::default());
+    }
+
     #[test]
     fn normalizes_old_defaults_without_overwriting_custom_order() {
         let old: Prefs = serde_json::from_str(r#"{"small":true,"toolbar":["add","extract","test","preview","remove","find","wizard","info","convert","repair"],"columns":["name","size","packed","type","modified"]}"#).unwrap();

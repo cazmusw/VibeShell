@@ -3,8 +3,6 @@ mod actions;
 #[path = "browser/places.rs"]
 mod places;
 pub(crate) use places::sync_place_selection;
-#[path = "browser/sizes.rs"]
-mod sizes;
 #[path = "browser/tabs.rs"]
 mod tabs;
 #[path = "browser/trash.rs"]
@@ -12,7 +10,7 @@ mod trash_controls;
 #[path = "browser/window.rs"]
 mod window;
 
-use crate::{bookmarks::Bookmarks, folder_sizes, locale, tab};
+use crate::{bookmarks::Bookmarks, locale, tab};
 use gtk::{gdk, gio, glib, prelude::*};
 use locale::{Language, tr};
 use mosaic_files::trash::{self, Trash, TrashState};
@@ -50,7 +48,6 @@ pub(crate) struct Browser {
     pub(crate) clipboard: Rc<Clipboard>,
     bookmarks: RefCell<Result<Bookmarks, std::io::Error>>,
     tab_menu: RefCell<Option<gtk::Popover>>,
-    pub(crate) folder_sizes: Rc<folder_sizes::Queue>,
     pub(crate) trash: Rc<Trash>,
     pub(crate) confirming_trash: Cell<bool>,
 }

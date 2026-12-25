@@ -141,19 +141,15 @@
 элементов	items
 Откройте папку и выберите объект, чтобы увидеть его свойства.	Open a folder and select an item to see its properties.
 Элементов	Items
-Системная ФС	Virtual FS
-Меняется	Changing
 Показать все результаты	Show all results
 В этой папке совпадений нет	No matches in this folder
 Ctrl+F · Поиск по системе при вводе. Enter — все результаты.	Ctrl+F · Search the system as you type. Press Enter for all results.
-Выделенные блоки	Allocated blocks
-Размер актуален	Size up to date
-Предварительный размер	Last known size (stale)
-Неполное измерение	Incomplete measurement
-Индексирование	Indexing
 Недостаточно прав	Permission denied
-Нет наблюдения за изменениями	Change watching unavailable
-Потеря событий файловой системы	Filesystem events lost
-Индексатор недоступен	Indexer unavailable
-Ограничение ресурсов индексатора	Indexer resource limit
 Размер превышает предел	Size exceeds numeric limit
+Удалить из корзины	Delete from Trash
+Удалить из корзины навсегда?	Permanently delete from Trash?
+Удалить выделенные объекты из корзины навсегда?	Permanently delete the selected items from Trash?
+Недопустимый объект корзины	Invalid trash entry
+Удалить навсегда	Delete permanently
+Удалено	Deleted
+Не удалось удалить из корзины	Could not delete from Trash
