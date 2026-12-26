@@ -100,6 +100,20 @@ class SourceReview(ValueError):
 def copy_sources(root,dest,consent=None):
     """Use the exact same bounds/ownership/secret guards as the packaged source editor."""
     guard=source_guard(GUARD)
+    if str(root)==guard["SYSTEM_ROOT"]:
+        tree=guard["official_tree"]()
+        # The private EasyEffects override stays local. Use the module's
+        # optional-file fallback for pure catalog evaluation.
+        for rel,(data,mode) in tree.items():
+            if data is None: continue
+            if rel=="modules/applications/easyeffects.nix":
+                data=data.replace(b"localSettings = /etc/nixos/settings/easyeffects-local.nix;",
+                                  b"localSettings = ../../settings/easyeffects-local.nix;")
+            out=dest/rel
+            out.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
+            out.write_bytes(data)
+            out.chmod(0o755 if mode & 0o111 else 0o644)
+        return tree,None,[]
     repo=guard["Checkout"](str(root),guard["Runtime"](git=GIT))
     try:
         tree=repo.capture()
@@ -239,6 +253,16 @@ def inventory(stage,q,offset,conf):
 
 
 def editor_preview(root,host,target,old,new,source,snapshot):
+    guard=source_guard(GUARD)
+    if str(root)==guard["SYSTEM_ROOT"]:
+        if target!=SOURCES:
+            raise ValueError("Use a trusted Git checkout for lock or upstream pin updates.")
+        args=dict(root=str(root),host=host,path=target,revision=guard["digest"](old.encode()),text=new)
+        result=editor(dict(op="package-preview",**args))
+        expected=guard["system_token"](snapshot[0],new.encode(),guard["Runtime"]())
+        if result["token"] != expected:
+            raise ValueError("System sources changed. Review the catalog again.")
+        return dict(plan=dict(args,token=result.pop("token")),**result)
     current=editor(dict(op="read",root=str(root),path=target))
     if current["text"] != old: raise ValueError("Source changed during preparation. Refresh.")
     args=dict(root=str(root),host=host,path=target,revision=current["revision"],text=new)
@@ -292,7 +316,7 @@ def prepare(stage,root,host,action,k,conf,snapshot):
             if action=="remove" and (resolved["declared"] or resolved["retained"]):
                 raise ValueError("Another NixOS module retains the application in the direct system profile; edit its owning declaration.")
         # Dependencies and separate per-user profiles can still retain an application.
-        effect="Group/direct selection only; other modules or dependencies can retain the package." if action=="remove" else "Changes a direct application selection."
+        effect="Group/direct selection only; other modules or dependencies can retain the package." if action=="remove" else f"{k} → {after.get('version','')} ({after.get('source','')})"
     elif action=="update":
         if not before or sources(stage).get(k)=="excluded": raise ValueError("No configured update source.")
         source=before.get("source")
@@ -334,7 +358,8 @@ def handle(request):
             if plan.get("input") not in INPUTS: raise ValueError("Unknown input.")
             keys.add("input")
         if set(plan)!=keys: raise ValueError("Invalid application preview.")
-        return editor(dict(plan,op="apply",confirmed=True))
+        op="package-write" if plan["root"]=="/etc/nixos" else "apply"
+        return editor(dict(plan,op=op,confirmed=True))
     if op not in ("inventory","search","check","prepare"): raise ValueError("Unknown application operation.")
     raw=request.get("root","")
     if not isinstance(raw,str) or not raw or not Path(raw).is_absolute():
@@ -343,6 +368,8 @@ def handle(request):
     if str(root)!=raw: raise ValueError("Choose the absolute canonical checkout path.")
     if root==Path("/") or not root.is_dir(): raise ValueError("Select the Git checkout, not a system root.")
     host=name(request.get("host","nixos"))
+    if raw=="/etc/nixos" and (host!="nixos" or (op=="prepare" and request.get("action")=="update")):
+        raise ValueError("Use a trusted Git checkout for other hosts, upstream pins or lock updates.")
     offset=request.get("offset",0)
     if type(offset)!=int or not 0<=offset<=100000: raise ValueError("Invalid offset.")
     query=request.get("query","")

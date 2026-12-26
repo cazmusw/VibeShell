@@ -26,7 +26,7 @@ static OPTIONS: std::sync::LazyLock<Vec<OptionRow>> = std::sync::LazyLock::new(|
 fn location() -> PathBuf {
     glib::user_config_dir().join("mosaic-settings/nixos-directory")
 }
-pub(super) fn initial() -> String {
+pub(crate) fn initial() -> String {
     std::fs::read_to_string(location())
         .ok()
         .filter(|s| std::path::Path::new(s).is_absolute())
@@ -41,6 +41,9 @@ pub(super) struct Profile {
     save: gtk::Button,
     body: gtk::Box,
     status: gtk::Label,
+    defaults: RefCell<Value>,
+    versions: gtk::Label,
+    packages: gtk::Label,
     revision: RefCell<Option<String>>,
     changed: Cell<bool>,
     updating: Cell<bool>,
@@ -97,19 +100,58 @@ impl OptionRow {
         }
     }
 
+    fn alternatives<'a>(&'a self, default: &'a Value) -> impl Iterator<Item = &'a Value> {
+        self.values.iter().filter(move |v| *v != default)
+    }
+
+    fn set_options(&self, choice: &gtk::DropDown, default: &Value, selected: &Value) {
+        let first = if default.is_null() {
+            tr("Не определено", "Unresolved").to_string()
+        } else {
+            format!("{} · {}", self.label(default), tr("исходное", "default"))
+        };
+        let mut labels = vec![first];
+        labels.extend(self.alternatives(default).map(|v| self.label(v)));
+        let index = self
+            .alternatives(default)
+            .position(|v| v == selected)
+            .map_or(0, |i| i + 1);
+        let strings = gtk::StringList::new(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+        choice.set_model(Some(&strings));
+        choice.set_selected(index as u32);
+    }
+
     fn languages(&self, master: &gtk::DropDown) -> gtk::Grid {
         let grid = gtk::Grid::builder()
             .column_spacing(16)
             .row_spacing(6)
             .build();
         let mut group = None;
-        let labels = std::iter::once(tr("Из модуля", "Inherit").to_owned())
-            .chain(self.values.iter().map(|v| self.label(v)));
-        for (index, label) in labels.enumerate() {
-            let button = gtk::ToggleButton::with_label(&label);
-            button.update_property(&[gtk::accessible::Property::Label(&label)]);
+        for index in 0..=self.values.len() {
+            let button = gtk::ToggleButton::new();
             button.set_group(group.as_ref());
             group.get_or_insert_with(|| button.clone());
+            master
+                .bind_property("model", &button, "label")
+                .transform_to(move |_, model: gtk::gio::ListModel| {
+                    let list = model.downcast::<gtk::StringList>().ok()?;
+                    Some(list.string(index as u32).unwrap_or_default().to_string())
+                })
+                .sync_create()
+                .build();
+            button
+                .bind_property("label", &button, "visible")
+                .transform_to(|_, s: String| Some(!s.is_empty()))
+                .sync_create()
+                .build();
+            button.update_property(&[gtk::accessible::Property::Label(
+                button.label().as_deref().unwrap_or(""),
+            )]);
+            button.connect_label_notify(|b| {
+                b.update_property(&[gtk::accessible::Property::Label(
+                    b.label().as_deref().unwrap_or(""),
+                )])
+            });
             master
                 .bind_property("selected", &button, "active")
                 .transform_to(move |_, selected: u32| Some(selected == index as u32))
@@ -127,11 +169,8 @@ impl OptionRow {
     }
 
     fn dropdown(&self) -> gtk::DropDown {
-        let mut labels = vec![tr("Из модуля", "Inherit").to_owned()];
-        labels.extend(self.values.iter().map(|v| self.label(v)));
-        let choice =
-            gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
-        choice.set_enable_search(labels.len() > 10);
+        let choice = gtk::DropDown::from_strings(&["…"]);
+        choice.set_enable_search(self.values.len() > 10);
         choice
     }
 }
@@ -142,6 +181,7 @@ impl Center {
     pub(crate) fn preferences_on_page(self: &Rc<Self>, page: &str) {
         let system = OPTIONS.iter().any(|o| o.page() == page);
         if !system
+            && page != "versions"
             && !crate::fields::FIELDS.iter().any(|f| f.page == page)
             && !matches!(page, "fonts" | "pointer" | "reading" | "activity")
         {
@@ -163,6 +203,23 @@ impl Center {
         {
             editor.load_profile();
         }
+        if page == "versions" {
+            let card = widgets::card(
+                tr("Версии в конфигурации", "Configured revisions"),
+                &editor.root.text(),
+            );
+            for source in [&profile.versions, &profile.status] {
+                let label = widgets::text("", "");
+                label.set_selectable(true);
+                source
+                    .bind_property("label", &label, "label")
+                    .sync_create()
+                    .build();
+                card.append(&label);
+            }
+            self.items.append(&card);
+            return;
+        }
         let card = widgets::card(
             tr("Постоянные настройки NixOS", "Persistent NixOS preferences"),
             tr(
@@ -183,6 +240,10 @@ impl Center {
             title.set_hexpand(true);
             row.append(&title);
             let choice = option.dropdown();
+            master
+                .bind_property("model", &choice, "model")
+                .sync_create()
+                .build();
             choice.update_property(&[gtk::accessible::Property::Label(name)]);
             master
                 .bind_property("selected", &choice, "selected")
@@ -241,23 +302,53 @@ impl Profile {
         card.append(&actions);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let mut rows = Vec::new();
+        let tabs = gtk::Stack::builder().vhomogeneous(false).build();
+        let switcher = gtk::StackSwitcher::builder()
+            .stack(&tabs)
+            .halign(gtk::Align::Start)
+            .build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .child(&switcher)
+            .build();
+        body.append(&scroll);
+        body.append(&tabs);
         let groups = [
-            ("Службы и приложения", "Services and apps"),
-            ("Загрузка и временные файлы", "Boot and temporary files"),
-            ("Память и zram", "Memory and zram"),
-            ("Сборка и очистка Nix", "Nix builds and cleanup"),
-            ("Язык и часовой пояс", "Language and time zone"),
+            ("Службы", "Services"),
+            ("Загрузка", "Boot"),
+            ("Память", "Memory"),
+            ("Nix", "Nix"),
+            ("Язык и время", "Language & time"),
+            ("Версии", "Versions"),
+            ("Пакеты", "Packages"),
         ]
         .map(|(ru, en)| {
-            let expander = gtk::Expander::new(None);
-            locale.bind(&expander, ru, en, |w, s| w.set_label(Some(s)));
             let panel = gtk::Box::new(gtk::Orientation::Vertical, 8);
             panel.set_margin_top(8);
             panel.set_margin_bottom(8);
-            expander.set_child(Some(&panel));
-            body.append(&expander);
+            let page = tabs.add_titled(&panel, Some(en), en);
+            locale.bind(&page, ru, en, |p, s| p.set_title(s));
             panel
         });
+        let versions = widgets::text("", "");
+        versions.set_selectable(true);
+        groups[5].append(&versions);
+        let apps = locale.button(
+            "Приложения и версии пакетов",
+            "Applications and package versions",
+        );
+        let weak = Rc::downgrade(center);
+        apps.connect_clicked(move |_| {
+            if let Some(c) = weak.upgrade() {
+                c.go("installed", true, None)
+            }
+        });
+        let packages = widgets::text("", "");
+        packages.set_selectable(true);
+        groups[6].append(&apps);
+        groups[6].append(&locale.text("Канал и закреплённая версия в конфигурации. Откройте каталог для сравнения с активным поколением.","Configured channel and version pins. Open the catalog to compare with the active generation.","mosaic-muted"));
+        groups[6].append(&packages);
         for option in OPTIONS.iter() {
             let (ru, en) = (option.ru, option.en);
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -293,6 +384,9 @@ impl Profile {
             save,
             body,
             status,
+            versions,
+            packages,
+            defaults: Default::default(),
             revision: Default::default(),
             changed: Cell::new(false),
             updating: Cell::new(false),
@@ -303,6 +397,8 @@ impl Profile {
     }
     pub(super) fn clear(&self) {
         self.revision.take();
+        self.versions.set_text("");
+        self.packages.set_text("");
         self.changed.set(false);
         self.body.set_visible(false);
         self.status.set_text("");
@@ -396,13 +492,42 @@ impl Editor {
                     std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
                     glib::file_set_contents(&path, root.as_bytes()).map_err(|e| e.to_string())?;
                     s.profile.updating.set(true);
+                    let defaults = &v["defaults"];
                     for (option, choice) in &s.profile.rows {
-                        let index = opts
-                            .get(option.key)
-                            .and_then(|v| option.values.iter().position(|x| x == v))
-                            .map_or(0, |i| i + 1);
-                        choice.set_selected(index as u32);
+                        option.set_options(
+                            choice,
+                            &defaults[option.key],
+                            opts.get(option.key).unwrap_or(&Value::Null),
+                        );
                     }
+                    s.profile.defaults.replace(defaults.clone());
+                    let packages = v["packages"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(name, val)| {
+                            let source = val.as_str()?;
+                            Some(match v["versions"][name].as_str() {
+                                Some(pin) => format!("{name}  ·  {source}  ·  {pin}"),
+                                None => format!("{name}  ·  {source}"),
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    s.profile.packages.set_text(&packages.join("\n"));
+                    let pins = v["versions"]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|(name, val)| Some(format!("{name}  ·  {}", val.as_str()?)))
+                        .collect::<Vec<_>>();
+                    s.profile.versions.set_text(
+                        if pins.is_empty() {
+                            tr("Нет закреплённых ревизий", "No locked revisions").into()
+                        } else {
+                            pins.join("\n")
+                        }
+                        .as_str(),
+                    );
                     s.profile.updating.set(false);
                     s.profile.revision.replace(Some(rev.into()));
                     Ok(())
@@ -416,8 +541,8 @@ impl Editor {
                     .into();
                 }
                 tr(
-                    "«Из модуля» сохраняет значение из исходной конфигурации.",
-                    "Inherit keeps the existing module value.",
+                    "Выбор исходного значения снимает переопределение.",
+                    "Selecting the default removes the override.",
                 )
                 .into()
             }));
@@ -438,9 +563,10 @@ impl Editor {
         };
         let mut system = json!({});
         let mut summary = Vec::new();
+        let defaults = self.profile.defaults.borrow();
         for (option, w) in &self.profile.rows {
             if let Some(i) = w.selected().checked_sub(1)
-                && let Some(v) = option.values.get(i as usize)
+                && let Some(v) = option.alternatives(&defaults[option.key]).nth(i as usize)
             {
                 system[option.key] = v.clone();
                 summary.push(format!(

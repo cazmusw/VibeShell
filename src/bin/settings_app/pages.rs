@@ -106,7 +106,7 @@ impl Center {
         }
         if matches!(
             p.id,
-            "account" | "workspaces" | "about" | "versions" | "security" | "input"
+            "account" | "workspaces" | "about" | "security" | "input"
         ) {
             self.link("nixos", t("Изменить конфигурацию NixOS", "Edit NixOS configuration"),
                 t("Фактические показания ниже доступны для чтения. Постоянные параметры меняются в исходном файле.", "Observations are read-only. Edit persistent settings in their source file."), None);

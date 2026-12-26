@@ -665,9 +665,10 @@ def split_profile(raw):
     return left + right, data
 
 
-def official_source():
-    path = Path(SYSTEM_ROOT) / HOST_FILE
-    for name in (path.parents[2], path.parents[1], path.parent, path):
+def official_source(target=HOST_FILE):
+    root = Path(SYSTEM_ROOT)
+    path = root / target
+    for name in (root, *reversed(list(path.parents)[:len(Path(target).parts)-1]), path):
         st = name.lstat()
         if st.st_uid or st.st_mode & 0o022 or not (
             (stat.S_ISREG(st.st_mode) and st.st_nlink == 1) if name == path else stat.S_ISDIR(st.st_mode)
@@ -679,8 +680,8 @@ def official_source():
         return f.read(MAX_FILE+1)
 
 
-def official_replace(expected, data):
-    path = Path(SYSTEM_ROOT) / HOST_FILE
+def official_replace(expected, data, target=HOST_FILE):
+    path = Path(SYSTEM_ROOT) / target
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as out:
         tmp = Path(out.name)
         try:
@@ -688,7 +689,8 @@ def official_replace(expected, data):
             out.flush()
             os.fchmod(out.fileno(), 0o644)
             os.fsync(out.fileno())
-            if official_source() != expected:
+            current = official_source() if target == HOST_FILE else official_source(target)
+            if current != expected:
                 fail("Host file changed concurrently")
             tmp.replace(path)
         finally:
@@ -750,7 +752,7 @@ def system_token(tree, new, runtime):
     return digest(json.dumps([manifest, digest(new), runtime.active_system(), runtime.boot_profile()]).encode())
 
 
-def install_official(old, new, token, runtime):
+def install_official(old, new, token, runtime, filename=HOST_FILE):
     # No user-selected program, source path or shell command runs as root.
     if os.getuid() != 0 or os.geteuid() != 0 or not os.environ.get("PKEXEC_UID"):
         fail("Administrator confirmation required")
@@ -759,7 +761,7 @@ def install_official(old, new, token, runtime):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         before = runtime.active_system(), runtime.boot_profile()
         tree = official_tree()
-        if system_token(tree, new, runtime) != token or tree[HOST_FILE][0] != old:
+        if system_token(tree, new, runtime) != token or tree[filename][0] != old:
             fail("System configuration changed after preview")
         runtime.ensure_activation()
         directory = Path(tmp)/"source"
@@ -768,7 +770,7 @@ def install_official(old, new, token, runtime):
                 continue
             target = directory/name
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(new if name == HOST_FILE else data)
+            target.write_bytes(new if name == filename else data)
             target.chmod(0o755 if mode & 0o111 else 0o644)
         flags = ["--impure"] if "settings/easyeffects-local.nix" in tree else []
         result = runtime.nix("build", *flags, "--no-update-lock-file", "--no-write-lock-file",
@@ -778,7 +780,7 @@ def install_official(old, new, token, runtime):
         if not STOREPATH.fullmatch(result) or system_token(official_tree(), new, runtime) != token:
             fail("Build not verified or sources changed during build")
         runtime.activating = True
-        official_replace(old, new)
+        official_replace(old, new, filename)
         try:
             if before != (result, result):
                 runtime.run([REBUILD, "switch", "--store-path", result], limit=0, timeout=None)
@@ -786,24 +788,172 @@ def install_official(old, new, token, runtime):
                 fail("Activation not confirmed; inspect NixOS generations")
         except Exception:
             if before == (runtime.active_system(), runtime.boot_profile()):
-                official_replace(new, old)
+                official_replace(new, old, filename)
             else:
                 fail("System generation changed; inspect the active configuration before retrying")
             raise
     return {"saved": True}
 
 
+# These are the declaring modules in NIXOS-CONFIG. Read their defaults
+# independently of the generated mkForce block and without evaluating a flake.
+MODULES = ("system/locale", "system/boot", "system/cleanup", "system/nix",
+           "system/services", "hardware/power", "applications/printing", "applications/default")
+
+
+def read_values(folder, expr, runtime):
+    raw = runtime.run([PARSE, "--eval", "--strict", "--json", "--restrict-eval",
+        "--option", "flake-registry", "", "--option", "nix-path", "",
+        "--option", "allow-import-from-derivation", "false",
+        "--store", "dummy://", "-I", folder, "--expr", expr], cwd=folder, timeout=8, limit=65536)
+    return json.loads(raw)
+
+
+VERSION_FILES = ["versions/"+f+".nix" for f in ("default","packages","craft","idea","system","labwc","desktop-apps")]
+VERSION_FILES += ["versions/updates.json", "settings/package-groups.nix", "settings/package-sources.json"]
+
+
+def declared_packages(tree, runtime):
+    if not all(name in tree for name in ("versions/default.nix", "settings/package-groups.nix", "settings/package-sources.json")):
+        return {}, {}
+    with tempfile.TemporaryDirectory(prefix="mosaic-declarations-") as folder:
+        for name in VERSION_FILES:
+            if name in tree:
+                path = Path(folder)/name
+                path.parent.mkdir(exist_ok=True)
+                path.write_bytes(tree[name][0])
+        expr = """let
+          v = import ./versions;
+          choices = builtins.fromJSON (builtins.readFile ./settings/package-sources.json);
+          groups = import ./settings/package-groups.nix;
+          packages = builtins.filter (k: (choices.${k} or "") != "excluded")
+            (builtins.concatLists (builtins.attrValues groups) ++ builtins.attrNames choices);
+          rows = builtins.listToAttrs (map (k: {
+            name = k; value = choices.${k} or (v.packages.${k}.source or null);
+          }) packages);
+          pins = builtins.listToAttrs (map (p: { name = p.name; value = p.version; })
+            (v.craft ++ [v.idea]));
+        in {
+          inherit rows;
+          versions = (builtins.mapAttrs (name: cfg:
+            if builtins.hasAttr name choices then null else cfg.expectedVersion or null)
+            v.packages) // pins // { labwc = v.labwc.version; nvidia = v.system.nvidiaDriver.version; };
+        }"""
+        try:
+            result = read_values(folder, expr, runtime)
+            def fields(key):
+                return {k:v for k,v in result[key].items() if isinstance(v,str)
+                        and len(v)<=128 and len(k)<=160}
+            return fields("rows"), fields("versions")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            runtime.check()
+            return {}, {}
+
+
+def module_values(tree, runtime):
+    keys = list(system_options())
+    result = {}
+    with tempfile.TemporaryDirectory(prefix="mosaic-values-") as folder:
+        paths = []
+        for i, module in enumerate(MODULES):
+            entry = tree.get("modules/"+module+".nix")
+            if entry:
+                path = Path(folder)/f"module{i}.nix"
+                path.write_bytes(entry[0])
+                paths.append("./"+path.name)
+        if not paths:
+            return {}
+        # Only the copied modules are in the search path. Do not fetch
+        # inputs or export an unreviewed working tree to the Nix store.
+        fields = " ".join(f'"{key}" = read (m: m.{key} or null);' for key in keys)
+        expr = """let
+          modules = map (path: let f = import path; in
+            if builtins.isFunction f then f (builtins.intersectAttrs (builtins.functionArgs f)
+              { lib.mkDefault = x: x; lib.mkForce = x: x; pkgs = {}; config = {}; })
+            else f) [ """ + " ".join(paths) + """ ];
+          read = get: let
+            values = builtins.filter (v: builtins.isString v || builtins.isInt v || builtins.isBool v)
+              (map (m: let r = builtins.tryEval (get m); in if r.success then r.value else null) modules);
+          in if builtins.length values == 1 then builtins.head values else null;
+        in { """ + fields + " }"
+        try:
+            result = read_values(folder, expr, runtime)
+        except (ValueError, OSError):
+            runtime.check()
+    return {k:v for k,v in result.items() if v is not None and len(str(v)) <= 128}
+
+
+def profile_info(root, runtime):
+    names = ["modules/"+m+".nix" for m in MODULES] + ["flake.lock", HOST_FILE] + VERSION_FILES
+    if root == SYSTEM_ROOT:
+        tree = official_tree()
+    else:
+        repo = Checkout(root, runtime)
+        try:
+            tree = {n:repo.get(n) for n in names if n in repo.files}
+        finally:
+            os.close(repo.fd)
+    old = tree[HOST_FILE][0]
+    _, previous = split_profile(old)
+    lock = json.loads(tree["flake.lock"][0])
+    nodes = lock["nodes"]
+    versions = {}
+    for key, ref in nodes[lock["root"]].get("inputs", {}).items():
+        if key in INPUTS and isinstance(ref, str):
+            rev = nodes.get(ref, {}).get("locked", {}).get("rev", "")
+            if re.fullmatch("[0-9a-f]{40,64}", rev):
+                versions[key] = rev[:12]
+    packages, pins = declared_packages(tree, runtime)
+    versions.update(pins)
+    return {"packages":packages, "revision":digest(old), "system":previous["system"] if previous else {},
+            "defaults":module_values(tree, runtime), "versions":versions}
+
+
+PACKAGE_FILE = "settings/package-sources.json"
+
+
+def package_request(req, runtime, privileged):
+    if req.get("root") != SYSTEM_ROOT or req.get("host") != "nixos" or req.get("path") != PACKAGE_FILE:
+        fail("Unsupported system package target")
+    tree = official_tree()
+    old, mode = tree[PACKAGE_FILE]
+    if mode != 0o644 or req.get("revision") != digest(old):
+        fail("Package configuration changed; refresh the catalog")
+    new = req["text"].encode()
+    before, after = json.loads(old), json.loads(safe_text(new))
+    for choices in (before, after):
+        if not isinstance(choices, dict) or any(
+                len(k) > 160 or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_+-]*(?:\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*", k)
+                or v not in ("stable", "unstable", "excluded") for k,v in choices.items()):
+            fail("Invalid package choices")
+    if new != (json.dumps(after, indent=2, sort_keys=True)+"\n").encode():
+        fail("Expected canonical package choices")
+    if sum(before.get(k) != after.get(k) for k in before.keys() | after.keys()) != 1:
+        fail("Review one package change at a time")
+    token = system_token(tree, new, runtime)
+    if req["op"] == "package-preview" and not privileged:
+        return dict(token=token, diff=differences(old,new,PACKAGE_FILE,"draft/"+PACKAGE_FILE),
+                    included_changes=[PACKAGE_FILE], current_generation=runtime.active_system(),
+                    boot_generation=runtime.boot_profile())
+    if req["op"] != "package-write" or req.get("confirmed") is not True or req.get("token") != token:
+        fail("Review and confirm this package change first")
+    if privileged:
+        install_official(old, new, token, runtime, PACKAGE_FILE)
+        return {"activated": True}
+    return authorize_install(req, runtime)
+
+
 def profile_request(req, runtime, privileged=False):
     op, root = req["op"], req["root"]
     if privileged and (root != SYSTEM_ROOT or op != "profile-write"):
         fail("Unsupported privileged operation")
+    if op == "profile-read":
+        return profile_info(root, runtime)
     if root == SYSTEM_ROOT:
         old = official_source()
     else:
         old = handle({"op":"read", "root":root, "path":HOST_FILE}, runtime)["text"].encode()
     original, previous = split_profile(old)
-    if op == "profile-read":
-        return {"revision":digest(old), "system":previous["system"] if previous else {}}
     if req.get("revision") != digest(old):
         fail("Configuration changed; reload settings")
     new = original.replace(MARK, MARK+profile_block(req["profile"]), 1).encode()
@@ -824,6 +974,10 @@ def profile_request(req, runtime, privileged=False):
         fail("Review and confirm this exact profile first")
     if privileged:
         return install_official(old, new, token, runtime)
+    return authorize_install(req, runtime)
+
+
+def authorize_install(req, runtime):
     runtime.report("build")
     child = subprocess.run([PKEXEC, str(Path(__file__).resolve()), "--install-profile"],
         input=json.dumps(req).encode(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -947,6 +1101,8 @@ def main():
         privileged = sys.argv[1:] == ["--install-profile"]
         if isinstance(req, dict) and req.get("op") in ("profile-read","profile-preview","profile-write"):
             result = profile_request(req, runtime, privileged)
+        elif isinstance(req, dict) and req.get("op") in ("package-preview","package-write"):
+            result = package_request(req, runtime, privileged)
         elif privileged:
             fail("Unsupported privileged request")
         else:

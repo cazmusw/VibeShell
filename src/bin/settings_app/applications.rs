@@ -557,6 +557,17 @@ pub(super) fn panel() -> gtk::Box {
         ),
         "/path/to/NIXOS-CONFIG",
     );
+    let saved = super::nixos_editor::initial();
+    root.set_text(&saved);
+    let entry = root.clone();
+    let previous = RefCell::new(saved);
+    b.connect_map(move |_| {
+        let path = super::nixos_editor::initial();
+        if path != *previous.borrow() {
+            entry.set_text(&path);
+            previous.replace(path);
+        }
+    });
     let host = field(
         &b,
         &mut labels,

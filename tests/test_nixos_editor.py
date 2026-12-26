@@ -114,6 +114,56 @@ class Editor(unittest.TestCase):
                 self.m.install_official(old,new,token,self.runner)
         self.assertEqual(self.read(self.path),self.old)
 
+    def test_system_package_preview_install_and_rollback(self):
+        from unittest.mock import patch
+        self.preferences()
+        self.m.SYSTEM_ROOT = str(self.root)
+        filename = self.m.PACKAGE_FILE
+        (self.root/"settings").mkdir()
+        old = b"{}\n"
+        new = '{\n  "demo": "stable"\n}\n'
+        path = self.root/filename
+        path.write_bytes(old)
+        self.m.official_tree = lambda: {filename:(path.read_bytes(),0o644)}
+        self.m.official_source = lambda target: (self.root/target).read_bytes()
+        req = dict(op="package-preview",root=str(self.root),host="nixos",path=filename,
+                   text=new,revision=self.m.digest(old))
+        call = lambda q: self.m.package_request(q,self.runner,False)
+        preview = call(req)
+        self.assertIn("demo", preview["diff"])
+        self.assertEqual(path.read_bytes(),old)
+        for changes in (dict(path=self.path),dict(host="wrong"),dict(text='{"demo":"url"}'),
+                        dict(text='{"demo":"stable","extra":"stable"}'),dict(op="package-write")):
+            with self.assertRaises(ValueError):
+                call(dict(req,**changes))
+        req.update(op="package-write",confirmed=True,token=preview["token"])
+        def build(*args,**kwargs):
+            source=Path(args[-1].split("#")[0].removeprefix("path:"))
+            self.assertEqual((source/filename).read_text(),new)
+            self.assertEqual(path.read_bytes(),old)
+            return self.built.encode()
+        def switch(argv,**kwargs):
+            self.assertEqual(path.read_text(),new)
+            if deny:
+                raise ValueError("fixture refused")
+            self.active=self.profile=self.built
+        self.runner.nix=build
+        self.runner.run=switch
+        with patch.object(self.m,"INSTALL_LOCK",str(self.root/"fixture.lock")), \
+                patch.object(self.m.os,"getuid",return_value=0), \
+                patch.object(self.m.os,"geteuid",return_value=0), \
+                patch.dict(os.environ,{"PKEXEC_UID":"1000"}):
+            deny=True
+            with self.assertRaisesRegex(ValueError,"fixture refused"):
+                self.m.package_request(req,self.runner,True)
+            self.assertEqual(path.read_bytes(),old)
+            deny=False
+            self.assertTrue(self.m.package_request(req,self.runner,True)["activated"])
+            self.assertEqual(path.read_text(),new)
+            with self.assertRaises(ValueError):
+                self.m.package_request(req,self.runner,True)
+        self.assertEqual(self.read(self.path),self.old)
+
     def test_profile_transaction(self):
         req = self.preferences()
         call = lambda op: self.m.profile_request(dict(req,op=op),self.runner)

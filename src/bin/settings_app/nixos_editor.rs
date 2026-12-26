@@ -7,6 +7,7 @@ mod literal_demo;
 mod nix_literals;
 #[path = "profile.rs"]
 mod profile;
+pub(crate) use profile::initial;
 
 #[path = "editor_locale.rs"]
 mod editor_locale;

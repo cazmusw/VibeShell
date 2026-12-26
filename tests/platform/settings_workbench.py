@@ -21,8 +21,11 @@ def verify(env, ui, wait, open_page, tool):
     host = repo / "hosts/nixos/default.nix"
     host.parent.mkdir(parents=True)
     host.write_text("{ ... }: {\n  imports = [\n  ];\n}\n")
+    module = repo/"modules/system/locale.nix"
+    module.parent.mkdir(parents=True)
+    module.write_text('{ ... }: { i18n.defaultLocale = "nl_NL.UTF-8"; time.timeZone = "Europe/Amsterdam"; }\n')
     git = tool("git", "*-git-*/bin/git")
-    for args in (["init","-q"], ["add","--","flake.nix","flake.lock","hosts/nixos/default.nix"],
+    for args in (["init","-q"], ["add","--","flake.nix","flake.lock","hosts/nixos/default.nix","modules/system/locale.nix"],
                  ["-c","user.name=Fixture","-c","user.email=fixture@localhost",
                   "-c","commit.gpgSign=false","commit","-qm","isolated fixture"]):
         subprocess.run([git,"-c","core.hooksPath=/dev/null",*args],cwd=repo,env={**env,"GIT_CONFIG_NOSYSTEM":"1"},check=True)
@@ -49,12 +52,16 @@ def verify(env, ui, wait, open_page, tool):
     remembered.parent.mkdir(parents=True,exist_ok=True)
     remembered.write_text(str(repo))
     open_page("language")
-    wait(lambda:ui.has(("Русский (Россия)",)))
+    wait(lambda:ui.has(("Nederlands (Nederland) · исходное","Nederlands (Nederland) · default")))
     open_page("nixos")
     ui.press(("Load preferences","Загрузить настройки"))
     wait(lambda:ui.has(("Record","Записать")))
     assert (root/"config/mosaic-settings/nixos-directory").read_text()==str(repo)
-    ui.press(("Services and apps","Службы и приложения"))
+    ui.press(("Packages","Пакеты"))
+    wait(lambda:ui.find(("Applications and package versions","Приложения и версии пакетов"),ACT))
+    ui.press(("Language & time","Язык и время"))
+    wait(lambda:ui.has(("System locale","Язык системы"),prefix=True))
+    ui.press(("Services","Службы"))
     wait(lambda:ui.has(("Printing","Печать")))
     open_page("language")
     ui.press(("Русский (Россия)",))
@@ -69,7 +76,7 @@ def verify(env, ui, wait, open_page, tool):
     assert "Mosaic" not in host.read_text()
     open_page("nixos")
     ui.press(("Load preferences","Загрузить настройки"))
-    wait(lambda:ui.has(("Inherit keeps the existing module value.","«Из модуля» сохраняет значение из исходной конфигурации.")))
+    wait(lambda:ui.has(("Selecting the default removes the override.","Выбор исходного значения снимает переопределение.")))
     # The existing language test intentionally uses offline file monitoring.
     stop = root/"run/stop-shell-fixture"
     stop.touch()
