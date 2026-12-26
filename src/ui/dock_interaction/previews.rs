@@ -1,5 +1,7 @@
 use super::*;
 
+const MAX_FRAMES: usize = 128;
+
 impl View {
     pub(in crate::ui) fn hover_cards(
         self: &Rc<Self>,
@@ -57,6 +59,105 @@ impl View {
         u64::from(self.settings.borrow().dock.hover.cards_hide_delay_ms)
     }
 
+    // Keep a last good frame per live window. Only capture missing frames in
+    // the background. Avoid concurrent grim requests for the same source.
+    pub(in crate::ui) fn warm_previews(self: &Rc<Self>, events: async_channel::Receiver<()>) {
+        let owner = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let mut failed = std::collections::HashMap::new();
+            loop {
+                // Coalesce bursts of window events. Sleep indefinitely when the cache is complete.
+                if failed.is_empty() {
+                    if events.recv().await.is_err() {
+                        break;
+                    }
+                } else {
+                    futures_lite::future::or(
+                        async {
+                            let _ = events.recv().await;
+                        },
+                        glib::timeout_future(Duration::from_secs(5)),
+                    )
+                    .await;
+                }
+                glib::timeout_future(Duration::from_millis(40)).await;
+                let Some(view) = owner.upgrade() else { break };
+                if !view.settings.borrow().dock.hover.cards_enabled {
+                    view.preview_cache.borrow_mut().clear();
+                    failed.clear();
+                    continue;
+                }
+                let targets = {
+                    let tracker = view.tracker.borrow();
+                    let mut cache = view.preview_cache.borrow_mut();
+                    cache.retain(|frame| {
+                        tracker.preview_identifier(frame.key) == Some(&frame.identifier)
+                    });
+                    failed.retain(|_, time: &mut Instant| time.elapsed() < Duration::from_secs(5));
+                    view.windows
+                        .borrow()
+                        .iter()
+                        .filter_map(|window| {
+                            let key = (window.epoch, window.id);
+                            if failed.contains_key(&key)
+                                || cache.iter().any(|frame| frame.key == key)
+                            {
+                                return None;
+                            }
+                            Some((key, tracker.preview_identifier(key)?.to_owned()))
+                        })
+                        .take(MAX_FRAMES - cache.len())
+                        .collect::<Vec<_>>()
+                };
+                drop(view);
+                for (key, identifier) in targets {
+                    let Some(view) = owner.upgrade() else { return };
+                    if !view.settings.borrow().dock.hover.cards_enabled {
+                        break;
+                    }
+                    if view.tracker.borrow().preview_identifier(key) != Some(&identifier)
+                        || view
+                            .preview_cache
+                            .borrow()
+                            .iter()
+                            .any(|frame| frame.key == key)
+                    {
+                        continue;
+                    }
+                    if view.preview_busy.get() {
+                        let _ = view.preview_wakeup.try_send(());
+                        break;
+                    }
+                    view.preview_busy.set(true);
+                    let requested = identifier.clone();
+                    let result =
+                        gio::spawn_blocking(move || crate::dock_preview::capture(&requested)).await;
+                    view.preview_busy.set(false);
+                    if view.tracker.borrow().preview_identifier(key) != Some(&identifier)
+                        || !view.settings.borrow().dock.hover.cards_enabled
+                    {
+                        continue;
+                    }
+                    if let Ok(Some(bytes)) = result
+                        && let Some(texture) = crate::dock_preview::texture(bytes)
+                    {
+                        let mut cache = view.preview_cache.borrow_mut();
+                        if cache.len() < MAX_FRAMES && !cache.iter().any(|frame| frame.key == key) {
+                            cache.push_back(CachedFrame {
+                                key,
+                                identifier,
+                                texture,
+                                captured: Instant::now(),
+                            });
+                        }
+                    } else {
+                        failed.insert(key, Instant::now());
+                    }
+                }
+            }
+        });
+    }
+
     fn refresh_card_previews(
         self: &Rc<Self>,
         dock: &Rc<DockView>,
@@ -82,37 +183,49 @@ impl View {
                     break;
                 };
                 interval = Duration::from_millis(if scroll.height() > 0 { 120 } else { 16 });
-                let candidate =
-                    {
-                        let open = dock.cards.borrow();
-                        let Some(open) = open.as_ref().filter(|open| open.popup == popup) else {
-                            break;
-                        };
-                        let tracker = view.tracker.borrow();
-                        let mut candidate = None;
-                        for (index, row) in open.rows.iter().enumerate() {
-                            // Start the first capture before GTK's first allocation.
-                            let visible =
-                                row.visible_in(&scroll) || (index == 0 && scroll.height() == 0);
-                            let identifier = visible
-                                .then(|| tracker.preview_identifier(row.key))
-                                .flatten();
-                            if row.preview.invalidate(identifier) {
-                                row.describe();
-                            }
-                            if candidate.is_none()
-                                && !view.preview_busy.get()
-                                && let Some(identifier) = identifier
-                                && row.preview.last_attempt.get().is_none_or(|time| {
-                                    time.elapsed() >= Duration::from_millis(1500)
-                                })
-                            {
-                                row.preview.last_attempt.set(Some(Instant::now()));
-                                candidate = Some((row.key, identifier.to_owned()));
-                            }
-                        }
-                        candidate
+                let candidate = {
+                    let open = dock.cards.borrow();
+                    let Some(open) = open.as_ref().filter(|open| open.popup == popup) else {
+                        break;
                     };
+                    let tracker = view.tracker.borrow();
+                    let mut candidate = None;
+                    for (index, row) in open.rows.iter().enumerate() {
+                        // Start the first capture before GTK's first allocation.
+                        let visible =
+                            row.visible_in(&scroll) || (index == 0 && scroll.height() == 0);
+                        let identifier = tracker.preview_identifier(row.key);
+                        if row.preview.invalidate(identifier) {
+                            row.describe();
+                        }
+                        if visible
+                            && row.preview.identifier.borrow().is_none()
+                            && let Some(frame) = view.preview_cache.borrow().iter().find(|frame| {
+                                frame.key == row.key
+                                    && Some(frame.identifier.as_str()) == identifier
+                            })
+                        {
+                            row.preview
+                                .display(frame.identifier.clone(), &frame.texture);
+                            row.preview.last_attempt.set(Some(frame.captured));
+                            row.describe();
+                        }
+                        if visible
+                            && candidate.is_none()
+                            && !view.preview_busy.get()
+                            && let Some(identifier) = identifier
+                            && row
+                                .preview
+                                .last_attempt
+                                .get()
+                                .is_none_or(|time| time.elapsed() >= Duration::from_millis(1500))
+                        {
+                            row.preview.last_attempt.set(Some(Instant::now()));
+                            candidate = Some((row.key, identifier.to_owned()));
+                        }
+                    }
+                    candidate
+                };
                 let Some((key, identifier)) = candidate else {
                     continue;
                 };
@@ -138,10 +251,8 @@ impl View {
                     && let Some(texture) = crate::dock_preview::texture(bytes)
                 {
                     let mut cache = view.preview_cache.borrow_mut();
-                    cache.retain(|frame| {
-                        frame.key != key && frame.captured.elapsed() < Duration::from_secs(8)
-                    });
-                    cache.truncate(7);
+                    cache.retain(|frame| frame.key != key);
+                    cache.truncate(MAX_FRAMES - 1);
                     cache.push_front(CachedFrame {
                         key,
                         identifier: identifier.clone(),
@@ -287,13 +398,14 @@ impl View {
                 preview,
             };
             if let Some(identifier) = self.tracker.borrow().preview_identifier(key)
-                && let Some(frame) = self.preview_cache.borrow().iter().find(|frame| {
-                    frame.key == key
-                        && frame.identifier == identifier
-                        && frame.captured.elapsed() < Duration::from_secs(8)
-                })
+                && let Some(frame) = self
+                    .preview_cache
+                    .borrow()
+                    .iter()
+                    .find(|frame| frame.key == key && frame.identifier == identifier)
             {
                 row.preview.display(identifier.to_owned(), &frame.texture);
+                row.preview.last_attempt.set(Some(frame.captured));
             }
             row.update(window);
             rows.push(row);

@@ -2,7 +2,7 @@
 <protocol name="mosaic_toplevel_control_v1">
   <copyright>Copyright © 2026 Mosaic Shell contributors. SPDX-License-Identifier: MIT</copyright>
 
-  <interface name="mosaic_toplevel_control_v1" version="1">
+  <interface name="mosaic_toplevel_control_v1" version="2">
     <description summary="force termination of a toplevel's client">
       A compositor may advertise this interface to trusted clients that use
       zwlr_foreign_toplevel_manager_v1. Both objects use the same connection.
@@ -30,6 +30,19 @@
     <event name="force_close_denied">
       <description summary="a force close request was denied"/>
       <arg name="reason" type="uint" enum="denial_reason"/>
+    </event>
+
+    <request name="get_preview_identifier" since="2">
+      <description summary="resolve a foreign toplevel on this connection">
+        The client supplies a cookie unique over the lifetime of the control.
+        A closed or unavailable target returns an empty identifier.
+      </description>
+      <arg name="toplevel_id" type="uint"/>
+      <arg name="cookie" type="uint"/>
+    </request>
+    <event name="preview_identifier" since="2">
+      <arg name="cookie" type="uint"/>
+      <arg name="identifier" type="string" summary="ext foreign toplevel identifier or empty"/>
     </event>
   </interface>
 </protocol>

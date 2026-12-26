@@ -137,6 +137,11 @@ fn main() {
             None
         };
         let provider = if let Some((title, css)) = preview {
+            let title = if std::env::var_os("MOSAIC_TEST_SAME_TITLE").is_some() {
+                c"Identical preview fixture"
+            } else {
+                title
+            };
             gtk_window_set_title(window, title.as_ptr());
             let provider = gtk_css_provider_new();
             gtk_css_provider_load_from_string(provider, css.as_ptr());

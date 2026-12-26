@@ -149,6 +149,7 @@ impl View {
         }
     }
     pub(in crate::ui) fn redraw(self: &Rc<Self>) {
+        let _ = self.preview_wakeup.try_send(());
         let windows = self.windows.borrow();
         let only = self.outputs.panels.borrow().len() == 1;
         let settings = self.settings.borrow();

@@ -88,8 +88,14 @@ def measure(args, root, children):
             return False
 
     wait_for(shell_ready, "Mosaic shell not ready on fixture bus", 8)
-    for color in COLORS:
+    if args.same_title:
+        env["MOSAIC_TEST_SAME_TITLE"] = "1"
+    else:
+        # Keep the independent grim benchmark isolated from shell prefetch requests.
+        ctl("config", "set", "dock.hover.cards_enabled=false")
+    for count, color in enumerate(COLORS, 1):
         launch([args.probe, "--preview-" + color])
+        wait_for(lambda: len(windows()) == count, "probe registration timed out")
     wait_for(lambda: len(windows()) == 2, "two synthetic windows were not registered")
 
     # Grim enumerates handles to find its target. Record only the test windows and
@@ -108,7 +114,12 @@ def measure(args, root, children):
         raise RuntimeError("Per-window capture not advertised: " + ", ".join(sorted(missing)))
     ids = {c: h["identifier"] for c in COLORS for h in handles.values()
            if h.get("title") == c.title() + " preview fixture" and h.get("identifier")}
-    if ids.keys() != COLORS.keys() or len(set(ids.values())) != 2:
+    if args.same_title:
+        assert len({h.get("identifier") for h in handles.values()
+                    if h.get("title") == "Identical preview fixture" and h.get("identifier")}) == 2
+        # Do not infer identity from enumeration order or pre-capture the windows.
+        ids = {}
+    elif ids.keys() != COLORS.keys() or len(set(ids.values())) != 2:
         raise RuntimeError("Distinct fixture capture identifiers were not available")
 
     def elapsed(start):
@@ -149,7 +160,13 @@ def measure(args, root, children):
         ppm = output([args.grim, "-t", "ppm", "-o", "HEADLESS-1", "-"])
         magic, size, maximum, pixels = ppm.split(b"\n", 3)
         assert (magic, size, maximum) == (b"P6", b"1280 720", b"255")
-        return [c for c, rgb in COLORS.items() if pixels.count(rgb) > 3000]
+        found = [c for c, rgb in COLORS.items() if pixels.count(rgb) > 3000]
+        if len(found) == 2:
+            # Windows were registered in red, blue order. Check the actual card positions.
+            def left_edge(rgb):
+                return (pixels.index(rgb * 16) // 3) % 1280
+            assert left_edge(COLORS["red"]) < left_edge(COLORS["blue"]), "swapped thumbnails"
+        return found
 
     def trial(delay):
         move(12, 400)
@@ -169,6 +186,8 @@ def measure(args, root, children):
             raise AssertionError(f"early display: requested {delay} ms, observed {ready} ms")
         return {"configured_ms": delay, "cards_observed_by_ms": ready, "both_frames_by_ms": painted}
 
+    if args.same_title:
+        time.sleep(9)  # Exceed the previous eight-second cache lifetime before first hover.
     first, delayed, repeat = trial(0), trial(700), trial(0)
     # Compare against a deliberate delay in the same session rather than
     # promising zero compositor latency or a particular refresh rate.
@@ -183,6 +202,7 @@ if __name__ == "__main__":
     parser.add_argument("--labwc", default="labwc")
     parser.add_argument("--grim", default="grim")
     parser.add_argument("--bin-dir", required=True, type=Path, help="directory containing Mosaic executables")
+    parser.add_argument("--same-title", action="store_true", help="exercise identical app IDs and titles")
     parser.add_argument("--probe", required=True, help="project's layer-smoke fixture")
     parser.add_argument("--pointer", required=True, help="project's mosaic-pointer-fixture")
     with tempfile.TemporaryDirectory(prefix="mosaic-labwc-preview-") as tmp, ExitStack() as children:

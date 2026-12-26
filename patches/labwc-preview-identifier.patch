@@ -1,0 +1,124 @@
+diff --git a/include/foreign-toplevel/foreign.h b/include/foreign-toplevel/foreign.h
+index bc22677..91b8b90 100644
+--- a/include/foreign-toplevel/foreign.h
++++ b/include/foreign-toplevel/foreign.h
+@@ -8,6 +8,7 @@ struct foreign_toplevel;
+ struct foreign_toplevel *foreign_toplevel_create(struct view *view);
+ void foreign_toplevel_set_parent(struct foreign_toplevel *toplevel,
+ 	struct foreign_toplevel *parent);
++const char *foreign_toplevel_identifier(struct foreign_toplevel *toplevel);
+ void foreign_toplevel_destroy(struct foreign_toplevel *toplevel);
+ 
+ #endif /* LABWC_FOREIGN_TOPLEVEL_H */
+diff --git a/protocols/mosaic-toplevel-control-v1.xml b/protocols/mosaic-toplevel-control-v1.xml
+index abd2fd6..6e8b0b7 100644
+--- a/protocols/mosaic-toplevel-control-v1.xml
++++ b/protocols/mosaic-toplevel-control-v1.xml
+@@ -2,7 +2,7 @@
+ <protocol name="mosaic_toplevel_control_v1">
+   <copyright>Copyright © 2026 Mosaic Shell contributors. SPDX-License-Identifier: MIT</copyright>
+ 
+-  <interface name="mosaic_toplevel_control_v1" version="1">
++  <interface name="mosaic_toplevel_control_v1" version="2">
+     <description summary="force termination of a toplevel's client">
+       A compositor may advertise this interface to trusted clients that use
+       zwlr_foreign_toplevel_manager_v1. Both objects use the same connection.
+@@ -31,5 +31,18 @@
+       <description summary="a force close request was denied"/>
+       <arg name="reason" type="uint" enum="denial_reason"/>
+     </event>
++
++    <request name="get_preview_identifier" since="2">
++      <description summary="resolve a foreign toplevel on this connection">
++        The client supplies a cookie unique over the lifetime of the control.
++        A closed or unavailable target returns an empty identifier.
++      </description>
++      <arg name="toplevel_id" type="uint"/>
++      <arg name="cookie" type="uint"/>
++    </request>
++    <event name="preview_identifier" since="2">
++      <arg name="cookie" type="uint"/>
++      <arg name="identifier" type="string" summary="ext foreign toplevel identifier or empty"/>
++    </event>
+   </interface>
+ </protocol>
+diff --git a/src/foreign-toplevel/foreign.c b/src/foreign-toplevel/foreign.c
+index 4290ffd..83938a4 100644
+--- a/src/foreign-toplevel/foreign.c
++++ b/src/foreign-toplevel/foreign.c
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: GPL-2.0-only
+ #include "foreign-toplevel/foreign.h"
+ #include <assert.h>
++#include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
+ #include "common/mem.h"
+ #include "foreign-toplevel/ext-foreign.h"
+ #include "foreign-toplevel/wlr-foreign.h"
+@@ -34,6 +35,15 @@ foreign_toplevel_set_parent(struct foreign_toplevel *toplevel, struct foreign_to
+ 		parent ? &parent->wlr_toplevel : NULL);
+ }
+ 
++const char *
++foreign_toplevel_identifier(struct foreign_toplevel *toplevel)
++{
++	if (!toplevel || !toplevel->ext_toplevel.handle) {
++		return NULL;
++	}
++	return toplevel->ext_toplevel.handle->identifier;
++}
++
+ void
+ foreign_toplevel_destroy(struct foreign_toplevel *toplevel)
+ {
+diff --git a/src/foreign-toplevel/wlr-foreign.c b/src/foreign-toplevel/wlr-foreign.c
+index f14cfe8..5ceede4 100644
+--- a/src/foreign-toplevel/wlr-foreign.c
++++ b/src/foreign-toplevel/wlr-foreign.c
+@@ -19,6 +19,7 @@
+ #include "labwc.h"
+ #include "output.h"
+ #include "view.h"
++#include "foreign-toplevel/foreign.h"
+ #include "session-lock.h"
+ #include "mosaic-toplevel-control-v1-protocol.h"
+ 
+@@ -361,6 +362,22 @@ denied:
+ 	mosaic_toplevel_control_v1_send_force_close_denied(resource, reason);
+ }
+ 
++static void
++mosaic_get_preview_identifier(struct wl_client *client, struct wl_resource *resource,
++		uint32_t id, uint32_t cookie)
++{
++	const char *identifier = NULL;
++	if (mosaic_client_trusted(client)
++			&& !(server.session_lock_manager && server.session_lock_manager->locked)) {
++		struct view *view = mosaic_find_view(client, id);
++		if (view) {
++			identifier = foreign_toplevel_identifier(view->foreign_toplevel);
++		}
++	}
++	mosaic_toplevel_control_v1_send_preview_identifier(resource, cookie,
++		identifier ? identifier : "");
++}
++
+ static void
+ mosaic_control_destroy(struct wl_client *client, struct wl_resource *resource)
+ {
+@@ -370,6 +387,7 @@ mosaic_control_destroy(struct wl_client *client, struct wl_resource *resource)
+ 
+ static const struct mosaic_toplevel_control_v1_interface mosaic_control_impl = {
+ 	.force_close = mosaic_force_close,
++	.get_preview_identifier = mosaic_get_preview_identifier,
+ 	.destroy = mosaic_control_destroy,
+ };
+ 
+@@ -390,7 +408,7 @@ void
+ mosaic_toplevel_control_init(void)
+ {
+ 	if (!wl_global_create(server.wl_display, &mosaic_toplevel_control_v1_interface,
+-			1, NULL, mosaic_control_bind)) {
++			2, NULL, mosaic_control_bind)) {
+ 		wlr_log(WLR_ERROR, "cannot create Mosaic toplevel control");
+ 	}
+ }

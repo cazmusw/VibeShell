@@ -28,6 +28,7 @@ struct Entry {
     window: Window,
     outputs: HashSet<u32>,
     identity_ready: bool,
+    capture_id: Option<String>,
     app_id_exact: bool,
     title_exact: bool,
 }
@@ -203,15 +204,33 @@ impl Tracker {
     }
     pub(crate) fn preview_identifier(&self, key: (u64, u32)) -> Option<&str> {
         let state = &self.state;
-        if !state.preview.available()
+        if !state.preview.available() {
+            return None;
+        }
+        let target = state
+            .entries
+            .values()
+            .find(|e| (e.window.epoch, e.window.id) == key)?;
+        if state
+            .force_control
+            .as_ref()
+            .is_some_and(|(_, control)| control.version() >= 2)
+        {
+            let id = target.capture_id.as_deref()?;
+            return state
+                .preview
+                .windows
+                .values()
+                .any(|e| e.identifier == id)
+                .then_some(id);
+        }
+        if !target.app_id_exact
+            || !target.title_exact
             || state.entries.values().any(|entry| !entry.identity_ready)
             || state.preview.windows.values().any(|entry| !entry.ready)
         {
             return None;
         }
-        let target = state.entries.values().find(|entry| {
-            (entry.window.epoch, entry.window.id) == key && entry.app_id_exact && entry.title_exact
-        })?;
         crate::dock_preview::unique_identifier(
             (&target.window.app_id, &target.window.title),
             state

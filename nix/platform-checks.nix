@@ -22,7 +22,7 @@ let
   headlessLabwc = pkgs.labwc.overrideAttrs (_: {
     mesonFlags = [ "-Dxwayland=disabled" ];
   });
-  forceHeadlessLabwc = (pkgs.labwc.override { wlroots_0_19 = pkgs.wlroots_0_20; }).overrideAttrs (old: {
+  previewLabwc = (pkgs.labwc.override { wlroots_0_19 = pkgs.wlroots_0_20; }).overrideAttrs (old: {
     version = "0.20.3";
     src = pkgs.fetchFromGitHub {
       owner = "labwc";
@@ -33,7 +33,10 @@ let
     patches = (old.patches or [ ]) ++ [
       ../patches/labwc-force-close.patch
       ../patches/labwc-auto-fullscreen.patch
+      ../patches/labwc-preview-identifier.patch
     ];
+  });
+  forceHeadlessLabwc = previewLabwc.overrideAttrs (_: {
     mesonFlags = [ "-Dxwayland=disabled" "-Dsystemd-session=disabled" ];
   });
   scaleCheck = pkgs.runCommand "mosaic-scale-smoke" {
@@ -414,6 +417,7 @@ in {
     layer-smoke = layerProbe;
     labwc-headless = headlessLabwc;
     labwc-force-headless = forceHeadlessLabwc;
+    labwc-previews = previewLabwc;
     labwc-smoke = labwcSmoke;
     labwc-devices = labwcDevices;
   };

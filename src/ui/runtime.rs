@@ -36,6 +36,7 @@ pub fn run(
             Some("Неверная конфигурация; используются встроенные значения"),
         ),
     };
+    let (preview_wakeup, preview_events) = async_channel::bounded(1);
     let view = Rc::new_cyclic(|owner: &std::rc::Weak<View>| View {
         outputs: state::OutputViews {
             panels: RefCell::default(),
@@ -67,6 +68,7 @@ pub fn run(
         settings: RefCell::new(settings),
         path,
         tracker,
+        preview_wakeup,
         preview_busy: Cell::new(false),
         preview_cache: RefCell::default(),
         shared,
@@ -75,6 +77,7 @@ pub fn run(
         dropping_file: Cell::new(false),
     });
     view.wire_dock(&view.primary_dock());
+    view.warm_previews(preview_events);
     if let Some(settings) = gtk::Settings::default() {
         let weak = Rc::downgrade(&view);
         settings.connect_gtk_interface_color_scheme_notify(move |_| {

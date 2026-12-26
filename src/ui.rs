@@ -65,6 +65,7 @@ struct View {
     settings: RefCell<Settings>,
     path: PathBuf,
     tracker: Rc<RefCell<Tracker>>,
+    preview_wakeup: async_channel::Sender<()>,
     preview_busy: Cell<bool>,
     preview_cache: RefCell<std::collections::VecDeque<CachedFrame>>,
     shared: Shared,

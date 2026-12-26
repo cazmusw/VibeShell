@@ -9,9 +9,21 @@ impl Dispatch<force_control::MosaicToplevelControlV1, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if matches!(event, force_control::Event::ForceCloseDenied { .. }) {
-            state.force_denied = true;
-            state.publish(true);
+        match event {
+            force_control::Event::ForceCloseDenied { .. } => {
+                state.force_denied = true;
+                state.publish(true);
+            }
+            force_control::Event::PreviewIdentifier { cookie, identifier } => {
+                // A Wayland object ID can be reused after close. Window IDs never are.
+                if !identifier.is_empty()
+                    && identifier.len() <= 32
+                    && let Some(entry) = state.entries.values_mut().find(|e| e.window.id == cookie)
+                {
+                    entry.capture_id = Some(identifier);
+                    state.publish(true);
+                }
+            }
         }
     }
 }
@@ -51,7 +63,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                     state.manager = Some(registry.bind(name, version.min(3), qh, ()))
                 }
                 "mosaic_toplevel_control_v1" if state.force_control.is_none() => {
-                    state.force_control = Some((name, registry.bind(name, 1, qh, ())));
+                    state.force_control = Some((name, registry.bind(name, version.min(2), qh, ())));
                 }
                 "ext_foreign_toplevel_list_v1" => state.preview.list_global = Some(name),
                 "ext_foreign_toplevel_image_capture_source_manager_v1" => {
@@ -145,6 +157,7 @@ impl Dispatch<manager::ZwlrForeignToplevelManagerV1, ()> for State {
                     toplevel.id().protocol_id(),
                     Entry {
                         handle: toplevel,
+                        capture_id: None,
                         outputs: HashSet::new(),
                         identity_ready: false,
                         app_id_exact: false,
@@ -214,6 +227,13 @@ impl Dispatch<handle::ZwlrForeignToplevelHandleV1, ()> for State {
             }
             handle::Event::Done => {
                 entry.identity_ready = true;
+                if entry.capture_id.is_none()
+                    && state.preview.available()
+                    && let Some((_, control)) = &state.force_control
+                    && control.version() >= 2
+                {
+                    control.get_preview_identifier(key, entry.window.id);
+                }
                 state.publish(true);
             }
             handle::Event::Closed => {
@@ -278,9 +298,13 @@ impl Dispatch<image_handle::ExtForeignToplevelHandleV1, ()> for State {
                 entry.identifier = identifier;
                 entry.ready = false;
             }
-            image_handle::Event::Done => entry.ready = true,
+            image_handle::Event::Done => {
+                entry.ready = true;
+                state.publish(true);
+            }
             image_handle::Event::Closed => {
                 state.preview.windows.remove(&key);
+                state.publish(true);
                 handle.destroy();
             }
             _ => {}
