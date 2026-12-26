@@ -240,11 +240,14 @@ impl ZoomIcon {
         *widget.imp().child.borrow_mut() = Some(child.clone());
         widget
     }
+    pub(crate) fn outward_pivot(&self) -> f32 {
+        (self.imp().visual.get() as f32 / 2.).min(12.)
+    }
     fn pivot(&self, w: f32, h: f32) -> (f32, f32) {
         if self.imp().mode.get() == Mode::Icon {
             // Grow around the original center. For very large tiles, reserve
             // the edge track for running indicators instead of clipping icons.
-            let outward = (self.imp().visual.get() as f32 / 2.).min(12.);
+            let outward = self.outward_pivot();
             return match self.imp().edge.get() {
                 DockEdge::Bottom => (w / 2., h - outward),
                 DockEdge::Left => (outward, h / 2.),

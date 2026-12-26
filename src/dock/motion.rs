@@ -176,7 +176,17 @@ impl Inner {
         for ((center, button), placement) in positions.into_iter().zip(lens) {
             changed |= button.slot.set_offset(placement.offset);
             changed |= button.icon.set_scale(placement.scale);
-            let overhang = (f64::from(visual) * (placement.scale - 1.)).ceil() as i32;
+            // The bottom icon grows partly towards the indicator track.
+            // Expanding the button by the full zoom leaves an empty tab above it.
+            let growth = placement.scale - 1.;
+            let overhang = if bottom {
+                let outward = f64::from(button.icon.outward_pivot());
+                // The button already has a 3px padding and a 1px border.
+                ((f64::from(visual) - outward) * growth - 4.).max(0.)
+            } else {
+                f64::from(visual) * growth
+            }
+            .ceil() as i32;
             changed |= button.slot.set_overhang(overhang);
             if placement.scale > 1.0001
                 && let (Some(body), Some((start, end)), Some(icon), Some(slot)) = (

@@ -125,7 +125,59 @@ impl Outline {
     }
 }
 
+// One crest for the whole group. Fit its shoulders to the outer corners
+// of the enlarged icons instead of joining flat rectangles with short ramps.
+struct Crest {
+    center: f32,
+    radius: f32,
+    rise: f32,
+}
+
+impl Crest {
+    fn at(&self, x: f32) -> f32 {
+        let t = ((x - self.center).abs() / self.radius.max(1.)).min(1.);
+        self.rise * (1. - t.powi(3)).powi(2)
+    }
+}
+
 impl Profile {
+    fn crest(&self, height: f32) -> Crest {
+        let background = height * self.peak;
+        let mut rise = background;
+        let mut weight = background.powi(3);
+        let mut sum = self.center * weight;
+        for tile in &self.tiles {
+            let lift = (4. - tile.top).max(0.);
+            rise = rise.max(lift);
+            weight += lift.powi(3);
+            sum += (tile.left + tile.right) * 0.5 * lift.powi(3);
+        }
+        let center = if weight > 0. {
+            sum / weight
+        } else {
+            self.center
+        };
+        let mut radius = self.radius;
+        for tile in &self.tiles {
+            // Invert the crest at the required height, leaving a pixel
+            // of rim at both corners and the remaining padding at the apex.
+            // Ease a neighbour into the fit before it crosses the plate,
+            // so its entire width never appears in a single frame.
+            let influence = (1. - tile.top / 4.).clamp(0., 1.);
+            if influence > 0. {
+                let required = (1. - tile.top).max(0.);
+                let t = (1. - (required / rise).sqrt()).cbrt();
+                let extent = (center - tile.left).max(tile.right - center);
+                radius = radius.max(extent * influence / t);
+            }
+        }
+        Crest {
+            center,
+            radius,
+            rise,
+        }
+    }
+
     pub fn idle(corner_radius: f32) -> Self {
         Self {
             center: 0.,
@@ -165,7 +217,10 @@ impl Profile {
         }
         // Only the local deformation needs subpixel sampling; the other
         // straight sections need just their two endpoints.
+        let crest = self.crest(height);
         let (from, to) = self.affected_range();
+        let from = from.min(crest.center - crest.radius);
+        let to = to.max(crest.center + crest.radius);
         let from = from.clamp(start, end);
         let to = to.clamp(from, end);
         xs.extend([from, to]);
@@ -181,7 +236,7 @@ impl Profile {
             xs.into_iter()
                 .map(|x| {
                     let inset = rounded_inset(ends.inset_distance(width, radius, x, x), radius);
-                    let section = self.section(x, x, height, inset);
+                    let section = self.sample(x, x, height, inset, &crest);
                     let (top, bottom) = section.input_cross(height, inset);
                     Cross { x, top, bottom }
                 })
@@ -189,11 +244,20 @@ impl Profile {
         )
     }
 
-    pub fn section(&self, p: f32, q: f32, height: f32, inset: f32) -> Section {
+    #[cfg(test)]
+    fn section(&self, p: f32, q: f32, height: f32, inset: f32) -> Section {
+        self.sample(p, q, height, inset, &self.crest(height))
+    }
+
+    fn sample(&self, p: f32, q: f32, height: f32, inset: f32, crest: &Crest) -> Section {
         let distance = ((p + q) * 0.5 - self.center).abs();
         let f = (distance / self.radius.max(1.)).min(1.);
         let kernel = (1. - f * f).powi(2);
-        let mut above = height * self.peak * kernel;
+        let mut above = if self.tiles.is_empty() {
+            height * self.peak * kernel
+        } else {
+            crest.at((p + q) * 0.5)
+        };
         let mut below = self.bottom_room * self.amount * kernel;
         for tile in &self.tiles {
             // Guarantee the entire painted tile, not merely its centre. Ease
@@ -205,7 +269,9 @@ impl Profile {
             // A tile near a rounded end needs compensation for the curved
             // inset, including its deformation.
             let corner = inset * (1. + (self.top_room + self.bottom_room) / height.max(1.));
-            above = above.max((-tile.top + 4. + corner).max(0.) * weight);
+            if inset > 0. {
+                above = above.max((-tile.top + 1. + corner).max(0.) * weight);
+            }
             below = below.max((tile.bottom - height + 4. + corner).max(0.) * weight);
         }
         Section {
@@ -264,6 +330,52 @@ mod tests {
                 "lower edge outside body at x={x}: {shape:?}"
             );
         }
+    }
+
+    #[test]
+    fn neighbouring_tiles_share_one_smooth_crest() {
+        let mut p = profile(0.12);
+        p.tiles.extend([
+            Tile {
+                left: 80.,
+                right: 148.,
+                top: -9.,
+                bottom: 72.,
+            },
+            Tile {
+                left: 252.,
+                right: 320.,
+                top: -9.,
+                bottom: 72.,
+            },
+        ]);
+        let outline = p.outline(400., 72., Ends::default());
+        let rise = |x| -outline.cross_at(x).unwrap().0;
+        assert!(rise(200.) <= 36. && rise(200.) > rise(160.));
+        for tile in &p.tiles {
+            assert!(rise(tile.left) >= -tile.top && rise(tile.right) >= -tile.top);
+        }
+        for i in 20..200 {
+            let x = i as f32;
+            assert!(rise(x) <= rise(x + 1.) + 0.001);
+            assert!((rise(x) - rise(400. - x)).abs() < 0.001);
+            assert!((rise(x + 1.) - 2. * rise(x) + rise(x - 1.)).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn neighbouring_tile_does_not_snap_the_shoulder_outward() {
+        let mut p = profile(0.12);
+        p.tiles.push(Tile {
+            left: 260.,
+            right: 365.,
+            top: 1.001,
+            bottom: 72.,
+        });
+        let before = p.crest(72.);
+        p.tiles[1].top = 0.999;
+        let after = p.crest(72.);
+        assert!((before.at(295.) - after.at(295.)).abs() < 0.2);
     }
 
     #[test]
