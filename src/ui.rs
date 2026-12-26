@@ -24,6 +24,7 @@ use std::{
 
 mod app_catalog;
 mod appearance;
+mod attention;
 mod catalog;
 mod commands;
 mod config_bus;
@@ -70,6 +71,7 @@ struct View {
     preview_cache: RefCell<std::collections::VecDeque<CachedFrame>>,
     shared: Shared,
     pending: RefCell<Launches>,
+    attention: RefCell<desktop::attention::Attention>,
     dialog: RefCell<Option<ShellDialog>>,
     dropping_file: Cell<bool>,
 }

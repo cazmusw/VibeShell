@@ -71,6 +71,7 @@ impl Center {
         self.epoch.set(self.epoch.get().wrapping_add(1));
         self.cfg.take();
         self.queued.borrow_mut().clear();
+        self.in_flight.take();
         self.busy.set(false);
         self.sync();
         self.status(self.t(
@@ -127,10 +128,13 @@ impl Center {
             let mut queue = self.queued.borrow_mut();
             queue.retain(|(old, _)| old != key);
             queue.push((key.to_owned(), val));
+            drop(queue);
+            self.sync();
             return;
         }
         let rev = self.cfg.borrow().as_ref().map(|c| c.rev);
         if let Some(rev) = rev {
+            self.in_flight.replace(Some(key.to_owned()));
             self.mutate("ApplyPatch", (rev, format!("{key}={val}")).to_variant());
         }
     }
@@ -144,8 +148,11 @@ impl Center {
         }
         let Some(bus) = self.bus.borrow().clone() else {
             self.busy.set(false);
+            self.in_flight.take();
+            self.sync();
             return;
         };
+        self.sync();
         let weak = Rc::downgrade(self);
         let epoch = self.epoch.get();
         glib::spawn_future_local(async move {
@@ -155,9 +162,13 @@ impl Center {
                 return;
             }
             s.busy.set(false);
+            s.in_flight.take();
             match reply.and_then(|v| Snapshot::parse(&v)) {
                 Ok(next) => {
                     s.accept(next);
+                    // A newer ConfigChanged can precede this older method reply.
+                    // Even then, recompute sensitivity now that the row is no longer in-flight.
+                    s.sync();
                     s.status(s.t("Изменения применены.", "Changes applied."));
                     let next = {
                         let mut queue = s.queued.borrow_mut();

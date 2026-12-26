@@ -14,7 +14,7 @@
         left and right delimit the half-open projection of the currently
         hovered icon in dock-surface logical coordinates, at most 160 logical
         pixels wide. The cursor must currently be on that dock within the
-        projection. The compositor checks identity and limits the gap to 24.
+        projection. The compositor checks identity and limits the external gap to 24. Up to eight logical pixels of unpainted lower motion room inside the same layer may precede the external gap.
         A new arm by the owner terminates its previous generation. A different
         owner cannot preempt a continuation. Use a fresh non-zero generation.
       </description>

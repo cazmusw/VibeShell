@@ -1,4 +1,5 @@
 mod anchor;
+mod attention;
 mod builder;
 mod diagnostics;
 mod indicator;
@@ -20,7 +21,7 @@ use crate::{
     dock_model::{self, AutoHide, Event, HoverFrame, HoverMotion, WindowIndicator},
     settings::{self, DockEdge},
     trash::TrashState,
-    zoom_icon::ZoomIcon,
+    zoom_icon::{BOTTOM_ROOM, BottomProfile, BottomTile, ZoomIcon},
 };
 use gtk::{gdk, glib, prelude::*};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
@@ -40,6 +41,7 @@ pub struct Item {
     pub windows: usize,
     pub active: bool,
     pub pending: bool,
+    pub attention: bool,
 }
 pub enum Action {
     Activate(String),
@@ -55,6 +57,8 @@ pub enum Action {
     ConfirmEmptyTrash,
 }
 struct Button {
+    attention_badge: gtk::Label,
+    attention_since: Cell<Option<u64>>,
     id: String,
     custom_icon: Option<String>,
     button: gtk::Button,
@@ -96,12 +100,18 @@ impl Button {
 
 type Callback = Rc<dyn Fn(Action)>;
 pub(crate) const FILE_DROP_MIME: &str = "text/uri-list";
+#[derive(PartialEq, Eq)]
+enum PointerToken {
+    Button(Option<gdk::Device>, u32),
+    Touch(gdk::EventSequence),
+}
 struct Inner {
     window: gtk::ApplicationWindow,
     trigger: gtk::ApplicationWindow,
     root: gtk::Overlay,
     background: gtk::Box,
     spacer: gtk::Box,
+    outward_spacer: gtk::Box,
     edge_paint: gtk::DrawingArea,
     body: ZoomIcon,
     items: gtk::Box,
@@ -121,6 +131,10 @@ struct Inner {
     callback: RefCell<Option<Callback>>,
     config: RefCell<settings::Dock>,
     reduced: Cell<bool>,
+    attention_speed: Cell<u32>,
+    attention_layout: RefCell<crate::desktop::attention::TemporaryLayout>,
+    deferred_attention: RefCell<Option<Box<dyn FnOnce()>>>,
+    attention_wake: RefCell<Option<(u64, glib::SourceId)>>,
     editable: Cell<bool>,
     available: Cell<bool>,
     model: RefCell<AutoHide>,
@@ -135,6 +149,7 @@ struct Inner {
     anchor: RefCell<Option<anchor::Anchor>>,
     hover_id: RefCell<Option<String>>,
     press: RefCell<Option<(String, gtk::Button)>>,
+    pointer_hold: RefCell<crate::desktop::attention::PointerHold<PointerToken>>,
     preview: RefCell<Option<(glib::WeakRef<gtk::Popover>, String, i32)>>,
     hover: RefCell<HoverMotion>,
     frames: Cell<u64>,
@@ -215,7 +230,14 @@ impl Dock {
         self.0.schedule_hover();
         self.0.sync();
     }
-    pub fn configure(&self, config: &settings::Dock, reduced: bool, editable: bool) {
+    pub fn configure(
+        &self,
+        config: &settings::Dock,
+        reduced: bool,
+        editable: bool,
+        animation_percent: u32,
+    ) {
+        self.0.attention_speed.set(animation_percent);
         let edge_changed = self.0.config.borrow().edge != config.edge;
         if *self.0.config.borrow() != *config || self.0.reduced.get() != reduced {
             self.0.edge_abort();
@@ -257,6 +279,10 @@ impl Dock {
             config.hide_delay_ms,
             self.0.now(),
         );
+        // Colour and theme changes do not necessarily change widget
+        // allocation or hover state. Invalidate the custom painted body even
+        // while the pointer is outside and its animation clock is stopped.
+        self.0.body.queue_draw();
         self.0.resize();
         self.0.sync();
         self.0.schedule_hover();

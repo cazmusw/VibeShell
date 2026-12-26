@@ -7,7 +7,13 @@ int main(void)
 	struct mosaic_edge_band b = {.left = 30, .right = 82, .width = 550,
 		.height = 92, .gap = 12};
 	assert(mosaic_edge_band_valid(&b));
-	assert(!mosaic_edge_contains(&b, 55, 91.999));
+	/* The extra painted-motion reserve is transparent at rest. The
+	 * owner can retain hover there, without receiving its pointer events. */
+	assert(!mosaic_edge_contains(&b, 55, 83.999));
+	assert(mosaic_edge_contains(&b, 55, 84));
+	assert(mosaic_edge_contains(&b, 55, 91.999));
+	assert(!mosaic_edge_contains(&b, 29.99, 85));
+	assert(!mosaic_edge_contains(&b, 82, 85));
 	assert(mosaic_edge_contains(&b, 30, 92));
 	assert(mosaic_edge_contains(&b, 81.99, 103.99));
 	assert(!mosaic_edge_contains(&b, 29.99, 96));

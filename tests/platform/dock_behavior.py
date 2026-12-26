@@ -12,13 +12,15 @@ import zlib
 
 DARK_DOCK_FILL = '081537'
 DOCK_EDGE_MARGIN = 12
+DOCK_LOWER_MOTION_ROOM = 8
 
 
 def first_bottom_icon(dock, width, height, zoom_percent):
     size = dock['icon_size']
     left = (width - dock['width']) // 2
     zoom_room = (size * zoom_percent + 199) // 200
-    return left + zoom_room + 16 + size // 2, height - DOCK_EDGE_MARGIN - 20 - size // 2
+    lower = DOCK_LOWER_MOTION_ROOM if dock['magnification'] and not dock['reduced_motion'] else 0
+    return left + zoom_room + 16 + size // 2, height - DOCK_EDGE_MARGIN - lower - 20 - size // 2
 
 
 def check_transparency(args, env, ctl, wait):
@@ -40,7 +42,9 @@ def check_transparency(args, env, ctl, wait):
         return pixels
 
     panel_fill = (width // 2, 8, 1, 1)
-    dock_top = height - DOCK_EDGE_MARGIN - state()['icon_size'] - 28
+    dock = state()
+    lower = DOCK_LOWER_MOTION_ROOM if dock['magnification'] and not dock['reduced_motion'] else 0
+    dock_top = height - DOCK_EDGE_MARGIN - lower - dock['icon_size'] - 28
     dock_fill = (width // 2, dock_top + 2, 1, 1)
     dock_rim = (width // 2, dock_top, 1, 1)
     backdrop = (width // 2, 400, 1, 1)

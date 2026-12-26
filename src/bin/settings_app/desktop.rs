@@ -361,32 +361,6 @@ impl Center {
                 );
                 self.route_link("lock");
             }
-            "update-check" => {
-                if system::exe("flatpak").is_some() {
-                    self.report_action(
-                        t(
-                            "Доступные обновления Flatpak (без установки)",
-                            "Available Flatpak updates (no install)",
-                        ),
-                        "flatpak",
-                        &["remote-ls", "--updates", "--columns=application,version"],
-                    );
-                }
-                if system::exe("apt").is_some() {
-                    self.report_action(
-                        t(
-                            "Пакеты с обновлениями в локальном индексе",
-                            "Upgrades in the local package index",
-                        ),
-                        "apt",
-                        &["list", "--upgradable"],
-                    );
-                }
-                if std::path::Path::new("/run/current-system").exists() {
-                    self.items.append(&widgets::text(t("Сборка NixOS обновляется владельцем системной конфигурации. Mosaic не подменяет её flake и не запускает пересборку.","NixOS upgrades are managed by the owner of the system configuration. Mosaic does not substitute a flake or rebuild the system."),"mosaic-muted"));
-                }
-                self.route_link("versions");
-            }
             "components" => {
                 self.service_restart("mosaic-shell.service");
                 self.service_restart("mosaic-services.service");

@@ -1,0 +1,84 @@
+--- a/flake.nix
++++ b/flake.nix
+@@ -12,26 +12,45 @@
+   outputs = inputs@{ nixpkgs, ... }:
+     let
+       system = "x86_64-linux";
+-      updater = pkgs: pkgs.callPackage ./tools/mosaic-updater/package.nix {};
+
+       versions = import ./versions;
+       packagesBySource = import ./tools/mosaic-updater/packages.nix { inherit inputs system; };
+       channels = { stable = "nixpkgs"; unstable = "nixpkgs-unstable"; };
+     in {
+       packages.${system} = let pkgs = import nixpkgs { inherit system; }; in {
+-        mosaic-updater = updater pkgs;
+         bb-ide = pkgs.callPackage ./modules/applications/bb.nix {};
+       };
+       mosaicPackageSearch = packagesBySource.search;
++      mosaicSettingsAppsVersion = 1;
++      # Only direct profile membership, not dependencies or per-user profiles.
++      mosaicSettingsAppDirect = { name, host, previousPath ? "", previousName ? "" }:
++        let
++          cfg = inputs.self.nixosConfigurations.${host};
++          groups = builtins.concatLists (builtins.attrValues (import ./settings/package-groups.nix));
++          grouped = builtins.elem name groups && builtins.hasAttr name versions.packages;
++          selected = builtins.hasAttr name packagesBySource.selected;
++          declared = selected || (grouped && !(builtins.elem name packagesBySource.excluded));
++          pkg = if selected then packagesBySource.selected.${name}
++            else if grouped then cfg.pkgs.${name} else null;
++          profile = cfg.config.environment.systemPackages;
++        in {
++          inherit declared;
++          path = if pkg == null then "" else pkg.outPath;
++          pname = if pkg == null then "" else pkg.pname or "";
++          inProfile = pkg != null && builtins.any (p: p.outPath == pkg.outPath) profile;
++          retained = builtins.any (p: (previousPath != "" && p.outPath == previousPath)
++            || (previousName != "" && (p.pname or "") == previousName)) profile;
++        };
+       nixosConfigurations.nixos = nixpkgs.lib.nixosSystem {
+         inherit system;
+         specialArgs.mosaicSelected = packagesBySource.selected;
++        specialArgs.mosaicExcluded = packagesBySource.excluded;
+         specialArgs.vibeshell = inputs.vibeshell.packages.${system}.desktop-fast;
+         modules = [
+           ./hosts/nixos
+           ({ pkgs, ... }: {
+             nixpkgs.overlays = [ (import ./overlays/applications.nix { inherit inputs system; }) ];
+-            environment.systemPackages = [ (updater pkgs) inputs.self.packages.${system}.bb-ide ];
++            environment.systemPackages = [ inputs.self.packages.${system}.bb-ide ];
+             xdg.mime.defaultApplications."x-scheme-handler/discord" = "com.discord.libdiscord.desktop";
+             environment.etc."mosaic-updater/catalog.json".text =
+               builtins.toJSON inputs.self.mosaicUpdaterCatalog;
+--- a/modules/applications/packages.nix
++++ b/modules/applications/packages.nix
+@@ -1,8 +1,9 @@
+-{ lib, pkgs, mosaicSelected, ... }:
++{ lib, pkgs, mosaicSelected, mosaicExcluded ? [], ... }:
+ let
+   configured = (import ../../versions).packages;
+   include = name:
+-    if mosaicSelected ? ${name} then false
++    if builtins.elem name mosaicExcluded then false
++    else if mosaicSelected ? ${name} then false
+     else if configured ? ${name} then true
+     else builtins.trace "Mosaic: skipping ${name} without a source in versions/packages.nix" false;
+   groups = import ../../settings/package-groups.nix;
+--- a/tools/mosaic-updater/packages.nix
++++ b/tools/mosaic-updater/packages.nix
+@@ -29,12 +29,14 @@
+     let cfg = configured.${name} or {};
+     in (builtins.hasAttr name configured && !(builtins.elem name groups))
+       || cfg ? expectedVersion || cfg ? attribute || cfg ? archiveHash || name == "chatgpt";
++  excluded = builtins.filter (name: choices.${name} == "excluded") (builtins.attrNames choices);
++  enabled = lib.filterAttrs (_: source: source != "excluded") choices;
+   selected = builtins.mapAttrs (name: source:
+     let pkg = lookup sets.${source} name;
+     in if !(managed name) && lib.isDerivation pkg then pkg else throw "Unknown package: ${name}"
+-  ) choices;
++  ) enabled;
+ in {
+-  inherit choices selected;
++  inherit choices selected excluded;
+   search = { prefix ? "", packages ? null }:
+     if packages == null then names prefix sets.stable ++ names prefix sets.unstable
+     else builtins.listToAttrs (map (name:

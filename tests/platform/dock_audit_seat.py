@@ -146,7 +146,7 @@ class AuditSeat:
         assert axis in ("h","v")
         self.send(f"axis {axis} {delta}")
 
-    def boxes(self):
+    def boxes(self, candidates=None):
         """Exclusive-end bounds of exact unique-color pixels in the Dock's painted surface."""
         st=self.state()
         y0=self.height-st["height"]-12
@@ -156,7 +156,7 @@ class AuditSeat:
         fmt,sz,maxval,data=raw.split(b'\n',3)
         assert (fmt,sz,maxval)==(b'P6', f'{self.width} {h}'.encode(),b'255')
         result={}
-        for i in self.clients:
+        for i in (self.clients if candidates is None else candidates):
             # One solid RGB color per app; border resampling can cost up to one pixel per side.
             rgb=color(i)
             for y in range(h):

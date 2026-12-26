@@ -55,7 +55,7 @@ impl Center {
             }
         }
         if self.managed {
-            self.items.append(&widgets::text(self.t("Параметры Mosaic управляются декларативной конфигурацией. Измените их в конфигурации системы.","Mosaic settings are managed declaratively. Change them in your system configuration."),"mosaic-muted"));
+            self.route_link("nixos");
         }
         if !nm.is_network_available() {
             let p = super::catalog::page("wifi").unwrap();
@@ -76,6 +76,51 @@ impl Center {
         }
         let t = |a: &'static str, b: &'static str| self.t(a, b);
         self.extended_page(p.id);
+        // Keep drafts, progress and current focusable controls alive between visits.
+        if p.id == "nixos" || p.id == "installed" {
+            let slot = if p.id == "nixos" {
+                &self.nixos_panel
+            } else {
+                &self.apps_panel
+            };
+            let mut slot = slot.borrow_mut();
+            let page = slot.get_or_insert_with(|| {
+                if p.id == "nixos" {
+                    super::nixos_editor::panel()
+                } else {
+                    super::applications::panel()
+                }
+            });
+            // The first route constructs and roots its editor once. Following
+            // visits only map it again, preserving the accessible GTK context.
+            if page.parent().is_none() {
+                self.items.append(page);
+            }
+            page.set_visible(true);
+            drop(slot);
+            if p.id == "installed" {
+                self.local("installed");
+            }
+            return;
+        }
+        if matches!(
+            p.id,
+            "account"
+                | "language"
+                | "workspaces"
+                | "datetime"
+                | "configuration"
+                | "startup"
+                | "about"
+                | "versions"
+                | "security"
+                | "storage"
+                | "fonts"
+                | "input"
+        ) {
+            self.link("nixos", t("Изменить конфигурацию NixOS", "Edit NixOS configuration"),
+                t("Фактические показания ниже доступны для чтения. Постоянные параметры меняются в исходном файле.", "Observations are read-only. Edit persistent settings in their source file."), None);
+        }
         match p.id {
             "archive" => {
                 if let Some(prefs) = mosaic_files::archive_integration::preferences() {
@@ -177,8 +222,8 @@ impl Center {
                 "mosaic-task-manager",
                 &["--page", "performance"],
             ),
-            "about" | "input" | "usb" | "traffic" | "installed" | "startup" | "account"
-            | "language" | "workspaces" | "versions" => self.local(p.id),
+            "about" | "input" | "usb" | "traffic" | "startup" | "account" | "language"
+            | "workspaces" | "versions" => self.local(p.id),
             "printers" => {
                 self.report_action(
                     t("Принтеры и очереди CUPS", "Printers and CUPS queues"),
@@ -391,7 +436,7 @@ impl Center {
                         &["list-generations"],
                     );
                 }
-                self.items.append(&widgets::text(t("Обновление Mosaic выполняется через канал установки. Автоматическая установка обновлений здесь не запускается.","Mosaic is updated through its installation source. Updates are not installed automatically here."),"mosaic-muted"));
+                self.route_link("installed");
             }
             "accounts" | "account" => self.report_action(
                 t("Сеансы пользователя", "User sessions"),
@@ -413,7 +458,7 @@ impl Center {
             _ => {}
         }
     }
-    fn local(self: &Rc<Self>, id: &'static str) {
+    pub(super) fn local(self: &Rc<Self>, id: &'static str) {
         let row = widgets::card(self.t("Текущее состояние", "Current status"), "");
         let label = widgets::text(self.t("Чтение…", "Reading…"), "");
         label.set_selectable(true);

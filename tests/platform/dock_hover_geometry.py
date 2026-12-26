@@ -56,18 +56,27 @@ def run(args, env, children, logs, ctl, wait, windows):
         data = shot()
         return [min(ys(data, col), default=height) for col in (x, *far)]
 
+    def bottoms():
+        data = shot()
+        return [max(ys(data, col), default=-1) for col in (x, *far)]
+
     move(15, 100)
     wait(lambda: not state()["animation_active"])
     baseline = state()
     rest = wait(lambda: t if (t := tops())[0] < height - 30 and t[0] == t[1] == t[2] else None)
     bottom_gap = height - 1 - max(ys(shot(), x))
-    assert 12 <= bottom_gap <= 14, (bottom_gap, rest)
+    # The 12px native margin remains configured; enabled bottom motion has
+    # exactly eight further logical pixels of idle, transparent room.
+    assert 20 <= bottom_gap <= 22, (bottom_gap, rest)
+    rest_bottom = bottoms()
 
     # Disable just icon zoom so the glyph cannot mask a broken background
     # input region. Test both painted and transparent pixels at the same y.
     _, y = first_bottom_icon(baseline, width, height, 0)
     move(x, y)
     live = wait(lambda: t if (t := tops())[0] < rest[0] - 5 and t[1:] == rest[1:] else None)
+    lower = wait(lambda: y if (y := bottoms())[0] > rest_bottom[0] + 4
+                 and y[1:] == rest_bottom[1:] else None)
     probe_y = (rest[0] + live[0]) // 2
     move(x, probe_y)
     time.sleep(.25)
@@ -76,7 +85,7 @@ def run(args, env, children, logs, ctl, wait, windows):
     time.sleep(.25)
     assert tops() == rest, "far transparent pixels must pass through, not move the lens"
     move(15, 100)
-    wait(lambda: tops() == rest)
+    wait(lambda: tops() == rest and bottoms() == rest_bottom)
     for k in ("width", "height", "layout_revision", "exclusive_zone"):
         assert state()[k] == baseline[k], k
 
@@ -96,10 +105,13 @@ def run(args, env, children, logs, ctl, wait, windows):
     ctl("config", "set", "general.reduced_motion=true")
     wait(lambda: state()["max_scale"] == 1. and tops()[0] >= rest[0])
     move(15, 100)
+    legacy_gap = wait(lambda: g if 12 <= (g := height - 1 - max(ys(shot(), x), default=0)) <= 14 else None)
     send("quit")
     assert pointer.wait(timeout=3) == 0
     result = {"passed": True, "baseline_bottom_gap_to_fill_px": bottom_gap,
-              "rest_top_y": rest, "hover_top_y": live, "painted_local_lens_accepts_pointer": True,
+              "rest_top_y": rest, "hover_top_y": live,
+              "rest_bottom_y": rest_bottom, "hover_bottom_y": lower,
+              "reduced_motion_legacy_gap_px": legacy_gap, "painted_local_lens_accepts_pointer": True,
               "far_cross_section_unchanged": True, "far_transparent_input_passes": True,
               "positive_zoom_enter_leave": True, "static_geometry": True, "reduced_motion": True}
     Path(args.report).with_name("dock-hover-geometry.json").write_text(json.dumps(result, indent=2) + "\n")

@@ -186,13 +186,22 @@ impl Notifications {
                     return;
                 };
                 let critical = hints.get("urgency").and_then(glib::Variant::get::<u8>) == Some(2);
+                let desktop_hint = hints
+                    .get("desktop-entry")
+                    .map(|v| v.get::<String>().unwrap_or_default());
+                // Only fresh delivery is attention-worthy. Banner repaint, history, image
+                // completion, and same-sender updates to a prior notification never replay it.
+                let fresh = {
+                    let state = self.state.borrow();
+                    (!state.quiet || critical)
+                        && !state
+                            .entries
+                            .iter()
+                            .any(|e| e.id == replaces && e.sender == sender)
+                };
                 let notice = Notice {
                     sender: sender.to_owned(),
-                    source: hints
-                        .get("desktop-entry")
-                        .and_then(glib::Variant::get::<String>)
-                        .as_deref()
-                        .and_then(DesktopSource::installed),
+                    source: desktop_hint.as_deref().and_then(DesktopSource::installed),
                     app: text(&app, 96),
                     icon: icon_name(&icon),
                     image: self.notification_image(&hints),
@@ -227,6 +236,9 @@ impl Notifications {
                     )
                 };
                 inv.return_value(Some(&(id,).to_variant()));
+                if fresh {
+                    (self.on_delivery)(desktop_hint.as_deref(), &app);
+                }
                 if history_changed {
                     self.schedule_history_refresh();
                 }

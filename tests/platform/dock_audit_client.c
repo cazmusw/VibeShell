@@ -2,6 +2,7 @@
 #include <gtk/gtk.h>
 #include <gdk/wayland/gdkwayland.h>
 #include <stdlib.h>
+#include "dock_audit_notify.h"
 
 int main(int argc, char **argv) {
     const char *runtime = g_getenv("XDG_RUNTIME_DIR");
@@ -15,7 +16,8 @@ int main(int argc, char **argv) {
     if (!gtk_init_check()) return 3;
     GtkWindow *window = GTK_WINDOW(gtk_window_new());
     guint64 variant = 0;
-    if (argc == 3 && !g_ascii_string_to_unsigned(argv[2], 10, 1, 16, &variant, NULL)) return 2;
+    gboolean notify = argc == 3 && g_str_equal(argv[2], "notifications");
+    if (argc == 3 && !notify && !g_ascii_string_to_unsigned(argv[2], 10, 1, 16, &variant, NULL)) return 2;
     g_autofree char *title = variant ? g_strdup_printf("%s/%" G_GUINT64_FORMAT, argv[1], variant) : g_strdup(argv[1]);
     gtk_window_set_title(window, title);
     if (variant) {
@@ -35,6 +37,20 @@ int main(int argc, char **argv) {
     if (!GDK_IS_WAYLAND_TOPLEVEL(surface)) return 4;
     gdk_wayland_toplevel_set_application_id(GDK_TOPLEVEL(surface), argv[1]);
     gtk_window_present(window);
+    g_autoptr(GIOChannel) commands = NULL;
+    g_autoptr(GDBusConnection) notification_bus = NULL;
+    FixtureNotification fixture = { .app = argv[1], .bus = NULL };
+    if (notify) {
+        /* One checked private session-bus connection per synthetic sender. The
+         * bus assigns a unique name for this connection, not the GTK process. */
+        notification_bus = g_dbus_connection_new_for_address_sync(bus,
+            G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT | G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION,
+            NULL, NULL, NULL);
+        if (!notification_bus) return 5;
+        fixture.bus = notification_bus;
+        commands = g_io_channel_unix_new(0);
+        g_io_add_watch(commands, G_IO_IN | G_IO_HUP | G_IO_ERR, fixture_notification, &fixture);
+    }
     GMainLoop *loop = g_main_loop_new(NULL, FALSE);
     g_signal_connect_swapped(window, "destroy", G_CALLBACK(g_main_loop_quit), loop);
     g_main_loop_run(loop);

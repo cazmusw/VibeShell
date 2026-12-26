@@ -26,7 +26,10 @@ mod force;
 use force::mosaic_toplevel_control_v1 as force_control;
 
 pub type Snapshot = (Vec<Window>, bool);
+type FocusObserver = Box<dyn Fn(&str)>;
+
 struct Entry {
+    focus: crate::desktop::attention::ConfirmedFocus,
     handle: handle::ZwlrForeignToplevelHandleV1,
     window: Window,
     outputs: HashSet<u32>,
@@ -42,6 +45,7 @@ struct Output {
     proxy: wl_output::WlOutput,
 }
 struct State {
+    on_enter: Option<FocusObserver>,
     outputs: HashMap<u32, Output>,
     epoch: u64,
     next: u32,
@@ -109,6 +113,15 @@ pub struct Tracker {
 }
 pub type TrackerInit = (Rc<RefCell<Tracker>>, async_channel::Receiver<Snapshot>);
 impl Tracker {
+    pub(crate) fn on_confirmed_entry(&mut self, observer: impl Fn(&str) + 'static) {
+        self.state.on_enter = Some(Box::new(observer));
+    }
+    pub(crate) fn active_app_ids(&self) -> impl Iterator<Item = &str> {
+        self.state
+            .entries
+            .values()
+            .filter_map(|entry| entry.focus.current())
+    }
     pub fn new(edge_allow_direct: bool) -> Result<TrackerInit, Box<dyn std::error::Error>> {
         let can_open_separate_connection = std::env::var_os("WAYLAND_SOCKET").is_none();
         let connection = Connection::connect_to_env()?;
@@ -117,6 +130,7 @@ impl Tracker {
         let registry = connection.display().get_registry(&qh, ());
         let (tx, rx) = async_channel::bounded(1);
         let mut state = State {
+            on_enter: None,
             epoch: SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos() as u64,
             next: 1,
             outputs: HashMap::new(),

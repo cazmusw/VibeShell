@@ -2,6 +2,10 @@ use crate::settings::{DockEdge, IconFilter};
 use gtk::{gdk, glib, graphene, gsk, prelude::*, subclass::prelude::*};
 use std::cell::{Cell, RefCell};
 
+mod contour;
+use contour::{ATTENTION_ROOM, Ends};
+pub(crate) use contour::{BOTTOM_ROOM, Profile as BottomProfile, Tile as BottomTile};
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum Mode {
     #[default]
@@ -32,7 +36,11 @@ mod imp {
         pub offset: Cell<f32>,
         pub overhang: Cell<i32>,
         pub span: Cell<f64>,
+        pub(super) bottom_ends: Cell<Ends>,
         pub lens: Cell<Option<(f32, f32, f32)>>,
+        pub(super) bottom_profile: RefCell<Option<BottomProfile>>,
+        pub bottom_radius: Cell<f32>,
+        pub attention_lift: Cell<f32>,
     }
     #[glib::object_subclass]
     impl ObjectSubclass for ZoomIcon {
@@ -118,14 +126,26 @@ mod imp {
                 }
                 let w = object.width() as f32;
                 let h = object.height() as f32;
-                if self.mode.get() == Mode::Backdrop
-                    && let Some(lens) = self.lens.get()
-                {
-                    object.snapshot_local_backdrop(child, snapshot, lens);
-                    return;
+                if self.mode.get() == Mode::Backdrop {
+                    if self.edge.get() == DockEdge::Bottom {
+                        let idle = BottomProfile::idle(self.bottom_radius.get());
+                        let profile = self.bottom_profile.borrow();
+                        object.snapshot_bottom_backdrop(
+                            child,
+                            snapshot,
+                            profile.as_ref().unwrap_or(&idle),
+                        );
+                        return;
+                    }
+                    if let Some(lens) = self.lens.get() {
+                        object.snapshot_local_backdrop(child, snapshot, lens);
+                        return;
+                    }
                 }
                 let (x, y) = object.pivot(w, h);
                 snapshot.save();
+                let (dx, dy) = object.attention_offset();
+                snapshot.translate(&graphene::Point::new(dx + object.backdrop_shift(), dy));
                 snapshot.translate(&gtk::graphene::Point::new(x, y));
                 let (sx, sy) = object.axes();
                 snapshot.scale(sx, sy);
@@ -187,6 +207,10 @@ impl ZoomIcon {
     pub fn backdrop(child: &impl IsA<gtk::Widget>) -> Self {
         let surface = Self::wrap(child.as_ref());
         surface.imp().mode.set(Mode::Backdrop);
+        surface
+            .imp()
+            .bottom_radius
+            .set(crate::settings::Dock::default().corner_radius as f32);
         surface.set_can_target(false);
         surface
     }
@@ -229,6 +253,85 @@ impl ZoomIcon {
         }
         anchor(self.imp().edge.get(), w, h)
     }
+    // The animation is a paint transform, never a GTK measurement change.
+    fn attention_offset(&self) -> (f32, f32) {
+        let lift = self.imp().attention_lift.get();
+        match self.imp().edge.get() {
+            DockEdge::Bottom => (0., -lift),
+            DockEdge::Left => (lift, 0.),
+            DockEdge::Right => (-lift, 0.),
+        }
+    }
+
+    pub(crate) fn set_attention_lift(&self, lift: f32) -> bool {
+        let lift = lift.clamp(0., ATTENTION_ROOM as f32);
+        let changed = (self.imp().attention_lift.replace(lift) - lift).abs() > 0.001;
+        if changed {
+            self.queue_draw();
+        }
+        changed
+    }
+
+    pub(crate) fn set_bottom_radius(&self, radius: f32) {
+        if self.imp().bottom_radius.replace(radius) != radius {
+            self.queue_draw();
+        }
+    }
+
+    fn snapshot_bottom_backdrop(
+        &self,
+        child: &gtk::Widget,
+        snap: &gtk::Snapshot,
+        profile: &BottomProfile,
+    ) {
+        // Record the real GTK child snapshot even though the CSS rectangle
+        // is not appended. Otherwise its draw-needed flag can remain set,
+        // suppressing later CSS invalidation of this parent render node.
+        // The child's computed semantic colours remain the paint source.
+        let style = gtk::Snapshot::new();
+        self.snapshot_child(child, &style);
+        let _ = style.to_node();
+        let outline = profile.outline(
+            self.width() as f32,
+            self.height() as f32,
+            self.imp().bottom_ends.get(),
+        );
+        let points = outline.points();
+        let Some(first) = points.first() else {
+            return;
+        };
+        let builder = gsk::PathBuilder::new();
+        builder.move_to(first.x, first.top);
+        for p in points.iter().skip(1) {
+            builder.line_to(p.x, p.top);
+        }
+        for p in points.iter().rev() {
+            builder.line_to(p.x, p.bottom);
+        }
+        builder.close();
+        let path = builder.to_path();
+        // The CSS variables are the sole source of fill and rim colours:
+        // the allocation child exposes the rim via its inert foreground.
+        // One fill and one inner stroke, never separately antialiased strips.
+        snap.append_fill(&path, gsk::FillRule::Winding, &child.color());
+        if let Some(allocation) = child.first_child() {
+            let stroke = gsk::Stroke::new(2.);
+            stroke.set_line_join(gsk::LineJoin::Round);
+            snap.push_fill(&path, gsk::FillRule::Winding);
+            snap.append_stroke(&path, &stroke, &allocation.color());
+            snap.pop();
+        }
+    }
+
+    pub(crate) fn set_bottom_backdrop(&self, profile: Option<BottomProfile>) -> bool {
+        let changed = *self.imp().bottom_profile.borrow() != profile;
+        if changed {
+            *self.imp().bottom_profile.borrow_mut() = profile;
+            self.queue_draw();
+        }
+        changed
+    }
+
     // Snapshot the styled surface once, then reuse the node. Outside the
     // lens there are just two unchanged regions. The bounded strips inside
     // it preserve the theme's colours/border/opacity without scaling the
@@ -301,12 +404,41 @@ impl ZoomIcon {
         native: &impl IsA<gtk::Widget>,
         region: &gtk::cairo::Region,
         radius: f32,
-    ) {
-        let Some(lens) = self.imp().lens.get() else {
-            return;
-        };
+    ) -> bool {
         let Some(b) = self.compute_bounds(native) else {
-            return;
+            return false;
+        };
+        if self.imp().edge.get() == DockEdge::Bottom {
+            let idle = BottomProfile::idle(self.imp().bottom_radius.get());
+            let profile = self.imp().bottom_profile.borrow();
+            let outline = profile.as_ref().unwrap_or(&idle).outline(
+                b.width(),
+                b.height(),
+                self.imp().bottom_ends.get(),
+            );
+            if let (Some(first), Some(last)) = (outline.points().first(), outline.points().last()) {
+                let left = (b.x() + first.x).ceil() as i32;
+                let right = (b.x() + last.x).ceil() as i32;
+                for x in left..right {
+                    let local = x as f32 + 0.5 - b.x();
+                    if let Some((lo, hi)) = outline.cross_at(local) {
+                        let top = (b.y() + lo).ceil() as i32;
+                        let bottom = (b.y() + hi).floor() as i32;
+                        if bottom > top {
+                            let _ = region.union_rectangle(&gtk::cairo::RectangleInt::new(
+                                x,
+                                top,
+                                1,
+                                bottom - top,
+                            ));
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        let Some(lens) = self.imp().lens.get() else {
+            return false;
         };
         let edge = self.imp().edge.get();
         let side = edge.vertical();
@@ -345,6 +477,7 @@ impl ZoomIcon {
                 let _ = region.union_rectangle(&rect);
             }
         });
+        false
     }
     /// Lens center is along the stable, unscaled backdrop in its own coordinates.
     pub fn set_local_backdrop(&self, lens: Option<(f32, f32, f32)>) -> bool {
@@ -355,6 +488,14 @@ impl ZoomIcon {
             false
         }
     }
+    fn backdrop_shift(&self) -> f32 {
+        if self.imp().mode.get() == Mode::Backdrop && self.imp().edge.get() == DockEdge::Bottom {
+            self.imp().bottom_ends.get().shift()
+        } else {
+            0.
+        }
+    }
+
     fn axes(&self) -> (f32, f32) {
         let scale = self.scale() as f32;
         let span = self.imp().span.get() as f32;
@@ -363,7 +504,10 @@ impl ZoomIcon {
         } else if self.imp().edge.get().vertical() {
             (scale, span)
         } else {
-            (span, scale)
+            (
+                self.imp().bottom_ends.get().span(self.width() as f32),
+                scale,
+            )
         }
     }
     pub fn set_sizes(&self, size: i32, visual: i32) {
@@ -411,9 +555,10 @@ impl ZoomIcon {
         };
         let inset_x = (rect.width() - width) / 2.;
         let inset_y = (rect.height() - height) / 2.;
+        let (dx, dy) = self.attention_offset();
         Some(gtk::graphene::Rect::new(
-            rect.x() + x * (1. - sx) + inset_x * sx,
-            rect.y() + y * (1. - sy) + inset_y * sy,
+            rect.x() + dx + self.backdrop_shift() + x * (1. - sx) + inset_x * sx,
+            rect.y() + dy + y * (1. - sy) + inset_y * sy,
             width * sx,
             height * sy,
         ))
@@ -427,14 +572,36 @@ impl ZoomIcon {
         changed
     }
 
+    pub(crate) fn set_bottom_extension(&self, left: f32, right: f32) -> bool {
+        let ends = Ends::bounded(
+            left,
+            right,
+            self.margin_start() as f32,
+            self.margin_end() as f32,
+        );
+        let old = self.imp().bottom_ends.replace(ends);
+        let changed = (old.leading - ends.leading).abs() > 0.001
+            || (old.trailing - ends.trailing).abs() > 0.001;
+        if changed {
+            self.queue_draw();
+        }
+        changed
+    }
+
     pub fn set_backdrop_extension(&self, extension: f64) -> bool {
+        // Clear the other orientation's geometry as well when hover resets.
+        if self.imp().edge.get() == DockEdge::Bottom {
+            return self.set_bottom_extension(extension as f32, extension as f32);
+        }
         let (length, margin) = if self.imp().edge.get().vertical() {
             (self.height(), self.margin_top().min(self.margin_bottom()))
         } else {
             (self.width(), self.margin_start().min(self.margin_end()))
         };
         let span = 1. + 2. * extension.clamp(0., f64::from(margin)) / f64::from(length.max(1));
-        let changed = (self.imp().span.replace(span) - span).abs() > 0.0001;
+        let side_changed = (self.imp().span.replace(span) - span).abs() > 0.0001;
+        let cleared = self.set_bottom_extension(0., 0.);
+        let changed = side_changed || cleared;
         if changed {
             self.queue_draw();
         }

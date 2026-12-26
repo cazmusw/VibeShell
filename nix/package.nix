@@ -1,5 +1,7 @@
 { pkgs, lib, src, system, withFixtures ? true }:
-pkgs.rustPlatform.buildRustPackage {
+let
+  nixosEditor = import ./nixos-editor.nix { inherit pkgs; };
+in pkgs.rustPlatform.buildRustPackage {
   pname = "mosaic-shell-tools";
   version = "0.4.10";
   # Python integration scripts are check inputs, not Rust compilation inputs.
@@ -9,8 +11,10 @@ pkgs.rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ../Cargo.lock;
   nativeBuildInputs = [ pkgs.rustfmt pkgs.clippy pkgs.pkg-config ];
-  nativeCheckInputs = [ pkgs.python3 pkgs.util-linux ];
+  nativeCheckInputs = [ pkgs.python3 pkgs.util-linux pkgs.gitMinimal ];
   buildInputs = [ pkgs.gtk4 pkgs.gtk4-layer-shell ];
+  MOSAIC_NIXOS_EDITOR = "${nixosEditor}/bin/mosaic-nixos-editor";
+  MOSAIC_SETTINGS_APPS = "${import ./settings-apps.nix { inherit pkgs; editor = nixosEditor; }}/bin/mosaic-settings-apps";
   MOSAIC_PACTL = "${pkgs.pulseaudio}/bin/pactl";
   MOSAIC_SETPRIV = "${pkgs.util-linux}/bin/setpriv";
   MOSAIC_GTK_ICON_DIR = "${pkgs.adwaita-icon-theme}/share/icons";
@@ -89,6 +93,8 @@ pkgs.rustPlatform.buildRustPackage {
     python3 tests/desktop_boundaries.py
     python3 tests/session_entry.py
     python3 tests/test_platform_runner.py
+    python3 -B -m unittest discover -s tests -p 'test_settings_apps*.py'
+    python3 tests/test_nixos_editor.py
     cargo fmt --all --check
     cargo test --offline --locked -p mosaic-ipc -p mosaic-devices -p mosaic-core
     cargo clippy --offline --locked --workspace --all-targets --features desktop -- -D warnings

@@ -167,6 +167,7 @@ impl Dispatch<manager::ZwlrForeignToplevelManagerV1, ()> for State {
                 state.entries.insert(
                     toplevel.id().protocol_id(),
                     Entry {
+                        focus: Default::default(),
                         handle: toplevel,
                         capture_id: None,
                         outputs: HashSet::new(),
@@ -237,6 +238,13 @@ impl Dispatch<handle::ZwlrForeignToplevelHandleV1, ()> for State {
                 entry.outputs.remove(&output.id().protocol_id());
             }
             handle::Event::Done => {
+                // Capture actual entry before the latest-only UI snapshot channel can
+                // coalesce a rapid enter/leave. A click request is never an acknowledgement.
+                if let Some(app_id) = entry.focus.commit(&entry.window)
+                    && let Some(observer) = &state.on_enter
+                {
+                    observer(app_id);
+                }
                 entry.identity_ready = true;
                 if entry.capture_id.is_none()
                     && state.preview.available()

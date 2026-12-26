@@ -9,39 +9,46 @@ impl Inner {
             return;
         };
         let region = gtk::cairo::Region::create();
-        let x = body.x().floor() as i32;
-        let y = body.y().floor() as i32;
-        let w = body.width().ceil() as i32;
-        let h = body.height().ceil() as i32;
-        let radius = 18_i32.min(w / 2).min(h / 2).max(0);
-        if w > 0 && h > 2 * radius {
-            let _ = region.union_rectangle(&gtk::cairo::RectangleInt::new(
-                x,
-                y + radius,
-                w,
-                h - 2 * radius,
-            ));
-        }
-        for distance in 1..=radius {
-            let inset = (f64::from(radius)
-                - (f64::from(radius * radius - distance * distance)).sqrt())
-            .ceil() as i32;
-            if w > 2 * inset {
-                for row in [radius - distance, h - radius - 1 + distance] {
-                    let _ = region.union_rectangle(&gtk::cairo::RectangleInt::new(
-                        x + inset,
-                        y + row,
-                        w - 2 * inset,
-                        1,
-                    ));
-                }
-            }
-        }
-        self.body.add_lens_input(
+        // A live bottom contour already provides the entire plate mask. A
+        // union with its old static rounded rectangle would intercept some
+        // transparent pixels when the lower edge deforms asymmetrically.
+        if !self.body.add_lens_input(
             &self.window,
             &region,
             self.config.borrow().corner_radius as f32,
-        );
+        ) {
+            let x = body.x().floor() as i32;
+            let y = body.y().floor() as i32;
+            let w = body.width().ceil() as i32;
+            let h = body.height().ceil() as i32;
+            let radius = (self.config.borrow().corner_radius as i32)
+                .min(w / 2)
+                .min(h / 2)
+                .max(0);
+            if w > 0 && h > 2 * radius {
+                let _ = region.union_rectangle(&gtk::cairo::RectangleInt::new(
+                    x,
+                    y + radius,
+                    w,
+                    h - 2 * radius,
+                ));
+            }
+            for distance in 1..=radius {
+                let inset = (f64::from(radius)
+                    - (f64::from(radius * radius - distance * distance)).sqrt())
+                .ceil() as i32;
+                if w > 2 * inset {
+                    for row in [radius - distance, h - radius - 1 + distance] {
+                        let _ = region.union_rectangle(&gtk::cairo::RectangleInt::new(
+                            x + inset,
+                            y + row,
+                            w - 2 * inset,
+                            1,
+                        ));
+                    }
+                }
+            }
+        }
         if let Some(r) = self.scrollbar_bounds(&self.window) {
             let _ = region.union_rectangle(&gtk::cairo::RectangleInt::new(
                 r.x().floor() as i32,

@@ -1,3 +1,5 @@
+pub mod attention;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Application {
     pub id: String,

@@ -60,7 +60,14 @@ pub fn run(
             }
         }),
         tray: crate::tray_ui::Tray::new(),
-        notifications: crate::notifications::Notifications::start(app),
+        notifications: crate::notifications::Notifications::start(app, {
+            let owner = owner.clone();
+            move |hint, name| {
+                if let Some(view) = owner.upgrade() {
+                    view.notification_delivered(hint, name);
+                }
+            }
+        }),
         desktop_icons: crate::desktop_icons::DesktopIcons::new(app),
         wallpapers: crate::wallpaper::ui::Wallpapers::new(app, bus),
         status_text: RefCell::new(error.unwrap_or("").into()),
@@ -74,8 +81,15 @@ pub fn run(
         preview_cache: RefCell::default(),
         shared,
         pending: RefCell::new(Launches::default()),
+        attention: RefCell::default(),
         dialog: RefCell::new(None),
         dropping_file: Cell::new(false),
+    });
+    let weak = Rc::downgrade(&view);
+    view.tracker.borrow_mut().on_confirmed_entry(move |app_id| {
+        if let Some(view) = weak.upgrade() {
+            view.confirmed_entry(app_id);
+        }
     });
     view.wire_dock(&view.primary_dock());
     view.warm_previews(preview_events);
@@ -129,6 +143,7 @@ pub fn run(
             if let Ok(mut shared) = v.shared.lock() {
                 *shared = windows.clone();
             }
+            v.observe_attention(&windows);
             *v.windows.borrow_mut() = windows;
             v.redraw();
             if v.tracker.borrow_mut().take_force_denied() {

@@ -1,3 +1,5 @@
+#[path = "settings_app/applications.rs"]
+mod applications;
 #[path = "settings_app/backend.rs"]
 mod backend;
 #[path = "settings_app/backup.rs"]
@@ -10,8 +12,14 @@ mod desktop;
 mod device_pages;
 #[path = "settings_app/display.rs"]
 mod display;
+#[path = "settings_app/editor_client.rs"]
+mod editor_client;
+#[path = "settings_app/field_preview.rs"]
+mod field_preview;
 #[path = "settings_app/fields.rs"]
 mod fields;
+#[path = "settings_app/nixos_editor.rs"]
+mod nixos_editor;
 #[path = "settings_app/pages.rs"]
 mod pages;
 #[path = "settings_app/system.rs"]
@@ -30,6 +38,8 @@ use std::{
 type Binding = Box<dyn Fn(Option<&Snapshot>, bool)>;
 struct Center {
     window: gtk::ApplicationWindow,
+    nixos_panel: RefCell<Option<gtk::Box>>,
+    apps_panel: RefCell<Option<gtk::Box>>,
     page_provider: RefCell<Option<mosaic_shell_tools::device_settings::DevicePage>>,
     output_hint: RefCell<String>,
     page_state: gio::SimpleAction,
@@ -59,6 +69,7 @@ struct Center {
     syncing: Cell<bool>,
     busy: Cell<bool>,
     queued: RefCell<Vec<(String, toml::Value)>>,
+    in_flight: RefCell<Option<String>>,
     managed: bool,
     recent: RefCell<Vec<&'static str>>,
     epoch: Cell<u64>,
@@ -74,8 +85,12 @@ impl Center {
         self.t(txt.0, txt.1)
     }
     fn status(&self, msg: &str) {
+        if self.notice.text() == msg {
+            return;
+        }
         self.notice.set_text(msg);
-        self.notice.set_visible(!msg.is_empty());
+        self.notice
+            .set_tooltip_text((!msg.is_empty()).then_some(msg));
         if !msg.is_empty() && self.window.is_mapped() {
             self.notice
                 .announce(msg, gtk::AccessibleAnnouncementPriority::Medium);
@@ -193,7 +208,11 @@ impl Center {
         scroll.set_child(Some(&main));
         column.append(&scroll);
         let notice = widgets::text("", "settings-status");
-        notice.set_visible(false);
+        // Reserve a single line: async notifications must not resize the viewport.
+        notice.set_single_line_mode(true);
+        notice.set_wrap(false);
+        notice.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        notice.set_selectable(true);
         column.append(&notice);
         root.append(&column);
         window.set_child(Some(&root));
@@ -209,6 +228,8 @@ impl Center {
         let s = Rc::new(Self {
             window,
             page_state,
+            nixos_panel: Default::default(),
+            apps_panel: Default::default(),
             page_provider: Default::default(),
             output_hint: Default::default(),
             sidebar,
@@ -237,6 +258,7 @@ impl Center {
             syncing: Cell::default(),
             busy: Cell::default(),
             queued: Default::default(),
+            in_flight: Default::default(),
             managed: glib::user_config_dir()
                 .join("mosaic-shell/config.toml")
                 .is_symlink(),
@@ -418,6 +440,40 @@ impl Center {
                 self.t("Поиск по настройкам", "Search settings"),
             )]);
         self.status("");
+        // Cached transaction editors retain the exact GTK subtree, including
+        // text selection, pending confirmations, progress and draft. Each panel
+        // handles its own captions; only the outer page chrome changes here.
+        let mounted = match self.route.borrow().as_str() {
+            "nixos" => self
+                .nixos_panel
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.is_visible() && p.parent().is_some_and(|w| w == self.items)),
+            "installed" => self
+                .apps_panel
+                .borrow()
+                .as_ref()
+                .is_some_and(|p| p.is_visible() && p.parent().is_some_and(|w| w == self.items)),
+            _ => false,
+        };
+        if self.search.text().trim().is_empty()
+            && mounted
+            && let Some(pg) = catalog::page(&self.route.borrow())
+            && let Some(cat) = catalog::category(pg.category)
+        {
+            self.heading.set_text(self.tr(pg.name));
+            self.heading_focus
+                .update_property(&[gtk::accessible::Property::Label(self.tr(pg.name))]);
+            self.subheading.set_text(self.tr(pg.desc));
+            self.crumb.set_label(&format!("‹ {}", self.tr(cat.name)));
+            // The installed-app diagnostic under the cached panel is stateless.
+            // Refresh only that sibling; never unparent/reparent the transaction.
+            if pg.id == "installed" {
+                self.clear_transient_items();
+                self.local("installed");
+            }
+            return;
+        }
         self.paint(None);
         let route = self.route.borrow().clone();
         let query = self.search.text();
@@ -503,7 +559,10 @@ impl Center {
         );
     }
     fn go(self: &Rc<Self>, id: &str, remember: bool, focus: Option<&'static str>) {
-        let id = mosaic_shell_tools::device_settings::canonical(id);
+        let id = match mosaic_shell_tools::device_settings::canonical(id) {
+            "updates" | "update-check" => "installed",
+            other => other,
+        };
         let id = if catalog::category(id).is_some() || catalog::page(id).is_some() {
             id
         } else {
@@ -525,6 +584,32 @@ impl Center {
             self.heading_focus.grab_focus();
         }
     }
+    /// Transaction controls are constructed lazily, then rooted for their entire
+    /// window lifetime. Reparenting an already-realized GtkExpander/Stack editor
+    /// creates invalid accessibility-role updates in GTK. Hide cached pages only;
+    /// do not remove them, even during search, locale change or dynamic refresh.
+    fn clear_transient_items(&self) {
+        let nixos = self.nixos_panel.borrow();
+        let apps = self.apps_panel.borrow();
+        let mut child = self.items.first_child();
+        while let Some(w) = child {
+            child = w.next_sibling();
+            if nixos.as_ref().is_some_and(|p| w == *p) || apps.as_ref().is_some_and(|p| w == *p) {
+                continue;
+            }
+            self.items.remove(&w);
+        }
+    }
+    fn cached_visibility(&self, selected: Option<&str>) {
+        for (id, slot) in [
+            ("nixos", &self.nixos_panel),
+            ("installed", &self.apps_panel),
+        ] {
+            if let Some(page) = slot.borrow().as_ref() {
+                page.set_visible(selected == Some(id));
+            }
+        }
+    }
     fn paint(self: &Rc<Self>, focus: Option<&'static str>) {
         // Move keyboard focus out of the departing widget subtree before unparenting it.
         if gtk::prelude::GtkWindowExt::focus(&self.window)
@@ -535,15 +620,14 @@ impl Center {
         self.bindings.borrow_mut().clear();
         self.page_provider.borrow_mut().take();
         self.publish_state();
-        while let Some(w) = self.items.first_child() {
-            self.items.remove(&w);
-        }
         let id = self.route.borrow().clone();
         let pg = catalog::page(&id);
         let cat = catalog::category(pg.map_or(id.as_str(), |p| p.category))
             .unwrap_or(&catalog::CATEGORIES[0]);
         let q = self.search.text();
         let searching = !q.trim().is_empty();
+        self.cached_visibility((!searching).then_some(id.as_str()));
+        self.clear_transient_items();
         self.last_search.replace(q.to_string());
         for (cid, btn, _) in &self.nav {
             let current = !searching && *cid == cat.id;

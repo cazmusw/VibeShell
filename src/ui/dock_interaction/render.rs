@@ -1,7 +1,7 @@
 use super::*;
 
 impl View {
-    fn redraw_dock(self: &Rc<Self>, dock: &Rc<DockView>, windows: &[Window]) {
+    pub(in crate::ui) fn redraw_dock(self: &Rc<Self>, dock: &Rc<DockView>, windows: &[Window]) {
         if !self.settings.borrow().dock.hover.cards_enabled {
             dock.close_cards();
         }
@@ -93,10 +93,35 @@ impl View {
         if stale_menu {
             dock.close_popup();
         }
-        let running: Vec<_> = dock_windows.iter().map(|w| self.key(w)).collect();
+        let mut running: Vec<_> = dock_windows.iter().map(|w| self.key(w)).collect();
         let settings = self.settings.borrow();
         let pins = &settings.pins;
-        let items = desktop::dock_order(if settings.dock.show_pins { pins } else { &[] }, &running)
+        let shown_pins: &[String] = if settings.dock.show_pins { pins } else { &[] };
+        // Represent a known app even without a window, without inventing a running
+        // indicator or launching it. Respect output filtering when it does have windows.
+        let attention = self.attention.borrow();
+        let mut temporary = Vec::new();
+        for key in attention.ids() {
+            if let Some(app) = self.app_entry(key)
+                && !shown_pins
+                    .iter()
+                    .any(|p| self.app_entry(p).is_some_and(|a| a.model.id == key))
+                && !windows.iter().any(|w| {
+                    desktop::attention::window_key(w, &self.apps.borrow().models).as_deref()
+                        == Some(key)
+                })
+            {
+                temporary.push(app.model.id.clone());
+            }
+        }
+        let view = Rc::downgrade(self);
+        let target = Rc::downgrade(dock);
+        running.extend(dock.dock.temporary_attention(temporary, move || {
+            if let (Some(view), Some(dock)) = (view.upgrade(), target.upgrade()) {
+                view.redraw_dock(&dock, &view.windows.borrow());
+            }
+        }));
+        let items = desktop::dock_order(shown_pins, &running)
             .into_iter()
             .map(|id| {
                 let entry = self.app_entry(&id);
@@ -125,6 +150,11 @@ impl View {
                         .cloned(),
                     windows: group.len(),
                     active: group.iter().any(|w| w.active),
+                    attention: attention.contains(
+                        entry
+                            .as_ref()
+                            .map_or(id.as_str(), |app| app.model.id.as_str()),
+                    ),
                     pending: self
                         .pending
                         .borrow()
@@ -133,6 +163,7 @@ impl View {
                 }
             })
             .collect();
+        drop(attention);
         dock.dock.update(
             items,
             |item, size| {

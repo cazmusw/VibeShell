@@ -64,7 +64,9 @@ def tile(s, trace):
     for i in range(1,13):
         s.add(i)
     time.sleep(.65)
-    assert (s.state()["width"],s.state()["height"]) == (836,127)
+    # The user explicitly requested 8 px of genuine lower-motion room.
+    # Keep the original width and exact four pointer/click coordinates below.
+    assert (s.state()["width"],s.state()["height"]) == (836,127 + 8)
     log = []
     for y in [612, 625, 636, 665]:
         s.move(50,150)

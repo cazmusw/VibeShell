@@ -12,11 +12,15 @@ window.mosaic-dock { background: transparent; --mosaic-dock-contrast: var(--mosa
 .dock-surface {
   --mosaic-dock-color: var(--mosaic-surface);
   --mosaic-dock-rim: var(--mosaic-divider);
-  background: color-mix(in srgb, var(--mosaic-dock-custom-color, var(--mosaic-dock-color)) var(--mosaic-dock-coverage, 100%), transparent);
-  border: 1px solid color-mix(in srgb, var(--mosaic-dock-rim) var(--mosaic-dock-coverage, 100%), transparent);
+  --mosaic-dock-fill-paint: color-mix(in srgb, var(--mosaic-dock-custom-color, var(--mosaic-dock-color)) var(--mosaic-dock-coverage, 100%), transparent);
+  --mosaic-dock-rim-paint: color-mix(in srgb, var(--mosaic-dock-rim) var(--mosaic-dock-coverage, 100%), transparent);
+  background: var(--mosaic-dock-fill-paint);
+  color: var(--mosaic-dock-fill-paint);
+  border: 1px solid var(--mosaic-dock-rim-paint);
   border-radius: 10px;
   padding: 0;
 }
+.dock-surface > .dock-surface-rim { color: var(--mosaic-dock-rim-paint); }
 .mosaic-dock .dock-item, .mosaic-dock .dock-grid {
   text-shadow: var(--mosaic-dock-shadow, none);
   -gtk-icon-shadow: var(--mosaic-dock-shadow, none);
@@ -27,6 +31,7 @@ window.mosaic-dock { background: transparent; --mosaic-dock-contrast: var(--mosa
 .dock-item.active .dock-icon { color: var(--mosaic-selected); }
 .dock-item.active { background: var(--mosaic-selected); }
 .dock-window-indicator { color: var(--mosaic-accent-ink); }
+.dock-attention-badge { background: var(--mosaic-text); color: var(--mosaic-canvas); border: 1px solid var(--mosaic-canvas); border-radius: 6px; min-width: 13px; font-size: 11px; font-weight: bold; }
 .dock-app-divider { background-color: var(--mosaic-line); }
 .dock-item:hover, .dock-grid:hover { background: var(--mosaic-hover); }
 .dock-grid { box-shadow: none; background: transparent; color: var(--mosaic-text); border: none; border-radius: 6px; font-size: 30px; min-width: 40px; padding: 8px; }

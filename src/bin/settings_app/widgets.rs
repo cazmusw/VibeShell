@@ -1,3 +1,5 @@
+#[path = "field_snapshot.rs"]
+mod field_snapshot;
 use super::{
     Center, Snapshot,
     fields::{self, Field, Kind},
@@ -114,7 +116,10 @@ impl Center {
         row.append(&copy);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         line.set_valign(gtk::Align::Center);
-        row.append(&line);
+        let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        toolbar.append(&line);
+        toolbar.append(&super::field_preview::button(self, f));
+        row.append(&toolbar);
         self.items.append(&row);
         let change = |widget: gtk::Widget, update: Box<dyn Fn(&toml::Value)>| {
             widget.update_property(&[
@@ -122,13 +127,32 @@ impl Center {
                 gtk::accessible::Property::Description(self.tr(f.desc)),
             ]);
             let control = line.clone();
+            let center = Rc::downgrade(self);
+            let accepted = std::cell::RefCell::new(field_snapshot::Accepted::default());
             self.bindings
                 .borrow_mut()
                 .push(Box::new(move |snap: Option<&Snapshot>, enabled| {
                     let v = snap.and_then(|s| fields::value(&s.cfg, f.key));
-                    control.set_visible(v.is_some());
-                    control.set_sensitive(enabled && v.is_some());
-                    if let Some(v) = v {
+                    // Pending coalesced requests retain their rows. Apply-style
+                    // text/number fields are locked individually until their ACK,
+                    // so another draft cannot be overwritten by an older reply.
+                    let pending = center.upgrade().is_some_and(|s| {
+                        s.in_flight.borrow().as_deref() == Some(f.key)
+                            || s.queued.borrow().iter().any(|(key, _)| key == f.key)
+                    });
+                    control.set_sensitive(field_snapshot::editable(
+                        enabled,
+                        v.is_some(),
+                        matches!(f.kind, Kind::String | Kind::Number(..)),
+                        pending,
+                    ));
+                    if pending {
+                        return;
+                    }
+                    if let Some(v) = v
+                        && (!matches!(f.kind, Kind::String | Kind::Number(..))
+                            || accepted.borrow_mut().changed(v))
+                    {
                         update(v);
                     }
                 }));
@@ -330,7 +354,18 @@ impl Center {
         .map(|(i, name)| {
             let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
             let image = gtk::Image::from_icon_name(name);
-            col.append(&image);
+            // The overlay image may grow; only this fixed sample slot participates
+            // in measurement. Hover never moves adjacent hit targets.
+            let slot = gtk::Overlay::new();
+            let measure = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            measure.set_size_request(25, 25);
+            slot.set_child(Some(&measure));
+            image.set_halign(gtk::Align::Center);
+            image.set_valign(gtk::Align::Center);
+            slot.add_overlay(&image);
+            slot.set_measure_overlay(&image, false);
+            slot.set_clip_overlay(&image, false);
+            col.append(&slot);
             let mark = gtk::Label::new(Some("•"));
             col.append(&mark);
             dock.append(&col);
@@ -343,7 +378,7 @@ impl Center {
             let b = base.clone();
             m.connect_leave(move |_| img.set_pixel_size(b.get()));
             col.add_controller(m);
-            (i, col, image, mark)
+            (i, col, image, mark, measure)
         })
         .collect();
         surface.append(&dock);
@@ -365,7 +400,8 @@ impl Center {
             let alpha=100-int("dock.transparency_percent",0).clamp(0,100);
             let color=custom.map_or_else(||"var(--mosaic-card)".into(),|c|c.to_string());
             provider.load_from_string(&format!(".settings-dock-sample {{background: color-mix(in srgb, {color} {alpha}%, transparent); border-radius: {}px; padding: {}px;}}",int("dock.corner_radius",18),int("dock.padding",0)));
-            for (i,col,img,mark) in &icons {
+            for (i,col,img,mark,measure) in &icons {
+                let size=base.get()*zoom.get()/100;measure.set_size_request(size,size);
                 img.set_pixel_size(base.get());
                 col.set_visible(*i!=0 || boolean("dock.show_pins",true));
                 mark.set_visible(*i>0 && boolean("dock.show_running_indicators",true));

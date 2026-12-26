@@ -113,10 +113,24 @@ impl Inner {
         let strength = f64::from(self.config.borrow().hover.zoom_percent) / 100.;
         let x = ((f64::from(size) * strength / 2.).ceil() as i32) + 4;
         let zoom = (f64::from(size) * strength).ceil() as i32 + 4;
-        let extra = self.config.borrow().padding as i32;
+        let config = self.config.borrow();
+        let extra = config.padding as i32;
+        self.body.set_bottom_radius(config.corner_radius as f32);
+        let lower_room = if !side
+            && !self.reduced.get()
+            && config.magnification
+            && (config.hover.zoom_percent > 0 || config.hover.background_percent > 0)
+        {
+            BOTTOM_ROOM
+        } else {
+            0
+        };
+        drop(config);
+        self.outward_spacer.set_visible(lower_room > 0);
+        self.outward_spacer.set_size_request(-1, lower_room);
         let padding = x + 8 + extra;
         let (left, top, right, bottom) = match edge {
-            DockEdge::Bottom => (padding, zoom + extra, padding, 8 + extra),
+            DockEdge::Bottom => (padding, zoom + extra, padding, 8 + extra + lower_room),
             DockEdge::Left => (8 + extra, padding, zoom + extra, padding),
             DockEdge::Right => (zoom + extra, padding, 8 + extra, padding),
         };

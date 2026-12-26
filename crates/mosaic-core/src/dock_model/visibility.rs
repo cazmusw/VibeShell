@@ -45,7 +45,7 @@ impl AutoHide {
         state.reconcile(now);
         state
     }
-    fn held(&self) -> bool {
+    pub fn interaction_held(&self) -> bool {
         self.menu || self.drag || self.keyboard
     }
     pub fn dragging(&self) -> bool {
@@ -71,7 +71,7 @@ impl AutoHide {
             self.clear();
             return;
         }
-        if self.held() || !self.enabled {
+        if self.interaction_held() || !self.enabled {
             self.visible = true;
             self.clear();
             return;

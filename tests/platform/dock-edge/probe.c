@@ -12,6 +12,7 @@ static struct mosaic_dock_edge_v1 *edge;
 static GtkWindow *window;
 static gboolean dock;
 static gboolean maximized;
+static gboolean reserve;
 static uint32_t generation;
 
 static void held(void *data, struct mosaic_dock_edge_v1 *e, uint32_t g)
@@ -57,6 +58,26 @@ static void resized(GtkDrawingArea *area, int width, int height, gpointer data)
 	printf("SIZE %d %d\n", width, height);
 }
 
+/* A native transparent input reserve inside the layer, independent from its
+ * existing 12 px external margin. It never accepts a synthetic gap click. */
+static void reserve_resized(GtkDrawingArea *area, int width, int height, gpointer data)
+{
+	(void)area; (void)data;
+	GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(window));
+	if (!surface) return;
+	cairo_rectangle_int_t rect = {0, 0, width, MAX(0, height - 8)};
+	cairo_region_t *region = cairo_region_create_rectangle(&rect);
+	gdk_surface_set_input_region(surface, region);
+	cairo_region_destroy(region);
+}
+static void reserve_draw(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
+{
+	(void)area; (void)data;
+	cairo_set_source_rgb(cr, .2, .3, .4);
+	cairo_rectangle(cr, 0, 0, width, MAX(0, height - 8));
+	cairo_fill(cr);
+}
+
 static gboolean command(int fd, GIOCondition condition, gpointer data)
 {
 	(void)fd; (void)data;
@@ -76,7 +97,8 @@ int main(int argc, char **argv)
 			!g_str_has_suffix(rt, "/runtime") || g_getenv("WAYLAND_SOCKET") ||
 			g_strcmp0(g_getenv("WAYLAND_DISPLAY"), "wayland-0"))
 		return 2;
-	dock = !strcmp(argv[1], "dock");
+	reserve = !strcmp(argv[1], "dock-reserve");
+	dock = !strcmp(argv[1], "dock") || reserve;
 	maximized = !strcmp(argv[1], "maximized");
 	if (!dock && !maximized && strcmp(argv[1], "desktop")) return 2;
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -113,8 +135,15 @@ int main(int argc, char **argv)
 			gtk_layer_set_anchor(window, GTK_LAYER_SHELL_EDGE_TOP, TRUE);
 			gtk_layer_set_exclusive_zone(window, -1);
 		}
-		GtkWidget *label = gtk_label_new(dock ? "synthetic dock" : "synthetic desktop");
-		gtk_window_set_child(window, label);
+		if (reserve) {
+			GtkWidget *area = gtk_drawing_area_new();
+			g_signal_connect(area, "resize", G_CALLBACK(reserve_resized), NULL);
+			gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(area), reserve_draw, NULL, NULL);
+			gtk_window_set_child(window, area);
+		} else {
+			GtkWidget *label = gtk_label_new(dock ? "synthetic dock" : "synthetic desktop");
+			gtk_window_set_child(window, label);
+		}
 	}
 	GtkEventController *motion = gtk_event_controller_motion_new();
 	g_signal_connect(motion, "enter", G_CALLBACK(enter), NULL);

@@ -32,8 +32,12 @@ impl View {
                 dock.close_cards();
                 dock.close_popup();
             }
-            dock.dock
-                .configure(&s.dock, reduced, !self.path.is_symlink());
+            dock.dock.configure(
+                &s.dock,
+                reduced,
+                !self.path.is_symlink(),
+                s.theme.animation_percent,
+            );
             if dock.dock.preview_clearance() != previous_clearance {
                 dock.close_cards();
             }

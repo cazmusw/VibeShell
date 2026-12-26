@@ -4,6 +4,7 @@ impl Inner {
     pub(super) fn reset_hover(&self) {
         self.hover.borrow_mut().reset();
         self.body.set_local_backdrop(None);
+        self.body.set_bottom_backdrop(None);
         self.body.set_backdrop_extension(0.);
         self.divider_slot.set_offset(0.);
         self.tail_slot.set_offset(0.);
@@ -33,7 +34,8 @@ impl Inner {
         hover: &settings::DockHover,
         visual_percent: u32,
     ) -> bool {
-        let lens = frame.axis.and_then(|axis| {
+        let bottom = self.config.borrow().edge == DockEdge::Bottom;
+        let lens = frame.axis.filter(|_| !bottom).and_then(|axis| {
             let peak = frame.amount as f32 * hover.background_percent as f32 / 100.;
             if peak <= 0.0001 {
                 return None;
@@ -50,6 +52,7 @@ impl Inner {
         let mut changed = self.body.set_local_backdrop(lens);
         let buttons = self.buttons.borrow();
         let Some(axis) = frame.axis else {
+            changed |= self.body.set_bottom_backdrop(None);
             changed |= self.body.set_backdrop_extension(0.);
             changed |= self.divider_slot.set_offset(0.);
             changed |= self.tail_slot.set_offset(0.);
@@ -163,12 +166,88 @@ impl Inner {
                 changed |= self.divider_slot.set_offset(offset);
             }
         }
-        changed |= self.body.set_backdrop_extension(extension);
-        for ((_, button), placement) in positions.into_iter().zip(lens) {
+        let body_bounds = bottom
+            .then(|| self.body.compute_bounds(&self.root))
+            .flatten();
+        let viewport = self.viewport_axis();
+        let mut tiles = Vec::new();
+        let mut left_extension = 0_f32;
+        let mut right_extension = 0_f32;
+        for ((center, button), placement) in positions.into_iter().zip(lens) {
             changed |= button.slot.set_offset(placement.offset);
             changed |= button.icon.set_scale(placement.scale);
             let overhang = (f64::from(visual) * (placement.scale - 1.)).ceil() as i32;
             changed |= button.slot.set_overhang(overhang);
+            if placement.scale > 1.0001
+                && let (Some(body), Some((start, end)), Some(icon), Some(slot)) = (
+                    body_bounds.as_ref(),
+                    viewport,
+                    button.icon.painted_bounds(&self.body),
+                    button.slot.compute_bounds(&self.body),
+                )
+            {
+                // The slot itself does not move. Its child allocation is
+                // queued for this frame; use the intended centre now rather
+                // than lag one frame behind the new scale and translation.
+                let projected = (center + placement.offset) as f32 - body.x();
+                // GTK's active/hover button also grows vertically with the
+                // slot overhang. Enclose its painted state as well as the
+                // scaled icon; otherwise the rectangular hover tile protrudes
+                // above the plate even when the icon itself is covered.
+                let width = icon.width().max(slot.width());
+                let left = (projected - width / 2.).max(start as f32 - body.x());
+                let right = (projected + width / 2.).min(end as f32 - body.x());
+                if right > left {
+                    left_extension = left_extension.max(-left + 6.);
+                    right_extension = right_extension.max(right - body.width() + 6.);
+                    tiles.push(BottomTile {
+                        left,
+                        right,
+                        top: icon.y().min(slot.y() - overhang as f32),
+                        bottom: (icon.y() + icon.height()).max(slot.y() + slot.height()),
+                    });
+                }
+            }
+        }
+        let profile = body_bounds
+            .as_ref()
+            .filter(|_| !tiles.is_empty() || hover.background_percent > 0 && frame.amount > 0.0001)
+            .map(|body| BottomProfile {
+                center: frame.axis.unwrap_or(axis) as f32 - body.x(),
+                radius: size as f32 * (1. + hover.radius_percent as f32 / 100.),
+                amount: frame.amount as f32,
+                peak: frame.amount as f32 * hover.background_percent as f32 / 100.,
+                top_room: body.y().max(0.),
+                bottom_room: (self.root.height() as f32 - body.y() - body.height())
+                    .clamp(0., BOTTOM_ROOM as f32),
+                corner_radius: self.config.borrow().corner_radius as f32,
+                tiles,
+            });
+        changed |= self.body.set_bottom_backdrop(profile);
+        if bottom {
+            // A moved utilities tail also belongs to this plate; account for
+            // it only on its real side, never by stretching the distant cap.
+            if tail_offset.abs() > 0.001
+                && let (Some(body), Some((start, end)), Some(tail)) = (
+                    body_bounds.as_ref(),
+                    viewport,
+                    self.tail_slot.compute_bounds(&self.root),
+                )
+                && self.tail_slot.parent().is_some()
+            {
+                let left = (tail.x() + tail_offset as f32).max(start as f32) - body.x();
+                let right =
+                    (tail.x() + tail.width() + tail_offset as f32).min(end as f32) - body.x();
+                if right > left {
+                    left_extension = left_extension.max(-left + 6.);
+                    right_extension = right_extension.max(right - body.width() + 6.);
+                }
+            }
+            changed |= self
+                .body
+                .set_bottom_extension(left_extension, right_extension);
+        } else {
+            changed |= self.body.set_backdrop_extension(extension);
         }
         changed
     }
@@ -203,13 +282,17 @@ impl Inner {
             } else {
                 false
             };
+            let (hopping, moved) = i.paint_attention();
+            if moved {
+                i.settle.set(2);
+            }
             i.edge_update();
             let settle = i.settle.get();
             if settle > 0 {
                 i.input_region();
                 i.settle.set(settle - 1);
             }
-            if !active && settle == 0 {
+            if !active && !hopping && settle == 0 {
                 i.tick.borrow_mut().take();
                 glib::ControlFlow::Break
             } else {

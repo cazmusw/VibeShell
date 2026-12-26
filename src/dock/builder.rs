@@ -48,6 +48,7 @@ impl Dock {
         surface.set_can_target(false);
         // React to the GTK allocation, which can arrive after the Wayland resize.
         let allocation = gtk::DrawingArea::new();
+        allocation.add_css_class("dock-surface-rim");
         allocation.set_hexpand(true);
         allocation.set_vexpand(true);
         allocation.set_can_target(false);
@@ -57,6 +58,11 @@ impl Dock {
         body.set_margin_start(16);
         body.set_margin_end(16);
         background.append(&body);
+        // Static room for the lower outline animation. The layer margin and
+        // its native edge trigger remain at the configured screen distance.
+        let outward_spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        outward_spacer.set_can_target(false);
+        background.append(&outward_spacer);
         root.set_child(Some(&background));
         let items = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let divider = gtk::Separator::new(gtk::Orientation::Vertical);
@@ -107,6 +113,7 @@ impl Dock {
             root,
             background,
             spacer,
+            outward_spacer,
             edge_paint,
             body,
             items,
@@ -126,6 +133,10 @@ impl Dock {
             callback: RefCell::new(None),
             config: RefCell::new(settings::Dock::default()),
             reduced: Cell::new(false),
+            attention_speed: Cell::new(100),
+            attention_layout: RefCell::default(),
+            deferred_attention: RefCell::default(),
+            attention_wake: RefCell::default(),
             editable: Cell::new(true),
             available: Cell::new(monitor.is_some()),
             model: RefCell::new(AutoHide::new(false, 150, 700, 0)),
@@ -140,6 +151,7 @@ impl Dock {
             anchor: RefCell::default(),
             hover_id: RefCell::default(),
             press: RefCell::default(),
+            pointer_hold: RefCell::default(),
             preview: RefCell::default(),
             hover: RefCell::default(),
             frames: Cell::new(0),
@@ -207,6 +219,19 @@ impl Dock {
             glib::Propagation::Proceed
         });
         inner.window.add_controller(keys);
+        // A non-claiming native capture controller protects every pointer
+        // sequence, including grid/trash and GTK's own scrollbar gesture.
+        // The separate GestureClick below still owns only app activation.
+        let pointer_hold = gtk::EventControllerLegacy::new();
+        pointer_hold.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&inner);
+        pointer_hold.connect_event(move |_, event| {
+            if let Some(i) = weak.upgrade() {
+                i.observe_pointer_hold(event);
+            }
+            glib::Propagation::Proceed
+        });
+        inner.window.add_controller(pointer_hold);
         let click = gtk::GestureClick::new();
         click.set_button(0);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -225,6 +250,14 @@ impl Dock {
         click.connect_released(move |gesture, _, x, y| {
             if let Some(i) = weak.upgrade() {
                 i.outside_click(gesture, x, y);
+                i.resume_attention();
+            }
+        });
+        let weak = Rc::downgrade(&inner);
+        click.connect_cancel(move |_, _| {
+            if let Some(i) = weak.upgrade() {
+                i.press.take();
+                i.resume_attention();
             }
         });
         inner.root.add_controller(click);
@@ -254,6 +287,8 @@ impl Dock {
                 i.pointer_at(None);
                 i.anchor.take();
                 i.press.take();
+                i.pointer_hold.borrow_mut().cancel();
+                i.resume_attention();
                 i.hover_id.take();
                 i.reset_hover();
             }

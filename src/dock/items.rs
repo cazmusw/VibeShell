@@ -50,7 +50,20 @@ impl Inner {
                 let indicator = Indicator::new();
                 col.append(&icon);
                 col.append(&indicator.area);
-                button.set_child(Some(&col));
+                let overlay = gtk::Overlay::new();
+                overlay.set_overflow(gtk::Overflow::Visible);
+                overlay.set_child(Some(&col));
+                let attention_badge = gtk::Label::builder()
+                    .label("!")
+                    .accessible_role(gtk::AccessibleRole::Presentation)
+                    .can_target(false)
+                    .halign(gtk::Align::End)
+                    .valign(gtk::Align::Start)
+                    .visible(false)
+                    .build();
+                attention_badge.add_css_class("dock-attention-badge");
+                overlay.add_overlay(&attention_badge);
+                button.set_child(Some(&overlay));
                 let id = item.id.clone();
                 let weak = Rc::downgrade(self);
                 button.connect_clicked(move |_| {
@@ -140,6 +153,8 @@ impl Inner {
                 let slot = ZoomIcon::slot(&button);
                 self.items.append(&slot);
                 let button = Button {
+                    attention_badge,
+                    attention_since: Cell::new(None),
                     id: item.id.clone(),
                     custom_icon: item.custom_icon.clone(),
                     button,
@@ -169,14 +184,25 @@ impl Inner {
             }
             self.resize();
         }
+        let mut attention_changed = false;
         let cards_enabled = self.config.borrow().hover.cards_enabled;
         for (button, item) in self.buttons.borrow().iter().zip(&items) {
             button.pinned.set(item.pinned);
-            let description = if item.windows == 0 {
+            let mut description = if item.windows == 0 {
                 item.name.clone()
             } else {
                 format!("{}\nОкон: {}", item.name, item.windows)
             };
+            if item.attention {
+                description.push_str("\nНовое уведомление");
+            }
+            if item.attention != button.attention_since.get().is_some() {
+                button
+                    .attention_since
+                    .set(item.attention.then(|| self.now()));
+                button.attention_badge.set_visible(item.attention);
+                attention_changed = true;
+            }
             let show_tooltip = !cards_enabled || item.windows == 0;
             button
                 .button
@@ -194,6 +220,9 @@ impl Inner {
                 .area
                 .set_visible(self.config.borrow().show_running_indicators);
             button.indicator.update(item.windows, item.pending);
+        }
+        if attention_changed || !same {
+            self.kick();
         }
     }
 }

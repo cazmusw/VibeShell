@@ -39,7 +39,7 @@ def tool(name, store=None):
     raise SystemExit("Missing test prerequisite: " + name)
 
 
-def main(binary, locale, design_out=None):
+def main(binary, locale, design_out=None, workbench=False):
     assert os.getuid() and binary.is_file() and locale in ("en", "ru")
     with tempfile.TemporaryDirectory(prefix="mosaic-device-test-") as work:
         root = Path(work)
@@ -137,6 +137,14 @@ def main(binary, locale, design_out=None):
                     (root / "expected.log").write_text(str(missing) + "\n" + str(
                         [m for m in DATA.values() if m in v]))
                 return not missing
+            if workbench:
+                from settings_workbench import verify
+                def open_fixture_page(route):
+                    subprocess.run([*sandbox,"--page",route],env=env,check=True,timeout=6)
+                verify(env,ui,wait,open_fixture_page,tool)
+                from settings_apps_private import verify as verify_apps
+                verify_apps(env,ui,wait,open_fixture_page,tool)
+                open_fixture_page("wifi")
             if design_out is not None:
                 from settings_visual import check_open_page
                 wait(lambda: records(DATA["wifi"]))
@@ -182,5 +190,6 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("locale", choices=("ru", "en"))
     parser.add_argument("--design-out", type=Path, help="Record wide and compact Settings screenshots")
+    parser.add_argument("--nixos-workbench",action="store_true",help="Exercise the packaged editor against synthetic Git; cancel before any rebuild")
     args = parser.parse_args()
-    main(args.binary.resolve(), args.locale, args.design_out)
+    main(args.binary.resolve(), args.locale, args.design_out, args.nixos_workbench)

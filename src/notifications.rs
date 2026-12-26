@@ -24,7 +24,10 @@ const MAX_PENDING: usize = 48;
 const MAX_HISTORY: usize = 100;
 const MAX_FILE_IMAGE_QUEUE: usize = 8;
 
+type OnDelivery = Box<dyn Fn(Option<&str>, &str)>;
+
 pub(crate) struct Notifications {
+    on_delivery: OnDelivery,
     window: gtk::ApplicationWindow,
     cards: gtk::Box,
     state: RefCell<State>,
@@ -39,7 +42,10 @@ pub(crate) struct Notifications {
 }
 
 impl Notifications {
-    pub fn start(app: &gtk::Application) -> Rc<Self> {
+    pub fn start(
+        app: &gtk::Application,
+        on_delivery: impl Fn(Option<&str>, &str) + 'static,
+    ) -> Rc<Self> {
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .decorated(false)
@@ -62,6 +68,7 @@ impl Notifications {
         window.set_child(Some(&cards));
         let (image_requests, image_receiver) = async_channel::bounded(MAX_FILE_IMAGE_QUEUE);
         let server = Rc::new(Self {
+            on_delivery: Box::new(on_delivery),
             window,
             cards,
             state: RefCell::default(),

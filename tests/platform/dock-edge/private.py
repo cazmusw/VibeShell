@@ -52,7 +52,7 @@ def run(args, root, stack):
     comp = launch("comp", [args.labwc, "--config-dir", root / "labwc"])
     wait(lambda: comp.poll() is None and (root / "runtime/wayland-0").is_socket(), "compositor")
     desktop = launch("desktop", [args.probe, "desktop"])
-    dock = launch("dock", [args.probe, "dock"])
+    dock = launch("dock", [args.probe, "dock-reserve" if args.lower_reserve else "dock"])
     pointer = launch("pointer", [args.pointer, "1280", "720"], sync=True)
     def lines(name):
         return (root / (name + ".log")).read_text().splitlines()
@@ -74,12 +74,20 @@ def run(args, root, stack):
         wait(lambda: has("dock", f"ARM {g}"), f"arm {g}")
     if not args.stock:
         arm(1)
+        if args.lower_reserve:
+            send("move 640 695")
+            assert not has("dock", "HELD 1")
+            send("move 640 704")
+            wait(lambda: has("dock", "HELD 1"), "held in native transparent lower reserve")
+            send("button 272 1"); send("button 272 0")
+            wait(lambda: has("desktop", "DESKTOP_CLICK"), "underlying reserve click")
+            assert "DOCK_CLICK" not in lines("dock")
         send("move 640 719")
         wait(lambda: has("dock", "HELD 1"), "held to physical bottom")
         for x, y in ((645, 718), (641, 713), (638, 710), (640, 719)):
             send(f"move {x} {y}")
         send("button 272 1"); send("button 272 0")
-        wait(lambda: has("desktop", "DESKTOP_CLICK"), "underlying independent desktop click")
+        wait(lambda: lines("desktop").count("DESKTOP_CLICK") == (2 if args.lower_reserve else 1), "underlying independent desktop click")
         assert "DOCK_CLICK" not in lines("dock") and lines("dock").count("HELD 1") == 1
         assert "FINISHED 1" not in lines("dock")
         send("move 710 719")
@@ -101,7 +109,7 @@ def run(args, root, stack):
             stop(dock)
             assert comp.poll() is None and desktop.poll() is None
             send("button 272 1"); send("button 272 0")
-            wait(lambda: lines("desktop").count("DESKTOP_CLICK") == 2, "click after owner exit")
+            wait(lambda: lines("desktop").count("DESKTOP_CLICK") == (3 if args.lower_reserve else 2), "click after owner exit")
     else:
         send("move 640 680"); send("move 640 719")
         send("button 272 1"); send("button 272 0")
@@ -109,7 +117,7 @@ def run(args, root, stack):
         assert not any(s.startswith(("ARM ", "HELD ")) for s in lines("dock"))
     print(json.dumps({"stock": args.stock, "dock": lines("dock"), "desktop": lines("desktop"),
                       "teardown": "lock" if args.lock else "output" if args.randr else "unmap",
-                      "private_output": [1280, 720]}, ensure_ascii=False))
+                      "private_output": [1280, 720], "lower_reserve": args.lower_reserve}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
@@ -117,6 +125,7 @@ if __name__ == "__main__":
     for arg in ("labwc", "probe", "pointer"):
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument("--stock", action="store_true")
+    parser.add_argument("--lower-reserve", action="store_true")
     lifecycle = parser.add_mutually_exclusive_group()
     lifecycle.add_argument("--lock", type=Path)
     lifecycle.add_argument("--randr", type=Path)

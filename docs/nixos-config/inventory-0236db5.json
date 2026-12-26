@@ -1,0 +1,582 @@
+{
+  "schema": 1,
+  "upstream": {
+    "repository": "cazmusw/NIXOS-CONFIG",
+    "default_branch": "main",
+    "commit": "0236db5c620feaeeed26468c7f22f88d2ec5e3f4",
+    "tree": "5d7557a6e5ff1b3189f6d30f8d8268328ade5c19"
+  },
+  "baseline_vibeshell": "44f76e5cf544a076593a0bdef21ebca8b89484ce",
+  "scope": "Path metadata only. Candidate does not mean safe, active, editable as a typed field, or activated on a host.",
+  "profile": {
+    "host": "nixos",
+    "system": "x86_64-linux",
+    "flake_inputs": [
+      "nixpkgs",
+      "nixpkgs-unstable",
+      "nixpkgs-chatgpt",
+      "vibeshell"
+    ],
+    "host_imports": [
+      "./hardware-configuration.nix",
+      "./storage.nix",
+      "./users.nix",
+      "../../modules/system",
+      "../../modules/hardware",
+      "../../modules/desktop",
+      "../../modules/applications"
+    ],
+    "family_imports": {
+      "system": [
+        "./boot.nix",
+        "./nix.nix",
+        "./networking.nix",
+        "./locale.nix",
+        "./services.nix",
+        "./cleanup.nix"
+      ],
+      "hardware": [
+        "./graphics.nix",
+        "./nvidia.nix",
+        "./kernel.nix",
+        "./audio.nix",
+        "./power.nix"
+      ],
+      "desktop": [
+        "./session.nix",
+        "./authentication.nix",
+        "./portals.nix",
+        "./theme.nix",
+        "./labwc.nix",
+        "./notifications.nix",
+        "./vibeshell.nix"
+      ],
+      "applications": [
+        "./packages.nix",
+        "./craft.nix",
+        "./idea.nix",
+        "./firefox.nix",
+        "./printing.nix",
+        "./screenshots.nix",
+        "./proton.nix",
+        "./easyeffects.nix"
+      ]
+    }
+  },
+  "applications": {
+    "configured_version_entries": 61,
+    "group_memberships": {
+      "terminal": 8,
+      "desktop": 11,
+      "internet": 3,
+      "audio": 1,
+      "remote": 1,
+      "games": 1,
+      "development": 13,
+      "video": 1,
+      "graphics": 2,
+      "compatibility": 2,
+      "assistants": 2
+    },
+    "group_membership_total": 45
+  },
+  "counts": {
+    "tracked": 70,
+    "nix_files": 49,
+    "source_candidates": 58,
+    "controlled_lock": 1,
+    "outside_settings": 11
+  },
+  "files": [
+    {
+      "path": ".gitignore",
+      "git_blob": "f9158e24440e64fc2d201a68b878a449c341b83e",
+      "role": "project_auxiliary",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "README.ru.md",
+      "git_blob": "691f6acd13f04fd0866c9c8f2e8482a4c018916a",
+      "role": "project_auxiliary",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "VERIFICATION.txt",
+      "git_blob": "65934efcce113c22992c27b5b53cd3b0394a975f",
+      "role": "project_auxiliary",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "flake.lock",
+      "git_blob": "7f555ecd09648877b7f32880b9d3e5afdd552bad",
+      "role": "generated_lock",
+      "route": "controlled_lock_update",
+      "git_mode": "100644"
+    },
+    {
+      "path": "flake.nix",
+      "git_blob": "e40cb2b32289d21385c60d51c39f1cf769713ec5",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "hosts/nixos/default.nix",
+      "git_blob": "80181bd023ba1018e1133f7ff70b2bfb17de7562",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "hosts/nixos/hardware-configuration.nix",
+      "git_blob": "6dde28385a7005cbb481622f4d7cc91b0b8e9c9c",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "hosts/nixos/mount-data.sh",
+      "git_blob": "ec96981f1e9c2bef4abc570a8a7b7f3fd6346334",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "hosts/nixos/storage.nix",
+      "git_blob": "d4a54f174ca74d951e396375026307327e59a042",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "hosts/nixos/users.nix",
+      "git_blob": "21eb62d1000186872cde1de25616d86d7f45582f",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "install.sh",
+      "git_blob": "bc2d9b656d3998f40ceaf7fda06b4d53aa7142d0",
+      "role": "project_auxiliary",
+      "route": "outside_settings",
+      "git_mode": "100755"
+    },
+    {
+      "path": "modules/applications/bb.nix",
+      "git_blob": "2ec722abf28c9e8d8368f9b31e1a8748d88c97c4",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/craft.nix",
+      "git_blob": "b745a0b24945623cc09fc0064ce53c037f0b7a1b",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/default.nix",
+      "git_blob": "dab41402c2d4b78dcff555510dbd15483c836957",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/easyeffects.nix",
+      "git_blob": "f61296ed972b5260e3075485a6d229fc86a3fc4a",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/firefox.nix",
+      "git_blob": "1f11426984a7ef960479999c27c430834047f3c1",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/idea.nix",
+      "git_blob": "9085b98f0637fc4dc19b96ebc9ea289979162974",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/packages.nix",
+      "git_blob": "5a9906c3fc287c3af99fa5b38d19afbcaff27f53",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/printing.nix",
+      "git_blob": "536d60aafa3663725f9ed820219ee0d6d8e65242",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/proton-launch.py",
+      "git_blob": "127baf6d63938cb30432d26a272ce16d022b8227",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/proton.nix",
+      "git_blob": "74cfe2011b7560a0e7bb395fd2a1e76a861b4781",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/applications/screenshots.nix",
+      "git_blob": "3cb9b2f0e3cf2f61c452da94be4df309160db62e",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/desktop/authentication.nix",
+      "git_blob": "3157ea71b529ae194f75ace0f9441065668f56f9",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/desktop/default.nix",
+      "git_blob": "34ba7e1a450daa8f56cad3497a8d98c1301effd2",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/desktop/labwc.nix",
+      "git_blob": "834824bb001e975847181362acc293403954c3d1",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/desktop/notifications.nix",
+      "git_blob": "fa591350740d2682b4df2784f96955d420778a7b",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/desktop/portals.nix",
+      "git_blob": "303993f5877fbf4d54a058a741b831f409c0536c",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/desktop/session.nix",
+      "git_blob": "3cdff6dc63d3806efbaec9f12a11087528bb4984",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/desktop/theme.nix",
+      "git_blob": "3d2f1cd7ae697d70d9d378587a0cc615592792f8",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/desktop/vibeshell.nix",
+      "git_blob": "dbabc59dd1c8136fb8cdf1f076ee0e4e6e34a1b3",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/hardware/audio.nix",
+      "git_blob": "ce508239fdb856170fd9c176299a07386d1fd67a",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/hardware/default.nix",
+      "git_blob": "9665b118f1b7a0527b7fd461303f97fdd1bce1a5",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/hardware/graphics.nix",
+      "git_blob": "fc0f22289f779f5762d690e99210aac9094533e4",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/hardware/kernel.nix",
+      "git_blob": "febece7513a5478155ae2856a551c4b3f080b001",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/hardware/nvidia.nix",
+      "git_blob": "9ec57932257d21e31e5466d44d36bdadea622503",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/hardware/power.nix",
+      "git_blob": "bd664a114669a614981ae451b2d62ea91f64fdaf",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/system/boot.nix",
+      "git_blob": "db926a63b5d4abc3eef5e51f989f6148f8cd53c8",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/system/cleanup.nix",
+      "git_blob": "072ba3c2ac294dd16309f9e4acbe322c01ab4f0d",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/system/default.nix",
+      "git_blob": "153499a4d6c3c044703a9ef6fb59d5b91b218eac",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/system/locale.nix",
+      "git_blob": "2b9e88787508c544bfcd6c1bbf821c53588468d8",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/system/networking.nix",
+      "git_blob": "337c95c5e77ee6331784494c64fe56ed655dc741",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/system/nix.nix",
+      "git_blob": "6ca937614084eab0904d34dfe15bc463a898d389",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "modules/system/services.nix",
+      "git_blob": "5a5d441eb090cc8dd8e3e950693ccb0c737f500f",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "overlays/applications.nix",
+      "git_blob": "ddf183db00e65833fe98b1a62b45d3ba7dbec3cf",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "restart-mosaic.sh",
+      "git_blob": "7ffbfb93530a72a76e8da3ddf31c890ccf3161d3",
+      "role": "project_auxiliary",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "settings/easyeffects.nix",
+      "git_blob": "a5c48a28c21850e8eac79c4e1aaeaba1494b83f8",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "settings/flameshot/flameshot.ini",
+      "git_blob": "1ae96d2ea0374be7b6c0a0397bd920bd04f85e78",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "settings/labwc/rc.xml",
+      "git_blob": "139e170bf2ffd69926f72e8fb3ee8d4ca0642752",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "settings/notifications/memory-warning.sh",
+      "git_blob": "e74c6c388a598e8ca22c84ccb44a2c3b28178dde",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "settings/package-groups.nix",
+      "git_blob": "c8a4270b893b5bc37e11bc413c1eccb61fec330a",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "settings/package-sources.json",
+      "git_blob": "0967ef424bce6791893e9a57bb952f80fd536e93",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tests/test_install.py",
+      "git_blob": "93751f42e206f023b8bc1cf48414b4384f0cd916",
+      "role": "test",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tests/test_proton_launch.py",
+      "git_blob": "06827a825fd082990cae77cba446a98e93b2a079",
+      "role": "test",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tests/test_updater_packages.py",
+      "git_blob": "d8c256f21dbb5e7f19176aa9c843194b20fe0073",
+      "role": "test",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tests/test_updater_paths.py",
+      "git_blob": "0075963f3344ad9712f4e6463e5698e0ff0b710e",
+      "role": "test",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tests/test_updater_sources.py",
+      "git_blob": "73b8c618ffdb7de3cc1f9873d8cb0d3afc356fe8",
+      "role": "test",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tests/versions.nix",
+      "git_blob": "a2f7c638023d774275f57e430018b54763f59fb4",
+      "role": "test",
+      "route": "outside_settings",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tools/mosaic-updater/app.py",
+      "git_blob": "79c4e88fb4b5a38bda3f9d62840f862b129863ed",
+      "role": "updater_and_package_contract",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tools/mosaic-updater/backend.py",
+      "git_blob": "871f9805b1fe7a0152b3dc6a2b24bed37e472428",
+      "role": "updater_and_package_contract",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tools/mosaic-updater/org.mosaic.Updater.desktop",
+      "git_blob": "ac85c9a48cfab3d16180f24c2d406f365e75dd41",
+      "role": "updater_and_package_contract",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tools/mosaic-updater/package.nix",
+      "git_blob": "ca0c793a8842683db000cc29661fc692a850378f",
+      "role": "updater_and_package_contract",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "tools/mosaic-updater/packages.nix",
+      "git_blob": "1a1b7d1060f771f5d8e8fb2cbcf4eaa4f3532e6e",
+      "role": "updater_and_package_contract",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "versions/craft.nix",
+      "git_blob": "a18ae419cd8598ca5bb526ea966e7888a603bd58",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "versions/default.nix",
+      "git_blob": "15ed9267fe5f1850f7f4c984bc5a58f950e69b08",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "versions/desktop-apps.nix",
+      "git_blob": "cf997adb674e72923ea04951408c730040d0ea4f",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "versions/idea.nix",
+      "git_blob": "942c210f80f8017f6fd0e548bed8d61e2eb61d5a",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "versions/labwc.nix",
+      "git_blob": "5925c4aad9699c74d412dcdd2d4a43fc4b6c341e",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "versions/packages.nix",
+      "git_blob": "88c8ae7204021f14d6aba2bc4d81256a97b24341",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "versions/system.nix",
+      "git_blob": "94c72a72ca47e9b739e67c747eceaea7e5fcbd63",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    },
+    {
+      "path": "versions/updates.json",
+      "git_blob": "01457189fd2a0a6b5b2e09243619b4c6121de546",
+      "role": "configuration",
+      "route": "source_candidate",
+      "git_mode": "100644"
+    }
+  ]
+}

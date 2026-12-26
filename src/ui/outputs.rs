@@ -38,8 +38,12 @@ impl View {
     fn new_dock(self: &Rc<Self>, config: &settings::Dock) -> Rc<DockView> {
         let dock = DockView::new(&self.app);
         self.wire_dock(&dock);
-        dock.dock
-            .configure(config, self.reduced_motion(), !self.path.is_symlink());
+        dock.dock.configure(
+            config,
+            self.reduced_motion(),
+            !self.path.is_symlink(),
+            self.settings.borrow().theme.animation_percent,
+        );
         self.style_window(dock.dock.window());
         dock.dock.set_trash_state(self.trash.state());
         dock

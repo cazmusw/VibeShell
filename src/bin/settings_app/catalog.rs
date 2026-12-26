@@ -105,15 +105,6 @@ pub const CATEGORIES: &[Category] = &[
         icon: "security-high-symbolic",
     },
     Category {
-        id: "updates",
-        name: Text("Обновления", "Updates"),
-        desc: Text(
-            "Установленная версия и поколения системы",
-            "Installed version and system generations",
-        ),
-        icon: "software-update-available-symbolic",
-    },
-    Category {
         id: "developer",
         name: Text("Для разработчиков", "For developers"),
         desc: Text(
@@ -124,6 +115,16 @@ pub const CATEGORIES: &[Category] = &[
     },
 ];
 pub const PAGES: &[Page] = &[
+    Page {
+        category: "system",
+        id: "nixos",
+        name: Text("Конфигурация NixOS", "NixOS configuration"),
+        desc: Text(
+            "Файлы, параметры и пересборка выбранного компьютера",
+            "Source files, settings and rebuild for the selected host",
+        ),
+        words: "flake nixos-config host modules nix исходники исходный код пересборка настройки конфигурация rebuild diff source editor",
+    },
     Page {
         category: "system",
         id: "control-center",
@@ -374,12 +375,12 @@ pub const PAGES: &[Page] = &[
     Page {
         category: "apps",
         id: "installed",
-        name: Text("Установленные приложения", "Installed apps"),
+        name: Text("Управление приложениями", "Manage applications"),
         desc: Text(
-            "Каталог приложений текущего сеанса",
-            "Application catalog for the current session",
+            "Установка, удаление и обновление пакетов",
+            "Install, remove and update packages",
         ),
-        words: "программы launcher launch list installed",
+        words: "программы приложения пакеты установка удаление обновления packages applications install remove update",
     },
     Page {
         category: "apps",
@@ -456,7 +457,7 @@ pub const PAGES: &[Page] = &[
         words: "security lock безопасность экран блокировка",
     },
     Page {
-        category: "updates",
+        category: "system",
         id: "versions",
         name: Text("Версии и история", "Versions & history"),
         desc: Text(
@@ -671,16 +672,6 @@ pub const PAGES: &[Page] = &[
             "System security and session lock",
         ),
         words: "безопасность security confinement",
-    },
-    Page {
-        category: "updates",
-        id: "update-check",
-        name: Text("Проверка обновлений", "Check for updates"),
-        desc: Text(
-            "Проверка доступных обновлений без установки",
-            "Inspect available updates without installing them",
-        ),
-        words: "update available package flatpak",
     },
     Page {
         category: "developer",

@@ -15,6 +15,11 @@ impl Inner {
             self.edge_abort();
         }
         self.model.borrow_mut().event(event, self.now());
+        // A native drag completion is a terminating pointer event even if
+        // GDK's button release is routed to another drag destination.
+        if matches!(event, Event::Drag(false)) {
+            self.pointer_hold.borrow_mut().cancel();
+        }
         self.sync();
         if matches!(event, Event::Drag(_)) {
             self.schedule_hover();
@@ -22,6 +27,7 @@ impl Inner {
         }
     }
     pub(super) fn sync(self: &Rc<Self>) {
+        self.resume_attention();
         let (visible, trigger, deadline) = {
             let m = self.model.borrow();
             (m.visible, m.enabled && !m.fullscreen, m.deadline)
