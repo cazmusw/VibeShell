@@ -56,6 +56,176 @@ fn snapshot(cfg: &toml::Value) -> Result<Value, String> {
     )
 }
 
+impl OptionRow {
+    fn page(&self) -> &'static str {
+        match self.key {
+            "i18n.defaultLocale" => "language",
+            "time.timeZone" => "datetime",
+            "services.printing.enable" => "printers",
+            "services.upower.enable" | "services.power-profiles-daemon.enable" => "power",
+            "services.fstrim.enable"
+            | "boot.tmp.cleanOnBoot"
+            | "boot.tmp.useTmpfs"
+            | "nix.gc.automatic"
+            | "nix.gc.dates"
+            | "nix.optimise.automatic" => "storage",
+            k if k.starts_with("zramSwap.") || k.starts_with("services.earlyoom.") => "performance",
+            k if k.starts_with("boot.loader.") => "startup",
+            k if k.starts_with("programs.") || k.starts_with("virtualisation.") => "components",
+            _ => "configuration",
+        }
+    }
+
+    fn label(&self, v: &Value) -> String {
+        match v {
+            Value::Bool(true) => tr("Вкл.", "On").into(),
+            Value::Bool(false) => tr("Выкл.", "Off").into(),
+            Value::String(s) if self.key == "i18n.defaultLocale" => match s.as_str() {
+                "ru_RU.UTF-8" => "Русский (Россия)",
+                "en_US.UTF-8" => "English (US)",
+                "en_GB.UTF-8" => "English (UK)",
+                "nl_NL.UTF-8" => "Nederlands (Nederland)",
+                "de_DE.UTF-8" => "Deutsch (Deutschland)",
+                "fr_FR.UTF-8" => "Français (France)",
+                "es_ES.UTF-8" => "Español (España)",
+                "uk_UA.UTF-8" => "Українська (Україна)",
+                _ => s,
+            }
+            .into(),
+            Value::String(s) => s.clone(),
+            _ => v.to_string(),
+        }
+    }
+
+    fn languages(&self, master: &gtk::DropDown) -> gtk::Grid {
+        let grid = gtk::Grid::builder()
+            .column_spacing(16)
+            .row_spacing(6)
+            .build();
+        let mut group = None;
+        let labels = std::iter::once(tr("Из модуля", "Inherit").to_owned())
+            .chain(self.values.iter().map(|v| self.label(v)));
+        for (index, label) in labels.enumerate() {
+            let button = gtk::ToggleButton::with_label(&label);
+            button.update_property(&[gtk::accessible::Property::Label(&label)]);
+            button.set_group(group.as_ref());
+            group.get_or_insert_with(|| button.clone());
+            master
+                .bind_property("selected", &button, "active")
+                .transform_to(move |_, selected: u32| Some(selected == index as u32))
+                .sync_create()
+                .build();
+            let master = master.clone();
+            button.connect_toggled(move |b| {
+                if b.is_active() {
+                    master.set_selected(index as u32)
+                }
+            });
+            grid.attach(&button, (index % 2) as i32, (index / 2) as i32, 1, 1);
+        }
+        grid
+    }
+
+    fn dropdown(&self) -> gtk::DropDown {
+        let mut labels = vec![tr("Из модуля", "Inherit").to_owned()];
+        labels.extend(self.values.iter().map(|v| self.label(v)));
+        let choice =
+            gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+        choice.set_enable_search(labels.len() > 10);
+        choice
+    }
+}
+
+// Each route is rebuilt on navigation. Keep the draft in the window's
+// persistent profile and bind only the visible page's controls to it.
+impl Center {
+    pub(crate) fn preferences_on_page(self: &Rc<Self>, page: &str) {
+        let system = OPTIONS.iter().any(|o| o.page() == page);
+        if !system
+            && !crate::fields::FIELDS.iter().any(|f| f.page == page)
+            && !matches!(page, "fonts" | "pointer" | "reading" | "activity")
+        {
+            return;
+        }
+        self.nixos_panel.borrow_mut().get_or_insert_with(|| {
+            let panel = super::panel(self);
+            panel.set_visible(false);
+            self.items.append(&panel);
+            panel
+        });
+        let Some(editor) = self.nixos_editor.borrow().upgrade() else {
+            return;
+        };
+        let profile = &editor.profile;
+        if profile.revision.borrow().is_none()
+            && profile.load.is_sensitive()
+            && editor.root.text().as_str() == initial()
+        {
+            editor.load_profile();
+        }
+        let card = widgets::card(
+            tr("Постоянные настройки NixOS", "Persistent NixOS preferences"),
+            tr(
+                "«Записать» сохранит текущий вид и установит все выбранные параметры системы.",
+                "Record saves the current appearance and installs all selected system preferences.",
+            ),
+        );
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        for (option, master) in profile.rows.iter().filter(|(o, _)| o.page() == page) {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let name = tr(option.ru, option.en);
+            if option.key == "i18n.defaultLocale" {
+                body.append(&widgets::text(name, "heading"));
+                body.append(&option.languages(master));
+                continue;
+            }
+            let title = widgets::text(name, "");
+            title.set_hexpand(true);
+            row.append(&title);
+            let choice = option.dropdown();
+            choice.update_property(&[gtk::accessible::Property::Label(name)]);
+            master
+                .bind_property("selected", &choice, "selected")
+                .bidirectional()
+                .sync_create()
+                .build();
+            row.append(&choice);
+            body.append(&row);
+        }
+        let save = widgets::button(tr("Записать", "Record"));
+        save.add_css_class("suggested-action");
+        let weak = Rc::downgrade(&editor);
+        save.connect_clicked(move |_| {
+            if let Some(editor) = weak.upgrade() {
+                editor.record()
+            }
+        });
+        body.append(&save);
+        for property in ["visible", "sensitive"] {
+            profile
+                .body
+                .bind_property(property, &body, property)
+                .sync_create()
+                .build();
+        }
+        card.append(&body);
+        let status = widgets::text("", "mosaic-muted");
+        profile
+            .status
+            .bind_property("label", &status, "label")
+            .sync_create()
+            .build();
+        card.append(&status);
+        self.items.append(&card);
+        self.link(
+            "nixos",
+            tr("Папка конфигурации NixOS", "NixOS configuration folder"),
+            &editor.root.text(),
+            None,
+        );
+    }
+}
+
 impl Profile {
     pub(super) fn new(center: &Rc<Center>, parent: &gtk::Box, locale: &mut Translator) -> Self {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -94,16 +264,7 @@ impl Profile {
             let name = locale.text(ru, en, "");
             name.set_hexpand(true);
             row.append(&name);
-            let mut labels = vec![tr("Из модуля", "Inherit").to_owned()];
-            labels.extend(option.values.iter().map(|value| match value {
-                Value::Bool(true) => tr("Вкл.", "On").to_owned(),
-                Value::Bool(false) => tr("Выкл.", "Off").to_owned(),
-                Value::String(s) => s.clone(),
-                v => v.to_string(),
-            }));
-            let choice =
-                gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
-            choice.set_enable_search(labels.len() > 8);
+            let choice = option.dropdown();
             locale.accessible(&choice, ru, en);
             row.append(&choice);
             let group = match option.key.split('.').next() {
@@ -215,6 +376,9 @@ impl Editor {
         });
     }
     fn load_profile(self: &Rc<Self>) {
+        self.refresh_profile(false);
+    }
+    fn refresh_profile(self: &Rc<Self>, installed: bool) {
         if self.busy.replace(true) {
             return;
         }
@@ -244,6 +408,13 @@ impl Editor {
                     Ok(())
                 });
             s.profile.status.set_text(&r.err().unwrap_or_else(|| {
+                if installed {
+                    return tr(
+                        "Конфигурация записана и установлена.",
+                        "Configuration saved and installed.",
+                    )
+                    .into();
+                }
                 tr(
                     "«Из модуля» сохраняет значение из исходной конфигурации.",
                     "Inherit keeps the existing module value.",
@@ -266,11 +437,17 @@ impl Editor {
             }
         };
         let mut system = json!({});
+        let mut summary = Vec::new();
         for (option, w) in &self.profile.rows {
             if let Some(i) = w.selected().checked_sub(1)
                 && let Some(v) = option.values.get(i as usize)
             {
                 system[option.key] = v.clone();
+                summary.push(format!(
+                    "{} — {}",
+                    tr(option.ru, option.en),
+                    option.label(v)
+                ));
             }
         }
         let mut request = json!({"op":"profile-preview","root":self.root.text().as_str(),"revision":revision,"profile":{"shell":shell,"system":system}});
@@ -295,10 +472,16 @@ impl Editor {
                     "Sources become readable in the Nix store. Local EasyEffects values may appear in build outputs. Review changes before installing.")
                 }else{tr("После проверки будет установлено поколение из выбранной папки. Исходники будут доступны в Nix store.","The selected folder will be built and activated. Sources become readable in the Nix store.")};
                 content.append(&widgets::text(&format!("{}\n{warning}",s.root.text()),""));
-                let (view,scroll)=super::area(false,300);
+                summary.insert(0,tr("Текущие настройки Mosaic и рабочего стола","Current Mosaic and desktop preferences").into());
+                let overview=widgets::text(&summary.join("\n"),"");
+                let list=gtk::ScrolledWindow::builder().child(&overview).vexpand(true).build();
+                content.append(&list);
+                let (view,scroll)=super::area(false,200);
                 view.buffer().set_text(diff);
                 scroll.set_vexpand(true);
-                content.append(&scroll);
+                let details=gtk::Expander::new(Some(tr("Изменения в файле","File changes")));
+                details.set_child(Some(&scroll));
+                content.append(&details);
                 let buttons=gtk::Box::new(gtk::Orientation::Horizontal,8);
                 buttons.set_halign(gtk::Align::End);
                 let cancel=widgets::button(tr("Отмена","Cancel"));
@@ -327,13 +510,7 @@ impl Editor {
             }.await;
             s.busy.set(false);
             match result {
-                Ok(true) => {
-                    s.profile.clear();
-                    s.profile.status.set_text(tr(
-                        "Конфигурация записана и установлена.",
-                        "Configuration saved and installed.",
-                    ));
-                }
+                Ok(true) => s.refresh_profile(true),
                 Ok(false) => s
                     .profile
                     .status

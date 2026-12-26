@@ -424,8 +424,8 @@ pub const PAGES: &[Page] = &[
         id: "language",
         name: Text("Язык и регион", "Language & region"),
         desc: Text(
-            "Язык интерфейса и форматы текущего сеанса",
-            "Display language and current session formats",
+            "Язык Mosaic, язык системы NixOS и форматы сеанса",
+            "Mosaic language, NixOS system locale and session formats",
         ),
         words: "языки раскладки locale keyboard language",
     },

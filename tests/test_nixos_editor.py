@@ -65,7 +65,7 @@ class Editor(unittest.TestCase):
         self.write(self.path, self.old)
         self.git("add", self.path)
         self.git("-c","user.name=Fixture","-c","user.email=test@invalid","commit","-qm","host")
-        profile = {"system":{"services.printing.enable":False},
+        profile = {"system":{"services.printing.enable":False,"i18n.defaultLocale":"ru_RU.UTF-8"},
                    "shell":{"general":{},"dock":{},"panel":{},"theme":{},"pins":["example.desktop"]}}
         self.new = self.old.replace(self.m.MARK, self.m.MARK+self.m.profile_block(profile))
         return {"op":"profile-preview", "profile":profile, "root":str(self.root),
@@ -124,6 +124,8 @@ class Editor(unittest.TestCase):
         req.update(confirmed=True, token=plan["token"])
         self.assertTrue(call("profile-write")["saved"])
         self.assertEqual(self.switches,1)
+        self.assertIn('i18n.defaultLocale = lib.mkForce (prefs.system."i18n.defaultLocale");', self.read(self.path))
+        self.assertIn('"i18n.defaultLocale": "ru_RU.UTF-8"', self.read(self.path))
         self.assertEqual(call("profile-read")["system"],req["profile"]["system"])
         self.assertEqual(self.m.split_profile(self.read(self.path).encode())[0],self.old)
         with self.assertRaisesRegex(ValueError,"changed"):

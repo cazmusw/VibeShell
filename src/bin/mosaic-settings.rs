@@ -38,6 +38,7 @@ use std::{
 type Binding = Box<dyn Fn(Option<&Snapshot>, bool)>;
 struct Center {
     window: gtk::ApplicationWindow,
+    nixos_editor: RefCell<std::rc::Weak<nixos_editor::Editor>>,
     nixos_panel: RefCell<Option<gtk::Box>>,
     apps_panel: RefCell<Option<gtk::Box>>,
     page_provider: RefCell<Option<mosaic_shell_tools::device_settings::DevicePage>>,
@@ -228,6 +229,7 @@ impl Center {
         let s = Rc::new(Self {
             window,
             page_state,
+            nixos_editor: Default::default(),
             nixos_panel: Default::default(),
             apps_panel: Default::default(),
             page_provider: Default::default(),

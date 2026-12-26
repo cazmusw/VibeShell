@@ -68,7 +68,7 @@ struct Document {
     token: Option<String>,
     pending: Option<(String, String)>,
 }
-struct Editor {
+pub(crate) struct Editor {
     profile: profile::Profile,
     root: gtk::Entry,
     host: gtk::Entry,
@@ -602,6 +602,7 @@ pub(super) fn panel(center: &Rc<crate::Center>) -> gtk::Box {
         dirty: Cell::new(false),
         replacing: Cell::new(false),
     });
+    center.nixos_editor.replace(Rc::downgrade(&s));
     s.wire_profile();
     let weak = Rc::downgrade(&s);
     s.recover.connect_clicked(move|b|{
@@ -686,18 +687,9 @@ pub(super) fn panel(center: &Rc<crate::Center>) -> gtk::Box {
         });
     }
     // A cached page may be temporarily unparented; its draft still belongs to this window.
-    let wired = Cell::new(false);
     let weak = Rc::downgrade(&s);
-    box_.connect_map(move |p| {
-        if wired.get() {
-            return;
-        }
-        let Some(w) = p.root().and_then(|r| r.downcast::<gtk::Window>().ok()) else {
-            return;
-        };
-        wired.set(true);
-        let weak = weak.clone();
-        w.connect_close_request(move |w| {
+    center.window.connect_close_request(move |window| {
+        let w=window.upcast_ref::<gtk::Window>();
             let Some(s) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
@@ -733,7 +725,6 @@ pub(super) fn panel(center: &Rc<crate::Center>) -> gtk::Box {
                 },
             );
             glib::Propagation::Stop
-        });
     });
     let weak = Rc::downgrade(&s);
     mosaic_design::on_language_changed(move || {

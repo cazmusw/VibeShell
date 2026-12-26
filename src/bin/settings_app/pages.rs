@@ -76,6 +76,7 @@ impl Center {
         }
         let t = |a: &'static str, b: &'static str| self.t(a, b);
         self.extended_page(p.id);
+        self.preferences_on_page(p.id);
         // Keep drafts, progress and current focusable controls alive between visits.
         if p.id == "nixos" || p.id == "installed" {
             let slot = if p.id == "nixos" {
@@ -105,18 +106,7 @@ impl Center {
         }
         if matches!(
             p.id,
-            "account"
-                | "language"
-                | "workspaces"
-                | "datetime"
-                | "configuration"
-                | "startup"
-                | "about"
-                | "versions"
-                | "security"
-                | "storage"
-                | "fonts"
-                | "input"
+            "account" | "workspaces" | "about" | "versions" | "security" | "input"
         ) {
             self.link("nixos", t("Изменить конфигурацию NixOS", "Edit NixOS configuration"),
                 t("Фактические показания ниже доступны для чтения. Постоянные параметры меняются в исходном файле.", "Observations are read-only. Edit persistent settings in their source file."), None);
