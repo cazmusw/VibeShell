@@ -94,16 +94,52 @@ def run():
     bus.register_object_with_closures2(PATH, info.interfaces[0], read, None, None)
     shell = Gio.DBusNodeInfo.new_for_xml("""<node><interface name="org.mosaic.Shell1">
         <method name="GetConfig"><arg type="t" direction="out"/><arg type="s" direction="out"/></method>
+        <method name="ApplyPatch"><arg type="t" direction="in"/><arg type="s" direction="in"/><arg type="t" direction="out"/><arg type="s" direction="out"/></method>
         </interface></node>""")
+    revision = 1
+    language = "system"
+    mode, incompatible = "dark", False
+    def snapshot():
+        return f"schema_version={999 if incompatible else 2}\nrevision={revision}\npins=[]\n[dock]\npreferred_output='DP-1'\n[theme]\nmode='{mode}'\nradius=6\n[general]\nlanguage='{language}'\n"
     def current(_bus, _name, _path, _iface, method, _args, invocation):
-        invocation.return_value(GLib.Variant("(ts)", (1, "schema_version=2\nrevision=1\npins=[]\n")))
+        if method=="ApplyPatch":
+            (runtime/"unexpected-shell-writes").touch()
+            invocation.return_dbus_error("org.mosaic.Fixture.UnexpectedWrite","This test allows no shell mutations")
+            return
+        invocation.return_value(GLib.Variant("(ts)", (revision,snapshot())))
     bus.register_object_with_closures2("/org/mosaic/Shell1", shell.interfaces[0], current, None, None)
     owner = Gio.bus_own_name_on_connection(bus,"org.mosaic.Shell1",Gio.BusNameOwnerFlags.DO_NOT_QUEUE,None,None)
     def release_shell():
+        nonlocal language, revision, owner, mode, incompatible
+        preview_file=runtime/"preview-fixture-command"
+        if preview_file.exists():
+            command=preview_file.read_text().strip()
+            assert command in ("loss","reconnect","related","incompatible","valid")
+            if command=="loss" and owner is not None:
+                Gio.bus_unown_name(owner); owner=None
+            elif command=="reconnect" and owner is None:
+                owner=Gio.bus_own_name_on_connection(bus,"org.mosaic.Shell1",Gio.BusNameOwnerFlags.DO_NOT_QUEUE,None,None)
+            elif command in ("related","incompatible","valid"):
+                if command=="related": mode="light"
+                if command=="incompatible": incompatible=True
+                if command=="valid": mode="dark"; incompatible=False
+                revision+=1
+                bus.emit_signal(None,"/org/mosaic/Shell1","org.mosaic.Shell1","ConfigChanged",GLib.Variant("(ts)",(revision,snapshot())))
+            bus.flush_sync(None)
+            preview_file.unlink()
+
+        language_file=runtime/"fixture-language"
+        if language_file.exists():
+            preference=language_file.read_text().strip()
+            assert preference in ("ru","en","system")
+            language=preference;revision+=1
+            bus.emit_signal(None,"/org/mosaic/Shell1","org.mosaic.Shell1","ConfigChanged",GLib.Variant("(ts)",(revision,snapshot())))
+            language_file.unlink()
         marker = runtime/"stop-shell-fixture"
         if not marker.exists():
             return True
-        Gio.bus_unown_name(owner)
+        if owner is not None:
+            Gio.bus_unown_name(owner);owner=None
         bus.flush_sync(None)
         marker.unlink()
         return False

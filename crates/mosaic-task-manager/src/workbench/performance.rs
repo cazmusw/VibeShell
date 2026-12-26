@@ -1,20 +1,31 @@
 use super::model::SeriesHistory;
 use crate::{locale::t, metrics::Telemetry};
 use gtk::{gio, glib, prelude::*};
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, time::Instant};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    time::Instant,
+};
 #[path = "performance_cursor.rs"]
 mod cursor;
+#[path = "performance_plot.rs"]
+pub(super) mod plot;
 const RANGES: [u64; 5] = [30_000, 60_000, 300_000, 900_000, 3_600_000];
 #[derive(Default)]
-struct Stream {
-    name: String,
-    unit: String,
-    history: SeriesHistory,
+pub(super) struct Stream {
+    pub(super) name: String,
+    pub(super) unit: String,
+    pub(super) history: SeriesHistory,
+    seen: u64,
+    raw_name: String,
 }
-struct Data {
-    last: u64,
-    all: BTreeMap<String, Stream>,
-    keys: Vec<String>,
+pub(super) struct Data {
+    pub(super) last: u64,
+    pub(super) all: BTreeMap<String, Stream>,
+    pub(super) keys: Vec<String>,
+    notes: Vec<(&'static str, String, String)>,
+    memory: Option<(u64, u64)>,
 }
 #[derive(Clone)]
 pub struct Charts {
@@ -24,6 +35,8 @@ pub struct Charts {
     manual: gtk::SpinButton,
     canvas: gtk::DrawingArea,
     summary: gtk::Label,
+    title: gtk::Label,
+    export: gtk::Button,
     memory: gtk::ProgressBar,
     inspection: gtk::Label,
     cursor: Rc<std::cell::Cell<Option<u64>>>,
@@ -31,7 +44,119 @@ pub struct Charts {
     more: gtk::Expander,
     data: Rc<RefCell<Data>>,
     origin: Instant,
+    slide: Rc<Slide>,
+    requested: Rc<RefCell<Option<String>>>,
+    installing: Rc<Cell<bool>>,
     quick: super::quick::Quick,
+}
+// A mapped widget may be entirely clipped by any of its ancestor viewports.
+// Gtk::Viewport bounds (in widget coordinates) exclude scroller borders and bars.
+pub(super) fn plot_visible(widget: &gtk::Widget) -> bool {
+    if !widget.is_mapped() {
+        return false;
+    }
+    let mut parent = widget.parent();
+    while let Some(p) = parent {
+        if p.is::<gtk::Viewport>() || p.is::<gtk::ScrolledWindow>() {
+            let Some(b) = widget.compute_bounds(&p) else {
+                return false;
+            };
+            if b.width() <= 0.
+                || b.height() <= 0.
+                || b.x() + b.width() <= 0.
+                || b.y() + b.height() <= 0.
+                || b.x() >= p.width() as f32
+                || b.y() >= p.height() as f32
+            {
+                return false;
+            }
+        }
+        parent = p.parent();
+    }
+    true
+}
+#[derive(Default)]
+struct Slide {
+    from: Cell<u64>,
+    to: Cell<u64>,
+    start: Cell<Option<Instant>>,
+    displayed_end: Cell<Option<f64>>,
+    tick: RefCell<Option<gtk::TickCallbackId>>,
+}
+impl Slide {
+    fn end(&self) -> f64 {
+        let t = self
+            .start
+            .get()
+            .map_or(1., |start| (start.elapsed().as_secs_f64() / 0.16).min(1.));
+        self.to.get() as f64
+            - self.to.get().saturating_sub(self.from.get()) as f64 * (1. - t) * (1. - t)
+    }
+    fn last_displayed_end(&self) -> f64 {
+        self.displayed_end.get().unwrap_or_else(|| self.end())
+    }
+    fn hover_reading(
+        &self,
+        source: &SeriesHistory,
+        span: u64,
+        fraction: f64,
+    ) -> Option<(u64, Option<f64>)> {
+        let end = self.last_displayed_end();
+        plot::nearest_visible(
+            source.recent(end.max(0.).ceil() as u64, span + 1),
+            end,
+            span,
+            fraction,
+        )
+    }
+    fn stop(&self) {
+        self.start.set(None);
+        if let Some(t) = self.tick.borrow_mut().take() {
+            t.remove();
+        }
+    }
+    fn stop_if_clipped(&self, g: &gtk::DrawingArea) {
+        if !plot_visible(g.upcast_ref()) {
+            self.stop();
+        }
+    }
+    fn move_to(self: &Rc<Self>, g: &gtk::DrawingArea, last: u64) {
+        let prior = self.to.replace(last);
+        self.stop();
+        let delta = last.saturating_sub(prior);
+        if prior == 0
+            || delta == 0
+            || delta > 6000
+            || !plot_visible(g.upcast_ref())
+            || !g.settings().property::<bool>("gtk-enable-animations")
+        {
+            return;
+        }
+        self.from.set(prior);
+        self.start.set(Some(Instant::now()));
+        let weak = Rc::downgrade(self);
+        *self.tick.borrow_mut() = Some(g.add_tick_callback(move |g, _| {
+            let Some(state) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let visible = plot_visible(g.upcast_ref());
+            if visible {
+                g.queue_draw();
+            }
+            if state
+                .start
+                .get()
+                .is_none_or(|t| t.elapsed().as_millis() >= 160)
+                || !visible
+            {
+                state.start.set(None);
+                state.tick.borrow_mut().take();
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        }));
+    }
 }
 impl Charts {
     pub fn new(window: &gtk::ApplicationWindow) -> Self {
@@ -58,8 +183,8 @@ impl Charts {
         range.update_property(&[gtk::accessible::Property::Label(cap)]);
         let export = gtk::Button::from_icon_name("document-save-as-symbolic");
         let cap = t("Сохранить измерения в CSV", "Export readings to CSV");
-        export.set_tooltip_text(Some(cap));
         export.update_property(&[gtk::accessible::Property::Label(cap)]);
+        export_reason(&export, false);
         tools.append(&picker);
         tools.append(&range);
         tools.append(&export);
@@ -103,7 +228,17 @@ impl Charts {
             "Memory distribution",
         ))]);
         card.append(&memory);
-        let quick = super::quick::Quick::new(&picker);
+        let data = Rc::new(RefCell::new(Data {
+            last: 0,
+            all: BTreeMap::new(),
+            keys: vec![],
+            notes: Default::default(),
+            memory: None,
+        }));
+        let slide = Rc::new(Slide::default());
+        let observer = slide.clone();
+        canvas.connect_unmap(move |_| observer.stop());
+        let quick = super::quick::Quick::new(&picker, &data);
         // The resource picker exposes the same series when the shortcuts no longer fit.
         let rail = quick.root.downgrade();
         window.connect_realize(move |win| {
@@ -122,6 +257,7 @@ impl Charts {
         card.set_hexpand(true);
         middle.append(&card);
         root.append(&middle);
+        root.append(&quick.deck);
         let lower = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let limit = gtk::CheckButton::with_label(t("Фиксировать шкалу", "Fixed scale"));
         let manual = gtk::SpinButton::with_range(0.01, 1e15, 1.);
@@ -136,14 +272,36 @@ impl Charts {
         root.append(&lower);
         let more = gtk::Expander::builder()
             .label(t(
-                "Сведения о выбранном ресурсе",
-                "Selected resource details",
+                "Сведения об оборудовании раздела",
+                "Hardware details for this category",
             ))
             .build();
         let (scroll, details) = super::text_view();
         scroll.set_height_request(108);
         more.set_child(Some(&scroll));
         root.append(&more);
+        // Keep every control reachable when the device gallery and hardware details are open
+        // together. The chart can still fill a tall window.
+        let scroller = gtk::ScrolledWindow::builder()
+            .vexpand(true)
+            .hexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .child(&root)
+            .build();
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&scroller);
+        // Scrolling can clip the graph before the next animation frame. A callback also
+        // checks the actual ancestor viewport bounds after allocation changes.
+        let graph = canvas.downgrade();
+        let observe = slide.clone();
+        scroller.vadjustment().connect_value_changed(move |_| {
+            if let Some(g) = graph.upgrade() {
+                observe.stop_if_clipped(&g);
+                if plot_visible(g.upcast_ref()) {
+                    g.queue_draw();
+                }
+            }
+        });
         let result = Self {
             root,
             picker,
@@ -151,12 +309,13 @@ impl Charts {
             manual,
             canvas,
             summary,
+            title,
+            export: export.clone(),
             memory,
-            data: Rc::new(RefCell::new(Data {
-                last: 0,
-                all: BTreeMap::new(),
-                keys: vec![],
-            })),
+            data,
+            slide,
+            requested: Default::default(),
+            installing: Default::default(),
             origin: Instant::now(),
             quick,
             inspection,
@@ -165,11 +324,20 @@ impl Charts {
             more,
         };
         cursor::install(&result);
+        let requested = result.requested.clone();
+        let installing = result.installing.clone();
+        result.picker.connect_selected_notify(move |p| {
+            if !installing.get() && p.selected() != gtk::INVALID_LIST_POSITION {
+                requested.borrow_mut().take();
+            }
+        });
         let selected = result.picker.downgrade();
         let range = result.range.downgrade();
         let manual = result.manual.downgrade();
         let data = result.data.clone();
         let cursor = result.cursor.clone();
+        let slide = result.slide.clone();
+        let cache = RefCell::new(None);
         result.canvas.set_draw_func(move |w, c, width, height| {
             let (Some(sel), Some(range), Some(m)) =
                 (selected.upgrade(), range.upgrade(), manual.upgrade())
@@ -188,21 +356,50 @@ impl Charts {
                 .get(range.selected() as usize)
                 .copied()
                 .unwrap_or(60_000);
-            let span = span.min(d.last.max(1));
+            let view_end = slide.end();
+            slide.displayed_end.set(Some(view_end));
+            let x_frac = |ms: u64| 1. - (view_end - ms as f64) / span as f64;
             let cutoff = d.last.saturating_sub(span);
             let companion = d
                 .keys
                 .get(sel.selected() as usize)
                 .and_then(|k| pair(k))
                 .and_then(|k| d.all.get(&k));
-            let a = s.history.stats(d.last, span);
-            let b = companion.and_then(|s| s.history.stats(d.last, span));
-            let (min, max) = a
-                .into_iter()
-                .chain(b)
-                .fold((0f64, 0f64), |(lo, hi), (a, b, _)| (lo.min(a), hi.max(b)));
-            let (lo, hi) =
-                super::model::limits(min, max, &s.unit, m.is_sensitive().then(|| m.value()));
+            let stamp = (
+                d.last,
+                sel.selected(),
+                width,
+                span,
+                m.is_sensitive().then(|| m.value().to_bits()),
+            );
+            let mut cached = cache.borrow_mut();
+            if cached
+                .as_ref()
+                .is_none_or(|(key, _, _, _, _)| *key != stamp)
+            {
+                let a = s.history.stats(d.last, span);
+                let b = companion.and_then(|s| s.history.stats(d.last, span));
+                let (min, max) = a
+                    .into_iter()
+                    .chain(b)
+                    .fold((0f64, 0f64), |(lo, hi), (a, b, _)| (lo.min(a), hi.max(b)));
+                let (lo, hi) =
+                    super::model::limits(min, max, &s.unit, m.is_sensitive().then(|| m.value()));
+                // Include one extra monitoring interval behind the moving viewport, not a held/estimated endpoint.
+                let visible = span + 6_000;
+                let compact = |h: &SeriesHistory| {
+                    plot::path(h.recent(d.last, visible), span, width.max(1) as u32)
+                };
+                *cached = Some((
+                    stamp,
+                    lo,
+                    hi,
+                    compact(&s.history),
+                    companion.map(|s| compact(&s.history)),
+                ));
+            }
+            let (_, lo, hi, primary, secondary) = cached.as_ref().expect("chart cache populated");
+            let (lo, hi) = (*lo, *hi);
             let (width, height) = (f64::from(width).max(1.), f64::from(height).max(1.));
             let color = w.color();
             let (r, g, b) = (
@@ -224,11 +421,24 @@ impl Charts {
                 c.line_to(width, y);
             }
             let _ = c.stroke();
+            let _ = c.save();
+            c.set_source_rgba(
+                grid.red().into(),
+                grid.green().into(),
+                grid.blue().into(),
+                0.95,
+            );
+            c.set_font_size(11.);
+            c.move_to(4., 13.);
+            let _ = c.show_text(&super::quick::fmt(hi, &s.unit));
+            c.move_to(4., height - 4.);
+            let _ = c.show_text(&super::quick::fmt(lo, &s.unit));
+            let _ = c.restore();
             if let Some(ms) = cursor.get()
                 && ms >= cutoff
                 && ms <= d.last
             {
-                let x = width * ms.saturating_sub(cutoff) as f64 / span as f64;
+                let x = width * x_frac(ms);
                 c.set_line_width(1.5);
                 c.set_dash(&[2., 3.], 0.);
                 c.set_source_rgba(r, g, b, 0.9);
@@ -239,31 +449,18 @@ impl Charts {
             }
             c.set_source_rgb(r, g, b);
             c.set_line_width(2.);
-            for (stream, dashed) in
-                std::iter::once((s, false)).chain(companion.map(|other| (other, true)))
+            for (points, dashed) in
+                std::iter::once((primary, false)).chain(secondary.as_ref().map(|p| (p, true)))
             {
                 c.set_dash(if dashed { &[5., 4.] } else { &[] }, 0.);
-                let mut contiguous = false;
-                let mut prev = None;
-                for (ms, v) in stream.history.recent(d.last, span) {
-                    if prev.is_some_and(|last| ms.saturating_sub(last) > 12_000) {
-                        contiguous = false;
-                    }
-                    prev = Some(ms);
-                    match v {
-                        Some(v) => {
-                            let x = width * (ms.saturating_sub(cutoff) as f64) / (span as f64);
-                            let y =
-                                (height - 2.) * (1. - ((v - lo) / (hi - lo)).clamp(0., 1.)) + 1.;
-                            if contiguous {
-                                c.line_to(x, y)
-                            } else {
-                                c.move_to(x, y);
-                                c.line_to(x + 0.5, y);
-                            }
-                            contiguous = true;
-                        }
-                        None => contiguous = false,
+                for p in points {
+                    let x = width * x_frac(p.ms);
+                    let y = (height - 2.) * (1. - ((p.value - lo) / (hi - lo)).clamp(0., 1.)) + 1.;
+                    if p.start {
+                        c.move_to(x, y);
+                        c.line_to(x + 0.5, y);
+                    } else {
+                        c.line_to(x, y);
                     }
                 }
                 let _ = c.stroke();
@@ -277,6 +474,7 @@ impl Charts {
             let picker = result.picker.downgrade();
             let range = result.range.downgrade();
             let data = result.data.clone();
+            let export = result.export.downgrade();
             dropdown.connect_selected_notify(move |_| {
                 cursor.set(None);
                 if let Some(row) = inspection.upgrade() {
@@ -288,11 +486,40 @@ impl Charts {
                     picker.upgrade(),
                     range.upgrade(),
                 ) {
-                    summarize(&n, &data.borrow(), p.selected(), r.selected());
+                    let d = data.borrow();
+                    summarize(&n, &d, p.selected(), r.selected());
+                    if let Some(e) = export.upgrade() {
+                        sync_export(&e, &d, p.selected(), r.selected());
+                    }
+                    g.trigger_tooltip_query();
                     g.queue_draw();
                 }
             });
         }
+        let sync = {
+            let win = result.picker.downgrade();
+            let cap = result.title.downgrade();
+            let more = result.more.downgrade();
+            let detail = result.details.downgrade();
+            let mem = result.memory.downgrade();
+            let data = result.data.clone();
+            Rc::new(move || {
+                if let (Some(p), Some(cap), Some(more), Some(detail), Some(mem)) = (
+                    win.upgrade(),
+                    cap.upgrade(),
+                    more.upgrade(),
+                    detail.upgrade(),
+                    mem.upgrade(),
+                ) {
+                    sync_context(&data.borrow(), p.selected(), &cap, &more, &detail, &mem);
+                }
+            })
+        };
+        let trigger = sync.clone();
+        result.picker.connect_selected_notify(move |_| trigger());
+        let trigger = sync.clone();
+        result.more.connect_expanded_notify(move |_| trigger());
+        result.root.connect_map(move |_| sync());
         let graph = result.canvas.downgrade();
         let spin = result.manual.downgrade();
         limit.connect_toggled(move |b| {
@@ -307,40 +534,53 @@ impl Charts {
                 g.queue_draw();
             }
         });
-        let motion = gtk::EventControllerMotion::new();
-        let g = result.canvas.downgrade();
+        // A tooltip can be queried after a motion event's delay. Read the actual
+        // rendered viewport at query time instead of pinning future values to x.
+        result.canvas.set_has_tooltip(true);
         let pick = result.picker.downgrade();
         let r = result.range.downgrade();
         let data = result.data.clone();
-        motion.connect_motion(move |_, x, _| {
-            let (Some(g), Some(p), Some(r)) = (g.upgrade(), pick.upgrade(), r.upgrade()) else {
-                return;
-            };
-            let d = data.borrow();
-            let Some(s) = d.keys.get(p.selected() as usize).and_then(|k| d.all.get(k)) else {
-                return;
-            };
-            let span = RANGES.get(r.selected() as usize).copied().unwrap_or(60_000);
-            let span = span.min(d.last.max(1));
-            let ms = d
-                .last
-                .saturating_sub(span)
-                .saturating_add((x / f64::from(g.width().max(1)) * span as f64) as u64);
-            let label = s
-                .history
-                .recent(d.last, span)
-                .min_by_key(|(t, _)| t.abs_diff(ms))
-                .map(|(when, v)| {
-                    format!(
-                        "{} {} · {}",
-                        d.last.saturating_sub(when) / 1000,
-                        t("с назад", "s ago"),
-                        v.map_or_else(|| "—".into(), |v| super::quick::fmt(v, &s.unit))
+        let slide = result.slide.clone();
+        let mark = result.cursor.clone();
+        result
+            .canvas
+            .connect_query_tooltip(move |g, x, _, keyboard, tooltip| {
+                let (Some(p), Some(r)) = (pick.upgrade(), r.upgrade()) else {
+                    return false;
+                };
+                let d = data.borrow();
+                let Some(s) = d.keys.get(p.selected() as usize).and_then(|k| d.all.get(k)) else {
+                    return false;
+                };
+                let end = slide.last_displayed_end();
+                let span = RANGES.get(r.selected() as usize).copied().unwrap_or(60_000);
+                let reading = if keyboard {
+                    mark.get()
+                        .and_then(|ms| s.history.recent(ms, 0).last())
+                        .filter(|p| p.0 as f64 <= end)
+                } else {
+                    slide.hover_reading(
+                        &s.history,
+                        span,
+                        f64::from(x) / f64::from(g.width().max(1)),
                     )
-                });
-            g.set_tooltip_text(label.as_deref());
-        });
-        result.canvas.add_controller(motion);
+                };
+                let Some((ms, value)) = reading else {
+                    return false;
+                };
+                let label = format!(
+                    "{} · {} {} · {}",
+                    s.name,
+                    ((end - ms as f64).max(0.) / 1000.) as u64,
+                    t("с до края графика", "s before chart end"),
+                    value.map_or_else(
+                        || t("нет измерения", "no reading").to_owned(),
+                        |v| super::quick::fmt(v, &s.unit)
+                    )
+                );
+                tooltip.set_text(Some(&label));
+                true
+            });
         let weak = window.downgrade();
         let picker = result.picker.downgrade();
         let rr = result.range.downgrade();
@@ -393,34 +633,29 @@ impl Charts {
     }
     pub fn break_history(&self) {
         let now = self.origin.elapsed().as_millis() as u64;
-        for stream in self.data.borrow_mut().all.values_mut() {
-            stream.history.push(now, None);
+        let mut d = self.data.borrow_mut();
+        d.last = now.max(d.last);
+        let last = d.last;
+        for stream in d.all.values_mut() {
+            stream.history.push(last, None);
         }
-        self.quick.break_history();
+        drop(d);
+        self.slide.stop();
+        self.slide.to.set(last);
+        sync_export(
+            &self.export,
+            &self.data.borrow(),
+            self.picker.selected(),
+            self.range.selected(),
+        );
+        if plot_visible(self.canvas.upcast_ref()) {
+            self.canvas.queue_draw();
+        }
     }
     pub fn update_memory(&self, usage: Option<(u64, u64)>) {
-        let d = self.data.borrow();
-        let memory_selected = d
-            .keys
-            .get(self.picker.selected() as usize)
-            .is_some_and(|id| id.starts_with("memory:"));
-        if let Some((used, total)) = usage.filter(|(_, t)| *t > 0)
-            && memory_selected
-        {
-            let available = total.saturating_sub(used);
-            let label = format!(
-                "{} {} · {} {}",
-                t("Занято", "Used"),
-                crate::display_values::mem(Some(used)),
-                t("Доступно", "Available"),
-                crate::display_values::mem(Some(available))
-            );
-            self.memory
-                .set_fraction((used as f64 / total as f64).clamp(0., 1.));
-            self.memory.set_text(Some(&label));
-            self.memory.set_visible(true);
-        } else {
-            self.memory.set_visible(false);
+        self.data.borrow_mut().memory = usage;
+        if self.root.is_mapped() {
+            apply_memory(&self.memory, &self.data.borrow(), self.picker.selected());
         }
     }
     pub fn search(&self, q: &str) {
@@ -438,6 +673,7 @@ impl Charts {
         if let Some(i) = index
             && self.picker.selected() != i as u32
         {
+            self.requested.borrow_mut().take();
             self.picker.set_selected(i as u32);
         }
     }
@@ -448,85 +684,330 @@ impl Charts {
             .keys
             .iter()
             .position(|k| k.split(':').next() == Some(prefix));
+        let unavailable = p.is_none().then(|| missing_choice(prefix, &d));
+        let model = unavailable
+            .as_ref()
+            .map(|message| resource_choices(&d, Some(message)));
+        let pos = p.unwrap_or(d.keys.len()) as u32;
         drop(d);
-        if let Some(p) = p {
-            self.picker.set_selected(p as u32);
+        *self.requested.borrow_mut() = p.is_none().then(|| prefix.to_owned());
+        self.installing.set(true);
+        if let Some(model) = model {
+            self.picker.set_model(Some(&model));
         }
+        self.picker.set_selected(pos);
+        self.installing.set(false);
     }
     pub fn update(&self, snapshot: &Telemetry, paint: bool) {
-        let ms = self.origin.elapsed().as_millis() as u64;
+        let ms = snapshot
+            .collected_at
+            .unwrap_or_else(Instant::now)
+            .saturating_duration_since(self.origin)
+            .as_millis() as u64;
         let mut d = self.data.borrow_mut();
-        d.last = ms;
-        let mut next = Vec::new();
-        for series in snapshot.series.iter().take(512) {
-            let s = d.all.entry(series.id.clone()).or_default();
-            s.name = super::translate::field(&series.label);
-            s.unit = series.unit.to_owned();
-            s.history.push(ms, series.value);
-            next.push(series.id.clone());
+        // A sample begun before a pause may arrive after its gap marker.
+        if ms < d.last {
+            return;
         }
-        if next != d.keys {
+        d.last = ms;
+        let keys = snapshot
+            .series
+            .iter()
+            .map(|s| plot::series_key(&s.id, s.generation.as_deref(), &s.label))
+            .collect::<Vec<_>>();
+        let mut changed = self.requested.borrow().is_none()
+            && self
+                .picker
+                .model()
+                .is_some_and(|m| m.n_items() as usize > d.keys.len())
+            || d.keys != keys;
+        for (series, key) in snapshot.series.iter().zip(&keys) {
+            if !d.all.contains_key(key) {
+                d.all.insert(key.clone(), Stream::default());
+            }
+            let s = d.all.get_mut(key).expect("stream inserted");
+            // If identity is unknown, no cross-sample physical continuity can be established.
+            // Keep the latest datapoint (or unavailable reading), not an invented history.
+            let unknown = plot::identity_sensitive(&series.id)
+                && series.generation.as_deref().is_none_or(str::is_empty);
+            if unknown {
+                s.history.clear();
+            }
+            if s.raw_name != series.label || s.unit != series.unit {
+                s.name = super::translate::field(&series.label);
+                if unknown {
+                    s.name.push_str(t(
+                        " · источник неизвестен, только текущее",
+                        " · source identity unknown, current only",
+                    ));
+                }
+                s.raw_name.clone_from(&series.label);
+                series.unit.clone_into(&mut s.unit);
+                changed = true;
+            }
+            s.seen = ms;
+            s.history.push(ms, series.value);
+        }
+        if paint {
+            // Inventory often remains unchanged for a minute. Reuse its string buffers; do not
+            // translate or format dormant hardware sections on every poll.
+            d.notes.truncate(snapshot.details.len());
+            for (i, v) in snapshot.details.iter().enumerate() {
+                if let Some((section, name, value)) = d.notes.get_mut(i) {
+                    *section = v.section;
+                    if name != &v.name {
+                        name.clone_from(&v.name);
+                    }
+                    if value != &v.value {
+                        value.clone_from(&v.value);
+                    }
+                } else {
+                    d.notes.push((v.section, v.name.clone(), v.value.clone()));
+                }
+            }
+        }
+        if changed {
             let selected = d.keys.get(self.picker.selected() as usize).cloned();
-            d.keys = next;
-            let labels = d
-                .keys
-                .iter()
-                .filter_map(|k| d.all.get(k))
-                .map(|s| s.name.as_str())
-                .collect::<Vec<_>>();
-            let model = gtk::StringList::new(&labels);
-            let pos = selected
-                .and_then(|k| d.keys.iter().position(|v| v == &k))
-                .unwrap_or(0);
-            let present = d.keys.clone();
-            d.all.retain(|id, _| present.contains(id));
+            d.keys = keys;
+            // On device removal stay on a missing-data view, not an unrelated live counter.
+            // A user-selected replacement wins; otherwise the same source resumes on hotplug.
+            let mut requested = self.requested.borrow_mut();
+            if requested.is_none()
+                && let Some(old) = selected.as_ref()
+                && !d.keys.contains(old)
+            {
+                *requested = Some(old.clone());
+            }
+            let pos = if let Some(target) = requested.as_ref() {
+                d.keys
+                    .iter()
+                    .position(|id| {
+                        if target.contains(':') {
+                            id == target
+                        } else {
+                            id.split(':').next() == Some(target.as_str())
+                        }
+                    })
+                    .map_or(gtk::INVALID_LIST_POSITION, |i| i as u32)
+            } else {
+                selected
+                    .and_then(|k| d.keys.iter().position(|v| v == &k))
+                    .unwrap_or(0) as u32
+            };
+            let unavailable = (pos == gtk::INVALID_LIST_POSITION)
+                .then(|| missing_choice(requested.as_deref().unwrap_or(""), &d));
+            let model = resource_choices(&d, unavailable.as_deref());
+            let missing = unavailable.is_some();
+            let pos = if missing { d.keys.len() as u32 } else { pos };
+            drop(requested);
+            let present: BTreeSet<_> = d.keys.iter().cloned().collect();
+            // Retain a short, bounded hotplug grace period. A detached device creates a gap,
+            // never a fabricated zero or a line between two unrelated observations.
+
+            let mut retained = 0usize;
+            d.all.retain(|id, s| {
+                if present.contains(id) {
+                    return true;
+                }
+                s.history.push(ms, None);
+                if ms.saturating_sub(s.seen) <= 60_000 && retained < 32 {
+                    retained += 1;
+                    true
+                } else {
+                    false
+                }
+            });
             drop(d);
+            self.installing.set(true);
             self.picker.set_model(Some(&model));
-            self.picker.set_selected(pos as u32);
+            self.picker.set_selected(pos);
+            self.installing.set(false);
+            if !missing {
+                self.requested.borrow_mut().take();
+            }
         } else {
             drop(d);
         }
         if !paint {
+            if !plot_visible(self.canvas.upcast_ref()) {
+                self.slide.to.set(ms);
+            }
             return;
         }
-        self.quick.update(snapshot, self.picker.selected());
-        if self.more.is_expanded() {
-            let d = self.data.borrow();
-            let id = d
-                .keys
-                .get(self.picker.selected() as usize)
-                .map(String::as_str)
-                .unwrap_or("");
-            let key = id.split(':').next().unwrap_or("");
-            let mut rows: Vec<_> = snapshot
-                .details
-                .iter()
-                .filter(|v| v.section == key)
-                .map(|v| format!("{}: {}", super::translate::field(&v.name), v.value))
-                .collect();
-            if rows.is_empty() {
-                rows.push(
-                    t(
-                        "Драйвер не предоставил дополнительные сведения.",
-                        "The driver exposes no additional details.",
-                    )
-                    .into(),
-                );
-            }
-            let text = rows.join("\n");
-            if self.details.text().as_str() != text {
-                self.details.set_text(&text);
-            }
+        self.slide.move_to(&self.canvas, ms);
+        if !self.root.is_mapped() {
+            return;
         }
+        self.quick.refresh();
+        sync_export(
+            &self.export,
+            &self.data.borrow(),
+            self.picker.selected(),
+            self.range.selected(),
+        );
+        sync_context(
+            &self.data.borrow(),
+            self.picker.selected(),
+            &self.title,
+            &self.more,
+            &self.details,
+            &self.memory,
+        );
         summarize(
             &self.summary,
             &self.data.borrow(),
             self.picker.selected(),
             self.range.selected(),
         );
-        if self.root.is_mapped() {
+        if plot_visible(self.canvas.upcast_ref()) {
             self.canvas.queue_draw();
         }
+    }
+}
+fn export_reason(button: &gtk::Button, ready: bool) {
+    let label = if ready {
+        t("Сохранить измерения в CSV", "Export readings to CSV")
+    } else {
+        t(
+            "CSV недоступен: нет измерений выбранного ресурса",
+            "CSV unavailable: no readings for selected resource",
+        )
+    };
+    if button.is_sensitive() != ready {
+        button.set_sensitive(ready);
+    }
+    if button.tooltip_text().as_deref() != Some(label) {
+        button.set_tooltip_text(Some(label));
+        button.update_property(&[gtk::accessible::Property::Description(label)]);
+    }
+}
+fn sync_export(button: &gtk::Button, d: &Data, sel: u32, range: u32) {
+    let span = RANGES.get(range as usize).copied().unwrap_or(60_000);
+    let ready = d
+        .keys
+        .get(sel as usize)
+        .and_then(|k| d.all.get(k))
+        .is_some_and(|s| s.history.recent(d.last, span).any(|(_, v)| v.is_some()));
+    export_reason(button, ready);
+}
+// GTK DropDown auto-selects its first real item and cannot display an unset selection.
+// This is an explicit status choice, never added to the telemetry or chart history.
+fn resource_choices(d: &Data, missing: Option<&str>) -> gtk::StringList {
+    let labels = d
+        .keys
+        .iter()
+        .filter_map(|k| d.all.get(k))
+        .map(|s| s.name.as_str())
+        .chain(missing)
+        .collect::<Vec<_>>();
+    gtk::StringList::new(&labels)
+}
+fn missing_choice(source: &str, d: &Data) -> String {
+    let fallback = source.rsplit_once(':').map_or_else(
+        || source.to_owned(),
+        |(family, metric)| format!("{}:{metric}", plot::human_source(family)),
+    );
+    let name = d
+        .all
+        .get(source)
+        .map(|s| s.name.as_str())
+        .unwrap_or(fallback.as_str());
+    format!(
+        "{name} · {}",
+        t("показатель недоступен", "counter unavailable")
+    )
+}
+fn sync_context(
+    d: &Data,
+    sel: u32,
+    cap: &gtk::Label,
+    more: &gtk::Expander,
+    details: &gtk::Label,
+    memory: &gtk::ProgressBar,
+) {
+    let id = d.keys.get(sel as usize).map_or("", String::as_str);
+    let text = d.all.get(id).map(|s| s.name.as_str()).unwrap_or_else(|| {
+        t(
+            "Нет показателей для этого ресурса",
+            "No counters for this resource",
+        )
+    });
+    if cap.text().as_str() != text {
+        cap.set_text(text);
+    }
+    apply_memory(memory, d, sel);
+    if !more.is_expanded() {
+        return;
+    }
+    let section = id.split(':').next().unwrap_or("");
+    let mut notes = d
+        .notes
+        .iter()
+        .filter(|(k, _, _)| *k == section)
+        .map(|(_, k, v)| format!("{}: {v}", super::translate::field(k)))
+        .collect::<Vec<_>>();
+    if section == "gpu" {
+        let group = plot::family(id);
+        let counters = || d.keys.iter().filter(|k| plot::family(k) == group);
+        let has_temp = counters().any(|k| d.all.get(k).is_some_and(|s| s.unit == "°C"));
+        let has_util = counters().any(|k| k.ends_with(":busy") || k.ends_with(":gpu_busy_percent"));
+        let has_vram =
+            counters().any(|k| k.ends_with(":vram") || k.ends_with(":mem_info_vram_used"));
+        for (supplied, name) in [
+            (has_temp, t("Температура", "Temperature")),
+            (has_util, t("Загрузка GPU", "GPU utilization")),
+            (has_vram, "VRAM"),
+        ] {
+            if !supplied {
+                notes.push(format!(
+                    "{name}: {}",
+                    t(
+                        "этот источник не предоставляет",
+                        "not exposed by this counter source"
+                    )
+                ));
+            }
+        }
+    }
+    let rows = notes.join("\n");
+    let text = if rows.is_empty() {
+        t(
+            "Драйвер не предоставил дополнительные сведения.",
+            "The driver exposes no additional details.",
+        )
+    } else {
+        rows.as_str()
+    };
+    if details.text().as_str() != text {
+        details.set_text(text);
+    }
+}
+fn apply_memory(memory: &gtk::ProgressBar, d: &Data, sel: u32) {
+    let memory_selected = d
+        .keys
+        .get(sel as usize)
+        .is_some_and(|id| id.starts_with("memory:"));
+    if let Some((used, total)) = d.memory.filter(|(_, t)| *t > 0)
+        && memory_selected
+    {
+        let available = total.saturating_sub(used);
+        let label = format!(
+            "{} {} · {} {}",
+            t("Занято", "Used"),
+            crate::display_values::mem(Some(used)),
+            t("Доступно", "Available"),
+            crate::display_values::mem(Some(available))
+        );
+        let fraction = (used as f64 / total as f64).clamp(0., 1.);
+        if memory.fraction() != fraction {
+            memory.set_fraction(fraction);
+        }
+        if memory.text().as_deref() != Some(&label) {
+            memory.set_text(Some(&label));
+        }
+        memory.set_visible(true);
+    } else {
+        memory.set_visible(false);
     }
 }
 fn pair(key: &str) -> Option<String> {
@@ -550,8 +1031,17 @@ fn summarize(label: &gtk::Label, d: &Data, sel: u32, range: u32) {
             s.history.stats(d.last, span).map(|(min, max, avg)| {
                 let since = d.last.min(span) / 1000;
                 format!(
-                    "{} · {} {} {} → {}\n{}: {}    {}: {}    {}: {}",
+                    "{} · {}: {}   ·   {} {} {} → {}\n{}: {}    {}: {}    {}: {}",
                     s.name,
+                    t("Сейчас", "Current"),
+                    s.history
+                        .recent(d.last, 0)
+                        .last()
+                        .and_then(|(_, v)| v)
+                        .map_or_else(
+                            || t("нет данных", "no reading").to_owned(),
+                            |v| super::quick::fmt(v, &s.unit)
+                        ),
                     since,
                     t("с", "s"),
                     t("назад", "ago"),
@@ -591,3 +1081,7 @@ fn summarize(label: &gtk::Label, d: &Data, sel: u32, range: u32) {
         label.set_text(&text);
     }
 }
+
+#[cfg(test)]
+#[path = "performance_tests.rs"]
+mod tests;

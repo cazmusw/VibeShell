@@ -1,4 +1,4 @@
-//! Scheduling at launch never selects a live target PID. A short-lived launcher thread sets
+//! A short-lived launcher thread sets
 //! its *own* Linux task policy, and exec inherits that exact policy. GTK and the pool stay unchanged.
 use rustix::{
     process,
@@ -8,8 +8,7 @@ use std::{
     ffi::OsString,
     io,
     path::Path,
-    process::{Child, Command, Stdio},
-    sync::mpsc,
+    process::{Command, Stdio},
 };
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
@@ -95,48 +94,32 @@ pub fn launch_task(
     let argv = argv.to_vec();
     let cwd = cwd.map(Path::to_owned);
     let cpus = cpus.map(str::to_owned);
-    let (reply, rx) = mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .name("mosaic-task-launch".into())
-        .spawn(move || {
-            let result = (|| -> io::Result<Child> {
-                if let Some(list) = cpus {
-                    let requested = parse_set(&list, &sched_getaffinity(None)?)?;
-                    sched_setaffinity(None, &requested)?;
-                    if sched_getaffinity(None)? != requested {
-                        return Err(invalid("Allowed CPUs changed during launch"));
-                    }
-                }
-                if let Some(value) = nice {
-                    process::setpriority_process(None, value)?;
-                    if process::getpriority_process(None)? != value {
-                        return Err(io::Error::other(
-                            "Kernel did not accept the requested nice value",
-                        ));
-                    }
-                }
-                let mut cmd = Command::new(&argv[0]);
-                cmd.args(&argv[1..])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null());
-                if let Some(dir) = cwd {
-                    cmd.current_dir(dir);
-                }
-                cmd.spawn()
-            })();
-            match result {
-                Ok(mut child) => {
-                    let _ = reply.send(Ok(child.id()));
-                    let _ = child.wait();
-                }
-                Err(e) => {
-                    let _ = reply.send(Err(e));
-                }
+    registry::spawn(move || {
+        if let Some(list) = cpus {
+            let requested = parse_set(&list, &sched_getaffinity(None)?)?;
+            sched_setaffinity(None, &requested)?;
+            if sched_getaffinity(None)? != requested {
+                return Err(invalid("Allowed CPUs changed during launch"));
             }
-        })?;
-    rx.recv()
-        .map_err(|_| io::Error::other("Task launcher stopped"))?
+        }
+        if let Some(value) = nice {
+            process::setpriority_process(None, value)?;
+            if process::getpriority_process(None)? != value {
+                return Err(io::Error::other(
+                    "Kernel did not accept the requested nice value",
+                ));
+            }
+        }
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
+        }
+        cmd.spawn()
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -219,3 +202,15 @@ mod tests {
         std::fs::rename(path.join("policy.tmp"), path.join("policy.out")).unwrap();
     }
 }
+#[cfg(test)]
+#[path = "launch_policy_tests.rs"]
+mod policy_tests;
+
+#[path = "launch_registry.rs"]
+mod registry;
+pub use registry::{is_managed, managed_policy, set_managed_policy};
+#[path = "launch_elevated.rs"]
+mod elevated;
+pub use elevated::elevated_argv;
+#[cfg(test)]
+use elevated::validated_elevated_target;

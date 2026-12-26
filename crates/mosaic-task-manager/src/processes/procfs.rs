@@ -26,6 +26,9 @@ impl ProcessFiles {
     }
 
     pub(super) fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        self.read_limited(name, 64 * 1024)
+    }
+    fn read_limited(&self, name: &str, limit: u64) -> io::Result<Vec<u8>> {
         let file = unix_fs::openat(
             &self.directory,
             name,
@@ -33,7 +36,7 @@ impl ProcessFiles {
             Mode::empty(),
         )?;
         let mut text = Vec::new();
-        File::from(file).take(64 * 1024).read_to_end(&mut text)?;
+        File::from(file).take(limit).read_to_end(&mut text)?;
         Ok(text)
     }
 
@@ -96,6 +99,64 @@ pub fn executable(identity: Identity) -> io::Result<PathBuf> {
     Ok(PathBuf::from(std::ffi::OsStr::from_bytes(link.to_bytes())))
 }
 
+/// No persistent logging. Pin the proc directory, check full identity and every UID,
+/// and use only argv plus the executable path (never environ, CWD, or FD contents).
+pub(crate) fn search_text(id: Identity) -> Option<String> {
+    let files = ProcessFiles::open(id.pid).ok()?;
+    let uid = rustix::process::getuid().as_raw();
+    if uid == 0 || rustix::process::geteuid().as_raw() != uid {
+        return None;
+    }
+    let validate = || {
+        let stat = files.stat().ok()?;
+        if Identity::from(&stat) != id {
+            return None;
+        }
+        let status = files.read("status").ok()?;
+        let status = String::from_utf8_lossy(&status);
+        let mut uids = status_field(&status, "Uid:")?.split_ascii_whitespace();
+        ((0..4).all(|_| uids.next().and_then(|u| u.parse::<u32>().ok()) == Some(uid))
+            && uids.next().is_none())
+        .then_some(())
+    };
+    validate()?;
+    let executable = unix_fs::readlinkat(&files.directory, "exe", Vec::new()).ok();
+    let argv = files.read_limited("cmdline", 4096).ok();
+    let mut result = fold_search(executable.as_ref().map(|s| s.to_bytes()), argv.as_deref())?;
+    // Preserve the original opt-in index's cgroup search without collecting any
+    // of the other detailed properties or opening directories for every row.
+    if let Ok(cgroup) = files.read_limited("cgroup", 1024)
+        && let Some(s) = fold_search(None, Some(&cgroup))
+    {
+        result.push(' ');
+        result.push_str(&s[..s.floor_char_boundary(1024.min(s.len()))]);
+    }
+    validate()?;
+    Some(result)
+}
+fn fold_search(exe: Option<&[u8]>, argv: Option<&[u8]>) -> Option<String> {
+    let mut value = String::new();
+    for (input, limit) in [(exe, 4096), (argv, 4096)] {
+        let Some(input) = input else { continue };
+        if !value.is_empty() {
+            value.push(' ');
+        }
+        // Bound *normalized UTF-8 bytes*, not just the input: case folding may expand.
+        let start = value.len();
+        for ch in String::from_utf8_lossy(&input[..input.len().min(limit)])
+            .chars()
+            .flat_map(char::to_lowercase)
+        {
+            let ch = if ch.is_control() { ' ' } else { ch };
+            if value.len() - start + ch.len_utf8() > limit {
+                break;
+            }
+            value.push(ch);
+        }
+    }
+    (!value.trim().is_empty()).then_some(value)
+}
+
 pub(super) fn disk_bytes(files: &ProcessFiles) -> Option<(u64, u64)> {
     let content = files.read("io").ok()?;
     let io = str::from_utf8(&content).ok()?;
@@ -108,6 +169,34 @@ pub(super) fn disk_bytes(files: &ProcessFiles) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn search_includes_normalized_bounded_path_and_nul_delimited_arguments_only() {
+        assert_eq!(
+            fold_search(Some(b"/Bin/Example"), Some(b"Example\0--Doc\0One")),
+            Some("/bin/example example --doc one".into())
+        );
+        let longer = "İ".repeat(4096);
+        let text = fold_search(Some(longer.as_bytes()), Some(longer.as_bytes())).unwrap();
+        assert!(text.len() <= 8193 && text.is_char_boundary(text.len()));
+        assert_eq!(fold_search(None, Some(b"\0")), None);
+    }
+    #[test]
+    fn reading_only_this_test_process_checks_pid_start_and_ownership() {
+        let pid = std::process::id() as i32;
+        let id = Identity::from(&ProcessFiles::open(pid).unwrap().stat().unwrap());
+        assert!(
+            search_text(Identity {
+                start_time: id.start_time + 1,
+                ..id
+            })
+            .is_none()
+        );
+        if rustix::process::getuid().as_raw() != 0
+            && rustix::process::getuid() == rustix::process::geteuid()
+        {
+            assert!(search_text(id).is_some_and(|v| !v.is_empty()));
+        }
+    }
     const FIXTURE: &str = "processes::procfs::tests::own_descriptor_fixture";
     #[test]
     fn fd_population_matches_an_isolated_process_not_its_fd_table_capacity() {

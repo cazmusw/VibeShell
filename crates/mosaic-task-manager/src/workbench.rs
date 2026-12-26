@@ -123,7 +123,7 @@ impl Workspace {
         prefs: preferences::Prefs,
         interval: &gtk::DropDown,
         compact: &gtk::ToggleButton,
-        refresh: &gtk::Button,
+        controls: &crate::sampling::Controls,
     ) -> Self {
         let title = gtk::Label::builder()
             .xalign(0.)
@@ -277,7 +277,7 @@ impl Workspace {
         let epoch = Rc::new(Cell::new(0u64));
         let epoch2 = epoch.clone();
         let weak = win.downgrade();
-        let refresh2 = refresh.downgrade();
+        let refresh2 = controls.clone();
         clear.connect_clicked(move |_| {
             let Some(win) = weak.upgrade() else { return };
             let epoch = epoch2.clone();
@@ -299,9 +299,7 @@ impl Workspace {
                 q.set_default_button(0);
                 if q.choose_future(Some(&win)).await == Ok(1) {
                     epoch.set(epoch.get().wrapping_add(1));
-                    if let Some(b) = b.upgrade() {
-                        b.emit_clicked();
-                    }
+                    b.changed();
                 }
             });
         });
@@ -577,6 +575,9 @@ impl Workspace {
                 .join("\n");
             self.user_summary.set_text(&summary);
         }
+        self.update_history(history);
+    }
+    pub fn update_history(&self, history: Option<&str>) {
         if let Some(s) = history
             && self.last_history.borrow().as_str() != s
         {

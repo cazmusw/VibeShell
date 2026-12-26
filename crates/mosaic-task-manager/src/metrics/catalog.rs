@@ -2,11 +2,9 @@
 use std::{
     collections::{BTreeMap, HashSet},
     env, fs,
-    io::{self, Read, Write},
-    os::unix::fs::OpenOptionsExt,
+    io::{self, Read},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
     thread,
     time::{Duration, Instant},
 };
@@ -296,6 +294,14 @@ pub(crate) fn service_identity(system: bool, unit: &str) -> io::Result<(i32, Str
 }
 pub fn service_action(system: bool, unit: &str, action: ServiceAction) -> io::Result<()> {
     require_user()?;
+    service_action_using(system, unit, action, command)
+}
+fn service_action_using(
+    system: bool,
+    unit: &str,
+    action: ServiceAction,
+    run: impl FnOnce(&str, &[&str], Duration) -> io::Result<String>,
+) -> io::Result<()> {
     if !valid_service(unit) {
         return Err(invalid("Invalid service name"));
     }
@@ -309,7 +315,7 @@ pub fn service_action(system: bool, unit: &str, action: ServiceAction) -> io::Re
     // Do not use sudo, wrappers or a password prompt in Mosaic. systemctl can
     // request authorization from the user's existing graphical Polkit agent.
     // stdin remains /dev/null; if the session has no agent, return the actual error.
-    command(
+    run(
         "systemctl",
         &[manager(system), "--no-pager", verb, "--", unit],
         Duration::from_secs(45),
@@ -400,17 +406,24 @@ fn entry_value<'a>(content: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 fn small_file(p: &Path) -> io::Result<String> {
-    let meta = fs::metadata(p)?;
+    // Nonblocking open prevents a concurrently substituted FIFO from hanging a worker.
+    let file = fs::File::from(rustix::fs::open(
+        p,
+        rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )?);
+    let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > 262_144 {
         return Err(invalid("Not a regular desktop file within size limit"));
     }
     let mut text = String::new();
-    fs::File::open(p)?.take(262_145).read_to_string(&mut text)?;
+    file.take(262_145).read_to_string(&mut text)?;
     if text.len() > 262_144 {
         return Err(invalid("Desktop file too large"));
     }
     Ok(text)
 }
+
 fn desktops(dirs: &[PathBuf]) -> io::Result<Vec<Autostart>> {
     let mut groups = BTreeMap::<String, Vec<PathBuf>>::new();
     for dir in dirs {
@@ -441,6 +454,11 @@ fn desktops(dirs: &[PathBuf]) -> io::Result<Vec<Autostart>> {
         // Masking via a minimal per-user Hidden=true file is a standard XDG pattern.
         // Fall back to the subscribed desktop metadata for display only, not for launching.
         let lower = if disabled
+            && top == startup_restore::MASK
+            && first.parent() == dirs.first().map(PathBuf::as_path)
+        {
+            startup_restore::original_text(&dirs[0], &id).ok()
+        } else if disabled
             && (entry_value(&top, "Name").is_none() || entry_value(&top, "Exec").is_none())
         {
             paths
@@ -497,17 +515,33 @@ fn desktop_override(source: &str, enabled: bool) -> io::Result<String> {
     let mut main = false;
     let mut found = false;
     let mut written = false;
-    let setting = if enabled {
-        "Hidden=false\n"
+    let default_eol = if source.contains("\r\n") {
+        "\r\n"
     } else {
-        "Hidden=true\n"
+        "\n"
     };
-    for l in source.lines() {
-        let line = l.trim();
+    let setting = if enabled {
+        "Hidden=false"
+    } else {
+        "Hidden=true"
+    };
+    for raw in source.split_inclusive('\n') {
+        let line = raw.trim();
+        let eol = if raw.ends_with("\r\n") {
+            "\r\n"
+        } else if raw.ends_with('\n') {
+            "\n"
+        } else {
+            ""
+        };
         if line.starts_with('[') {
             if main && !written {
+                if !out.ends_with('\n') {
+                    out.push_str(default_eol);
+                }
                 out.push_str(setting);
-                written = true
+                out.push_str(default_eol);
+                written = true;
             }
             main = line == "[Desktop Entry]";
             if main && found {
@@ -518,27 +552,101 @@ fn desktop_override(source: &str, enabled: bool) -> io::Result<String> {
         if main && line.split_once('=').is_some_and(|(k, _)| k == "Hidden") {
             if !written {
                 out.push_str(setting);
-                written = true
+                out.push_str(eol);
+                written = true;
             }
             continue;
         }
-        out.push_str(l);
-        out.push('\n');
+        out.push_str(raw);
     }
     if !found {
         return Err(invalid("Missing Desktop Entry"));
     }
     if !written {
-        out.push_str(setting)
+        if !out.ends_with('\n') {
+            out.push_str(default_eol);
+        }
+        out.push_str(setting);
+        out.push_str(default_eol);
     }
     Ok(out)
+}
+// A pre-existing Hidden=true override may contain local metadata and comments. Fill
+// only missing Desktop Entry keys from the installed original, never replace local
+// content just to obtain a launch command. Existing line endings remain untouched.
+fn restore_launch_fields(local: &str, vendor: &str) -> io::Result<String> {
+    let enabled = desktop_override(local, true)?;
+    fn main_fields(text: &str) -> Vec<(&str, &str)> {
+        let mut main = false;
+        let mut result = Vec::new();
+        for raw in text.lines() {
+            let line = raw.trim();
+            if line.starts_with('[') {
+                if main {
+                    break;
+                }
+                main = line == "[Desktop Entry]";
+            } else if main
+                && !line.starts_with('#')
+                && let Some((key, _)) = line.split_once('=')
+            {
+                result.push((key, line));
+            }
+        }
+        result
+    }
+    let mut existing = main_fields(&enabled)
+        .into_iter()
+        .map(|(key, _)| key.to_owned())
+        .collect::<HashSet<_>>();
+    let eol = if local.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut missing = String::new();
+    for (key, line) in main_fields(vendor) {
+        if existing.insert(key.to_owned()) {
+            missing.push_str(line);
+            missing.push_str(eol);
+        }
+    }
+    let mut offset = 0;
+    let mut main = false;
+    let mut end = enabled.len();
+    for raw in enabled.split_inclusive('\n') {
+        let line = raw.trim();
+        if line.starts_with('[') {
+            if main {
+                end = offset;
+                break;
+            }
+            main = line == "[Desktop Entry]";
+        }
+        offset += raw.len();
+    }
+    let mut joined = enabled[..end].to_owned();
+    if !missing.is_empty() {
+        if !joined.ends_with('\n') {
+            joined.push_str(eol);
+        }
+        joined.push_str(&missing);
+    }
+    joined.push_str(&enabled[end..]);
+    Ok(joined)
 }
 pub fn set_autostart(id: &str, enabled: bool) -> io::Result<()> {
     require_user()?;
     set_in(&config_dirs()?, id, enabled)
 }
+#[path = "startup_restore.rs"]
+mod startup_restore;
 const MANAGED_MASK: &str = "[Desktop Entry]\nHidden=true\nX-Mosaic-ManagedMask=true\n";
 fn set_in(dirs: &[PathBuf], id: &str, enabled: bool) -> io::Result<()> {
+    set_in_with(dirs, id, enabled, || {})
+}
+fn set_in_with(
+    dirs: &[PathBuf],
+    id: &str,
+    enabled: bool,
+    before_mutation: impl FnOnce(),
+) -> io::Result<()> {
     if id.is_empty() || id.contains('/') || !id.ends_with(".desktop") {
         return Err(invalid("Invalid desktop file name"));
     }
@@ -553,16 +661,40 @@ fn set_in(dirs: &[PathBuf], id: &str, enabled: bool) -> io::Result<()> {
         .first()
         .ok_or_else(|| invalid("No user autostart directory"))?;
     let target = dest.join(id);
-    let current = small_file(&record.source)?;
-    // Remove only a file written solely as our mask; never delete a vendor file.
-    if enabled && record.source == target && current == MANAGED_MASK {
-        return fs::remove_file(target);
+    let current = startup_restore::Snapshot::read(
+        &record.source,
+        record
+            .source
+            .parent()
+            .ok_or_else(|| invalid("Missing entry directory"))?,
+    )?;
+    let now_enabled =
+        !entry_value(&current.text, "Hidden").is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    if now_enabled != record.enabled {
+        return Err(io::Error::other("Autostart changed; refresh"));
+    }
+    if record.source == target {
+        if enabled && current.text == startup_restore::MASK {
+            return startup_restore::restore(dest, id, &current, before_mutation);
+        }
+        if !enabled {
+            return startup_restore::mask(dest, id, &current, before_mutation);
+        }
+        if current.is_link() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "This disabled entry is a declarative link. Enable it in the source configuration.",
+            ));
+        }
+        if current.text == MANAGED_MASK {
+            return startup_restore::remove_mask(dest, id, &current, before_mutation);
+        }
     }
     let text = if !enabled && record.source != target {
         MANAGED_MASK.to_owned()
     } else if enabled
-        && entry_value(&current, "Exec").is_none()
-        && entry_value(&current, "DBusActivatable") != Some("true")
+        && entry_value(&current.text, "Exec").is_none()
+        && entry_value(&current.text, "DBusActivatable") != Some("true")
     {
         let lower = dirs
             .iter()
@@ -573,32 +705,15 @@ fn set_in(dirs: &[PathBuf], id: &str, enabled: bool) -> io::Result<()> {
                     || entry_value(s, "DBusActivatable") == Some("true")
             })
             .ok_or_else(|| invalid("The masked entry has no installed launch command"))?;
-        desktop_override(&lower, true)?
+        restore_launch_fields(&current.text, &lower)?
     } else {
-        desktop_override(&current, enabled)?
+        desktop_override(&current.text, enabled)?
     };
-    fs::create_dir_all(dest)?;
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let temp = dest.join(format!(
-        ".mosaic-autostart-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temp)?;
-    let result = (|| {
-        f.write_all(text.as_bytes())?;
-        f.sync_all()?;
-        drop(f);
-        fs::rename(&temp, dest.join(id))
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temp);
+    if record.source == target {
+        startup_restore::replace(dest, id, &current, &text, before_mutation)
+    } else {
+        startup_restore::create(dest, id, &text, before_mutation)
     }
-    result
 }
 #[cfg(test)]
 #[path = "catalog_tests.rs"]

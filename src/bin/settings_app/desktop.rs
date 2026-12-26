@@ -134,19 +134,50 @@ impl Center {
         input.set_halign(gtk::Align::Start);
         input.update_property(&[gtk::accessible::Property::Label(label)]);
         row.append(&input);
+        super::field_preview::numeric(&row, &input, key, self.en.get());
         let b = widgets::button(self.t("Применить", "Apply"));
-        b.set_sensitive(s.is_writable(key));
         row.append(&b);
+        let accepted = Rc::new(std::cell::RefCell::new(input.text().to_string()));
+        let shown = accepted.clone();
+        let button = b.downgrade();
+        super::desktop_watch::observe(self, &s, key, &input, move |s, w| {
+            let writable = s.is_writable(key);
+            w.set_sensitive(writable);
+            if let Some(b) = button.upgrade() {
+                b.set_sensitive(writable);
+            }
+            if !super::desktop_watch::draft(w) || w.text().as_str() == shown.borrow().as_str() {
+                let v = s.value(key);
+                if let Some(n) = v.get::<f64>().or_else(|| v.get::<i32>().map(f64::from)) {
+                    w.set_value(n);
+                    shown.replace(w.text().to_string());
+                    super::desktop_watch::clean(w);
+                }
+            }
+        });
         let weak = Rc::downgrade(self);
         b.connect_clicked(move |_| {
             if let Some(c) = weak.upgrade() {
+                input.update();
                 let r = if variant.get::<f64>().is_some() {
                     s.set_double(key, input.value())
                 } else {
                     s.set_int(key, input.value_as_int())
                 };
                 match r {
-                    Ok(()) => c.status(c.t("Сохранено.", "Saved.")),
+                    Ok(()) => {
+                        super::desktop_watch::reflection(&c, || {
+                            let v = s.value(key);
+                            if let Some(n) =
+                                v.get::<f64>().or_else(|| v.get::<i32>().map(f64::from))
+                            {
+                                input.set_value(n);
+                            }
+                            accepted.replace(input.text().to_string());
+                            super::desktop_watch::clean(&input);
+                        });
+                        c.status(c.t("Сохранено.", "Saved."));
+                    }
                     Err(e) => c.status(&e.to_string()),
                 }
             }
@@ -180,6 +211,10 @@ impl Center {
             "wallpaper" => self.route_link("wallpaper-performance"),
             "wallpaper-performance" => self.wallpaper_stats(),
             "effects" => {
+                self.items.append(&widgets::text(t(
+                    "Тема Mosaic настраивает собственные поверхности приложений. Размытие фона и тени окон задаёт композитор; ниже доступен его редактор, если он установлен.",
+                    "The Mosaic theme controls application surfaces. Window shadows and backdrop blur belong to the compositor; its editor is available below when installed."
+                ), "mosaic-muted"));
                 self.route_link("theme");
                 self.route_link("motion");
                 self.desktop_panel(
@@ -192,6 +227,10 @@ impl Center {
                 );
             }
             "multitasking" => {
+                self.items.append(&widgets::text(t(
+                    "Открытие, закрытие, разворачивание, привязка и фокус окон зависят от оконного менеджера. Mosaic не получает отсюда их эффект и длительность; пробное окно не будет выдавать произвольную анимацию за действующую.",
+                    "Opening, closing, maximizing, snapping and focusing windows belong to the window manager. Its effects and durations are not exposed here, so no substitute animation is shown."
+                ), "mosaic-muted"));
                 self.report_action(
                     t("Открытые окна Mosaic", "Mosaic window list"),
                     "shellctl",
@@ -412,13 +451,31 @@ impl Center {
             self.t("Режим прокси", "Proxy mode"),
         )]);
         row.append(&d);
+        super::desktop_watch::observe(self, &s, key, &d, move |s, d| {
+            d.set_sensitive(s.is_writable(key));
+            d.set_selected(
+                vals.iter()
+                    .position(|v| *v == s.string(key))
+                    .map_or(gtk::INVALID_LIST_POSITION, |i| i as u32),
+            );
+        });
         let weak = Rc::downgrade(self);
         d.connect_selected_notify(move |d| {
+            let Some(c) = weak.upgrade() else { return };
+            if c.syncing.get() {
+                return;
+            }
             if let Some(&v) = vals.get(d.selected() as usize)
                 && let Err(e) = s.set_string(key, v)
-                && let Some(s) = weak.upgrade()
             {
-                s.status(&e.to_string());
+                super::desktop_watch::reflection(&c, || {
+                    d.set_selected(
+                        vals.iter()
+                            .position(|v| *v == s.string(key))
+                            .map_or(gtk::INVALID_LIST_POSITION, |i| i as u32),
+                    )
+                });
+                c.status(&e.to_string());
             }
         });
     }

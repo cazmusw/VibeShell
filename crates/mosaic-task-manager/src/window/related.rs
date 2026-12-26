@@ -16,6 +16,8 @@ pub fn install(
     work: &Workspace,
     search: &gtk::SearchEntry,
     table: &Table,
+    mine: &gtk::CheckButton,
+    filters: &gtk::DropDown,
 ) {
     let owner = window.downgrade();
     let box_ = search.downgrade();
@@ -38,12 +40,20 @@ pub fn install(
     window.add_action(&action);
     let owner = window.downgrade();
     let box_ = search.downgrade();
+    let process_mine = mine.downgrade();
+    let process_filters = filters.downgrade();
     let action = gio::SimpleAction::new("related-processes", Some(glib::VariantTy::STRING));
     action.connect_activate(move |_, v| {
         if let (Some(q), Some(w), Some(s)) =
             (v.and_then(|v| v.str()), owner.upgrade(), box_.upgrade())
         {
             page(&w, "details");
+            if let Some(m) = process_mine.upgrade() {
+                m.set_active(false);
+            }
+            if let Some(f) = process_filters.upgrade() {
+                f.set_selected(0);
+            }
             s.set_text(q);
             s.grab_focus();
         }
@@ -52,6 +62,8 @@ pub fn install(
     let owner = window.downgrade();
     let box_ = search.downgrade();
     let tab = table.clone();
+    let process_mine = mine.downgrade();
+    let process_filters = filters.downgrade();
     let action = gio::SimpleAction::new(
         "service-main",
         Some(&<(bool, String)>::static_variant_type()),
@@ -63,6 +75,8 @@ pub fn install(
         let owner = owner.clone();
         let box_ = box_.clone();
         let table = tab.clone();
+        let process_mine = process_mine.clone();
+        let process_filters = process_filters.clone();
         let rows = tab.snapshot();
         glib::spawn_future_local(async move {
             let result =
@@ -73,6 +87,12 @@ pub fn install(
             match result {
                 Ok(Ok(id)) => {
                     page(&w, "details");
+                    if let Some(m) = process_mine.upgrade() {
+                        m.set_active(false);
+                    }
+                    if let Some(f) = process_filters.upgrade() {
+                        f.set_selected(0);
+                    }
                     s.set_text(&format!("pid:{}", id.pid));
                     if !table.pin_process(id) {
                         show_text(

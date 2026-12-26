@@ -1,5 +1,6 @@
 //! Shared navigation contract for shell entry points and the native Settings application.
 mod format;
+pub(crate) mod level_preview;
 use crate::settings::PanelItem;
 pub(crate) use format::device_format;
 use gtk::prelude::*;
@@ -74,11 +75,13 @@ pub fn page(id: &str) -> Option<DevicePage> {
         "audio" => {
             let p = crate::audio_ui::AudioPane::new();
             widget.append(p.widget());
+            widget.append(&p.level_preview());
             Box::new(p)
         }
         "brightness" => {
             let p = crate::brightness_ui::BrightnessPane::new();
             widget.append(&p.widget);
+            widget.append(&p.level_preview());
             Box::new(p)
         }
         "media" => {

@@ -73,7 +73,7 @@ pub(super) fn install(ch: &Charts) {
             label.set_visible(true);
         }
         g.update_property(&[gtk::accessible::Property::Description(&text)]);
-        g.set_tooltip_text(Some(&text));
+        g.trigger_tooltip_query();
         g.announce(&text, gtk::AccessibleAnnouncementPriority::Medium);
         gtk::glib::Propagation::Stop
     });

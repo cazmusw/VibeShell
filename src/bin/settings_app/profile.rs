@@ -190,7 +190,7 @@ impl Center {
         self.nixos_panel.borrow_mut().get_or_insert_with(|| {
             let panel = super::panel(self);
             panel.set_visible(false);
-            self.items.append(&panel);
+            self.items.for_route("nixos").append(&panel);
             panel
         });
         let Some(editor) = self.nixos_editor.borrow().upgrade() else {
@@ -233,13 +233,16 @@ impl Center {
             let name = tr(option.ru, option.en);
             if option.key == "i18n.defaultLocale" {
                 body.append(&widgets::text(name, "heading"));
-                body.append(&option.languages(master));
+                let languages = option.languages(master);
+                languages.set_widget_name(option.key);
+                body.append(&languages);
                 continue;
             }
             let title = widgets::text(name, "");
             title.set_hexpand(true);
             row.append(&title);
             let choice = option.dropdown();
+            choice.set_widget_name(option.key);
             master
                 .bind_property("model", &choice, "model")
                 .sync_create()
@@ -646,6 +649,11 @@ impl Editor {
             s.sync();
         });
     }
+}
+
+pub(crate) fn searchable_options()
+-> impl Iterator<Item = (&'static str, &'static str, &'static str, &'static str)> {
+    OPTIONS.iter().map(|o| (o.page(), o.key, o.ru, o.en))
 }
 
 #[cfg(test)]

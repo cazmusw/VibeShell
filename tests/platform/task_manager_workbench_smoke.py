@@ -76,7 +76,18 @@ wtype=lookup_tool('wtype','*-wtype-*/bin/wtype')
 
 bwrap = shutil.which('bwrap')
 assert bwrap, 'bubblewrap is required; do not run without PID isolation'
-sandbox = [bwrap, '--die-with-parent', '--unshare-pid', '--unshare-net', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--bind', str(root), str(root), '--']
+# Do not expose the real home, processes, system bus, network, or mutable system configuration.
+sandbox = [bwrap, '--die-with-parent', '--unshare-pid', '--unshare-net',
+    '--ro-bind', '/nix/store', '/nix/store', '--ro-bind', str(base.parent), str(base.parent),
+    '--proc','/proc','--dev','/dev','--dir','/etc','--ro-bind-try','/etc/fonts','/etc/fonts',
+    '--tmpfs','/tmp','--bind',str(root),str(root)]
+(root/'passwd').write_text(f'fixture:x:{os.getuid()}:{os.getgid()}:Fixture:{root}/home:/bin/false\n')
+(root/'group').write_text(f'fixture:x:{os.getgid()}:\n')
+sandbox += ['--ro-bind',str(root/'passwd'),'/etc/passwd','--ro-bind',str(root/'group'),'/etc/group']
+for executable in [bin, *[Path(x).resolve(strict=True) for x in sys.argv[4:6] if x != '-']]:
+    if not executable.is_relative_to('/nix/store'):
+        sandbox.extend(['--ro-bind',str(executable),str(executable)])
+sandbox.append('--')
 try:
     launch([base / 'dbus-daemon', '--nofork', '--config-file=' + str(root / 'private.conf')], 'dbus')
     wait(lambda: (root / 'runtime/session-bus').is_socket())
@@ -131,6 +142,10 @@ try:
         p = call([*sandbox, bin, '--page', k])
         assert p.returncode == 0, (k, p.stderr[-800:])
         wait(lambda: k in describe(path).stdout)
+        if k in ('processes', 'details'):
+            time.sleep(.35)
+            image=root/(k+'.png')
+            assert call([base/'grim','-o','HEADLESS-1',image]).returncode==0 and image.stat().st_size>5000
     # New navigation is exposed as read-only window actions.
     def invoke(action, argv="[]"):
         result=call([base/'gdbus','call','--session','--dest','org.mosaic.TaskManager',

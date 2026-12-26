@@ -114,48 +114,98 @@ pub(super) fn inventory(o: &mut Telemetry) {
         }
     }
 }
-pub(super) fn sample(o: &mut Telemetry, d: &mut Delta, secs: f64) {
+pub(super) fn sample(o: &mut Telemetry, d: &mut Delta, sources: &mut source_generation::Tracker) {
+    sample_from(o, d, sources, Path::new("/proc"), Path::new("/sys"), |_| {
+        Instant::now()
+    });
+}
+fn sample_from(
+    o: &mut Telemetry,
+    d: &mut Delta,
+    sources: &mut source_generation::Tracker,
+    proc_root: &Path,
+    sys_root: &Path,
+    mut clock: impl FnMut(&Path) -> Instant,
+) {
     // Powercap reports accumulated microjoules, not instantaneous watts. Baseline,
     // permission failures and wraps have no reported power until the next valid delta.
-    for package in entries("/sys/class/powercap") {
+    for package in entries(sys_root.join("class/powercap")) {
         if !package.join("energy_uj").is_file() {
             continue;
         }
         let id = name(&package);
+        let source = sources.begin(&package, false);
         let Some(energy) = number(package.join("energy_uj")) else {
             continue;
         };
+        let at = clock(&package.join("energy_uj"));
         let label = read(package.join("name")).unwrap_or_else(|| id.clone());
-        let power = d
-            .rate(&format!("power:energy:{id}"), Some(energy), secs)
+        let generation = source.and_then(|ticket| sources.finish(ticket));
+        let power = generation
+            .as_ref()
+            .and_then(|g| d.rate(&format!("power:energy:{id}@{g}"), Some(energy), at))
             .map(|v| v / 1e6);
-        o.gauge(
+        o.gauge_generation(
             format!("power:rapl:{id}"),
             format!("{label} power"),
             "W",
             power,
+            generation,
         );
     }
-    if let Some(lines) = read("/proc/net/dev") {
+    // bracketing the single /proc/net/dev read with sysfs interface generation
+    // checks prevents a hotplug/rename from seeding a new device with old counters.
+    let mut before: BTreeMap<_, _> = entries(sys_root.join("class/net"))
+        .into_iter()
+        .map(|p| {
+            (
+                name(&p),
+                (
+                    number(p.join("ifindex")).filter(|v| *v > 0),
+                    p.join("device").exists(),
+                ),
+            )
+        })
+        .collect();
+    if let Some(lines) = read(proc_root.join("net/dev")) {
+        let observed_at = clock(&proc_root.join("net/dev"));
         for l in lines.lines() {
             let Some((id, v)) = l.trim().split_once(':') else {
                 continue;
             };
             let id = id.trim();
+            let p = sys_root.join("class/net").join(id);
+            let (generation, was_physical) = before.remove(id).unwrap_or_default();
+            let physical = was_physical || p.join("device").exists();
+            let stable = generation.filter(|g| number(p.join("ifindex")) == Some(*g));
             let f: Vec<_> = v.split_whitespace().map(str::parse::<u64>).collect();
             if f.len() < 16 {
+                if physical {
+                    o.physical_links.push(None, None);
+                }
                 continue;
             }
             let n = |i: usize| f[i].as_ref().ok().copied();
-            for (i, key, label) in [(0, "rx", "receive"), (8, "tx", "send")] {
+            let counter_id = stable.map(|generation| format!("network:{id}@{generation}"));
+            let source = stable.map(|generation| format!("ifindex:{generation}"));
+            let mut observed = [None; 2];
+            for (slot, (i, key, label)) in [(0, "rx", "receive"), (8, "tx", "send")]
+                .into_iter()
+                .enumerate()
+            {
                 let tag = format!("network:{id}:{key}");
-                let val = d.rate(&tag, n(i), secs);
-                o.gauge(tag, format!("{id} {label}"), "B/s", val);
-                if let Some(v) = n(i) {
+                let val = counter_id.as_ref().and_then(|counter_id| {
+                    d.rate(&format!("{counter_id}:{key}"), n(i), observed_at)
+                });
+                observed[slot] = val;
+                o.gauge_generation(tag, format!("{id} {label}"), "B/s", val, source.clone());
+                if let Some(v) = n(i).filter(|_| stable.is_some()) {
                     o.detail("network", format!("{id} total {label}"), bytes(v))
                 }
             }
-            let p = Path::new("/sys/class/net").join(id);
+            if physical {
+                o.physical_links.push(observed[0], observed[1]);
+            }
             if let Some(v) = read(p.join("operstate")) {
                 o.detail("network", format!("{id} state"), v)
             }
@@ -168,13 +218,16 @@ pub(super) fn sample(o: &mut Telemetry, d: &mut Delta, secs: f64) {
                 (10, "TX errors"),
                 (11, "TX dropped"),
             ] {
-                if let Some(v) = n(i) {
+                if let Some(v) = n(i).filter(|_| stable.is_some()) {
                     o.detail("network", format!("{id} {s}"), v.to_string());
                 }
             }
         }
     }
-    if let Some(lines) = read("/proc/net/wireless") {
+    if before.values().any(|(_, physical)| *physical) {
+        o.physical_links.push(None, None);
+    }
+    if let Some(lines) = read(proc_root.join("net/wireless")) {
         for l in lines.lines() {
             if let Some((id, raw)) = l.split_once(':')
                 && let Some(v) = raw
@@ -196,7 +249,7 @@ pub(super) fn sample(o: &mut Telemetry, d: &mut Delta, secs: f64) {
             }
         }
     }
-    for dev in entries("/sys/block") {
+    for dev in entries(sys_root.join("block")) {
         let id = name(&dev);
         if id.starts_with("zram") {
             if let Some(text) = read(dev.join("mm_stat")) {
@@ -223,34 +276,63 @@ pub(super) fn sample(o: &mut Telemetry, d: &mut Delta, secs: f64) {
         if !disk(&dev) {
             continue;
         }
+        // diskseq distinguishes hotplug even when the new disk has the same
+        // visible name and larger counters; lack of diskseq means no safe rate.
+        let generation = number(dev.join("diskseq")).filter(|v| *v > 0);
         let Some(stats) = read(dev.join("stat")) else {
+            o.physical_disks.push(None, None);
             continue;
         };
+        let observed_at = clock(&dev.join("stat"));
+        let stable = generation.filter(|g| number(dev.join("diskseq")) == Some(*g));
         let n: Vec<_> = stats
             .split_whitespace()
             .take(11)
             .map(str::parse::<u64>)
             .collect();
         if n.len() < 11 {
+            o.physical_disks.push(None, None);
             continue;
         }
+        let counter_id = stable.map(|generation| format!("storage:{id}@{generation}"));
+        let source = stable.map(|generation| format!("diskseq:{generation}"));
         let number = |i: usize| n[i].as_ref().ok().copied();
-        for (idx, id_end, label) in [(2, "read", "read"), (6, "write", "write")] {
+        let mut observed = [None; 2];
+        for (slot, (idx, id_end, label)) in [(2, "read", "read"), (6, "write", "write")]
+            .into_iter()
+            .enumerate()
+        {
             let key = format!("storage:{id}:{id_end}");
-            let rate = d.rate(&key, number(idx).and_then(|v| v.checked_mul(512)), secs);
-            o.gauge(key, format!("{id} {label}"), "B/s", rate)
+            let rate = counter_id.as_ref().and_then(|counter_id| {
+                d.rate(
+                    &format!("{counter_id}:{id_end}"),
+                    number(idx).and_then(|v| v.checked_mul(512)),
+                    observed_at,
+                )
+            });
+            observed[slot] = rate;
+            o.gauge_generation(key, format!("{id} {label}"), "B/s", rate, source.clone())
         }
+        o.physical_disks.push(observed[0], observed[1]);
         let ops = number(0).zip(number(4)).and_then(|(a, b)| a.checked_add(b));
-        let op_delta = d.counter(&format!("storage:{id}:ops"), ops);
-        o.gauge(
+        let op_rate = counter_id
+            .as_ref()
+            .and_then(|counter_id| d.rate(&format!("{counter_id}:iops"), ops, observed_at));
+        let op_delta = counter_id
+            .as_ref()
+            .and_then(|counter_id| d.counter(&format!("{counter_id}:ops"), ops, observed_at));
+        o.gauge_generation(
             format!("storage:{id}:iops"),
             format!("{id} IOPS"),
             "IOPS",
-            op_delta.filter(|_| secs > 0.).map(|v| v as f64 / secs),
+            op_rate,
+            source.clone(),
         );
         let times = number(3).zip(number(7)).and_then(|(a, b)| a.checked_add(b));
-        let time_delta = d.counter(&format!("storage:{id}:ticks"), times);
-        o.gauge(
+        let time_delta = counter_id
+            .as_ref()
+            .and_then(|counter_id| d.counter(&format!("{counter_id}:ticks"), times, observed_at));
+        o.gauge_generation(
             format!("storage:{id}:await"),
             format!("{id} mean I/O time"),
             "ms",
@@ -258,15 +340,265 @@ pub(super) fn sample(o: &mut Telemetry, d: &mut Delta, secs: f64) {
                 .zip(time_delta)
                 .filter(|(ops, _)| *ops > 0)
                 .map(|(ops, ms)| ms as f64 / ops as f64),
+            source.clone(),
         );
-        let busy = d
-            .rate(&format!("storage:{id}:active"), number(9), secs)
+        let busy = counter_id
+            .as_ref()
+            .and_then(|counter_id| d.rate(&format!("{counter_id}:active"), number(9), observed_at))
             .map(|ms| (ms / 10.).min(100.));
-        o.gauge(
+        o.gauge_generation(
             format!("storage:{id}:busy"),
             format!("{id} active time"),
             "%",
             busy,
+            source,
         );
+    }
+}
+
+#[cfg(test)]
+mod fixture_tests {
+    use super::*;
+    struct Fixture(PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn rates_use_observation_times_and_never_a_frame_start_before_slow_inventory() {
+        let base = std::env::temp_dir().join(format!(
+            "mosaic-observed-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&base).unwrap();
+        let root = Fixture(base);
+        let p = root.0.join("proc");
+        let s = root.0.join("sys");
+        fs::create_dir_all(p.join("net")).unwrap();
+        fs::create_dir_all(s.join("class/net/ether/device")).unwrap();
+        fs::write(s.join("class/net/ether/ifindex"), "7").unwrap();
+        let mut d = Delta::default();
+        let mut sources = source_generation::Tracker::default();
+        let start = Instant::now();
+        for (frame_ms, observed_ms, bytes) in [
+            (0, 0, 0),
+            (500, 500, 50),
+            (1000, 3000, 300),
+            (3500, 3500, 350),
+        ] {
+            let line = format!("{bytes} 0 0 0 0 0 0 0 {bytes} 0 0 0 0 0 0 0");
+            fs::write(p.join("net/dev"), format!("ether: {line}\n")).unwrap();
+            let mut out = Telemetry::default();
+            sample_from(&mut out, &mut d, &mut sources, &p, &s, |_| {
+                start + Duration::from_millis(observed_ms)
+            });
+            d.advance();
+            sources.advance();
+            assert_eq!(
+                out.physical_links.value(),
+                (observed_ms > 0).then_some((100, 100)),
+                "frame started at {frame_ms}ms, counter sampled at {observed_ms}ms"
+            );
+        }
+    }
+    #[test]
+    fn changed_or_missing_generation_cannot_establish_a_comparable_baseline() {
+        let base = std::env::temp_dir().join(format!(
+            "mosaic-replaced-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&base).unwrap();
+        let root = Fixture(base);
+        let p = root.0.join("proc");
+        let s = root.0.join("sys");
+        fs::create_dir_all(p.join("net")).unwrap();
+        fs::create_dir_all(s.join("class/net/ether/device")).unwrap();
+        fs::create_dir_all(s.join("block/ssd/device")).unwrap();
+        let n = s.join("class/net/ether/ifindex");
+        let k = s.join("block/ssd/diskseq");
+        let mut d = Delta::default();
+        let mut sources = source_generation::Tracker::default();
+        let start = Instant::now();
+        let mut sample = |step: u64, generation: Option<u64>, replace: bool| {
+            let write_gen = |g: &Path, generation: Option<u64>| {
+                if let Some(v) = generation {
+                    fs::write(g, v.to_string()).unwrap();
+                } else {
+                    let _ = fs::remove_file(g);
+                }
+            };
+            write_gen(&n, generation);
+            write_gen(&k, generation);
+            let sectors = 100 + step * 20;
+            let bytes = 200 + step * 30;
+            fs::write(
+                s.join("block/ssd/stat"),
+                format!("2 0 {sectors} 0 3 0 {sectors} 0 0 20 0"),
+            )
+            .unwrap();
+            let line = format!("{bytes} 0 0 0 0 0 0 0 {bytes} 0 0 0 0 0 0 0");
+            fs::write(p.join("net/dev"), format!("ether: {line}\n")).unwrap();
+            let mut out = Telemetry::default();
+            sample_from(&mut out, &mut d, &mut sources, &p, &s, |file| {
+                // Simulate identity replacement immediately after reading counters.
+                if replace {
+                    if file.ends_with("net/dev") {
+                        write_gen(&n, Some(2));
+                    }
+                    if file.ends_with("ssd/stat") {
+                        write_gen(&k, Some(2));
+                    }
+                }
+                start + Duration::from_secs(step)
+            });
+            d.advance();
+            sources.advance();
+            (out.physical_links.value(), out.physical_disks.value())
+        };
+        assert_eq!(sample(0, Some(1), false), (None, None));
+        assert_eq!(
+            sample(1, Some(1), false),
+            (Some((30, 30)), Some((10240, 10240)))
+        );
+        assert_eq!(sample(2, Some(1), true), (None, None));
+        assert_eq!(
+            sample(3, Some(2), false),
+            (None, None),
+            "unstable frame cannot seed new generation"
+        );
+        assert_eq!(
+            sample(4, Some(2), false),
+            (Some((30, 30)), Some((10240, 10240)))
+        );
+        assert_eq!(sample(5, None, false), (None, None));
+        assert_eq!(
+            sample(6, None, false),
+            (None, None),
+            "missing id must not use a name-only baseline"
+        );
+    }
+    #[test]
+    fn physical_sums_share_observations_and_exclude_stacked_networks_partitions_and_resets() {
+        use std::{
+            os::unix::fs::DirBuilderExt,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+        let base = std::env::temp_dir().join(format!(
+            "mosaic-device-sample-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::DirBuilder::new().mode(0o700).create(&base).unwrap();
+        let root = Fixture(base);
+        let p = root.0.join("proc");
+        let s = root.0.join("sys");
+        fs::create_dir_all(p.join("net")).unwrap();
+        for path in [
+            "block/ssd/device",
+            "block/ssd1/device",
+            "class/net/ether/device",
+            "class/net/bridge",
+        ] {
+            fs::create_dir_all(s.join(path)).unwrap();
+        }
+        fs::write(s.join("block/ssd1/partition"), "1").unwrap();
+        let put = |read: u64, write: u64, rx: u64, tx: u64| {
+            let stat = format!("2 0 {read} 0 3 0 {write} 0 0 20 0\n");
+            fs::write(s.join("block/ssd/stat"), &stat).unwrap();
+            fs::write(s.join("block/ssd1/stat"), &stat).unwrap();
+            let line = format!("{rx} 0 0 0 0 0 0 0 {tx} 0 0 0 0 0 0 0");
+            fs::write(
+                p.join("net/dev"),
+                format!("ether: {line}\nbridge: {line}\n"),
+            )
+            .unwrap();
+        };
+        let mut d = Delta::default();
+        let mut sources = source_generation::Tracker::default();
+        let mut step = 0;
+        let start = Instant::now();
+        let mut go = || {
+            let at = start + Duration::from_secs(step * 2);
+            step += 1;
+            let mut o = Telemetry::default();
+            sample_from(&mut o, &mut d, &mut sources, &p, &s, |_| at);
+            d.advance();
+            sources.advance();
+            o
+        };
+        fs::write(s.join("class/net/ether/ifindex"), "7").unwrap();
+        fs::write(s.join("class/net/bridge/ifindex"), "8").unwrap();
+        fs::write(s.join("block/ssd/diskseq"), "3").unwrap();
+        put(100, 50, 200, 40);
+        let first = go();
+        assert_eq!(first.physical_disks.value(), None);
+        assert_eq!(first.physical_links.value(), None);
+        put(104, 56, 260, 50);
+        let second = go();
+        let source = |t: &Telemetry, id: &str| {
+            t.series
+                .iter()
+                .find(|s| s.id == id)
+                .and_then(|s| s.generation.clone())
+        };
+        assert_eq!(source(&first, "network:ether:rx"), Some("ifindex:7".into()));
+        assert_eq!(
+            source(&second, "network:ether:rx"),
+            Some("ifindex:7".into())
+        );
+        assert_eq!(
+            source(&second, "storage:ssd:read"),
+            Some("diskseq:3".into())
+        );
+        assert_eq!(second.physical_disks.value(), Some((1024, 1536)));
+        assert_eq!(second.physical_links.value(), Some((30, 5)));
+        assert_eq!(
+            second
+                .series
+                .iter()
+                .find(|s| s.id == "network:bridge:rx")
+                .unwrap()
+                .value,
+            Some(30.)
+        );
+        assert!(!second.series.iter().any(|s| s.id == "storage:ssd1:read"));
+        // A newly attached device may reuse the same name with *larger* counters.
+        fs::write(s.join("class/net/ether/ifindex"), "9").unwrap();
+        fs::write(s.join("block/ssd/diskseq"), "7").unwrap();
+        put(408, 60, 9000, 700);
+        let swapped = go();
+        assert_eq!(
+            source(&swapped, "storage:ssd:read"),
+            Some("diskseq:7".into())
+        );
+        assert_eq!(
+            source(&swapped, "network:ether:rx"),
+            Some("ifindex:9".into())
+        );
+        assert_eq!(swapped.physical_disks.value(), None, "new disk generation");
+        assert_eq!(swapped.physical_links.value(), None, "new link generation");
+        put(102, 58, 1, 55);
+        let reset = go();
+        assert_eq!(reset.physical_disks.value(), None);
+        assert_eq!(reset.physical_links.value(), None);
+        put(102, 58, 1, 55);
+        fs::create_dir_all(s.join("block/plugged/device")).unwrap();
+        assert_eq!(go().physical_disks.value(), None);
+        fs::write(s.join("block/plugged/diskseq"), "9").unwrap();
+        fs::write(s.join("block/plugged/stat"), "0 0 0 0 0 0 0 0 0 0 0").unwrap();
+        assert_eq!(go().physical_disks.value(), None);
+        assert_eq!(go().physical_disks.value(), Some((0, 0)));
     }
 }

@@ -40,3 +40,57 @@ fn manual_and_fast_refresh_are_distinct() {
     assert_eq!(interval(99), None);
     assert_eq!(interval(4), Some(5000));
 }
+#[test]
+fn past_viewport_excludes_unrevealed_samples() {
+    let mut h = SeriesHistory::default();
+    for ms in [100, 200, 300] {
+        h.push(ms, Some(ms as f64));
+    }
+    assert_eq!(
+        h.recent(250, 200).map(|p| p.0).collect::<Vec<_>>(),
+        vec![100, 200]
+    );
+}
+
+#[test]
+fn neighboring_peaks_share_the_same_readable_scale() {
+    let a = limits(0., 106., "B/s", None);
+    let b = limits(0., 111., "B/s", None);
+    assert_eq!(a, b);
+    assert!(a.1 >= 111.);
+}
+#[test]
+fn raw_90_minute_fixture_has_a_bounded_two_word_sample_store() {
+    let mut channels: Vec<_> = (0..64).map(|_| SeriesHistory::default()).collect();
+    let start = std::time::Instant::now();
+    for frame in 0..21_600u64 {
+        for (i, c) in channels.iter_mut().enumerate() {
+            c.push(
+                frame * 250,
+                if i == 3 && frame % 5 == 0 {
+                    None
+                } else {
+                    Some((frame % 100) as f64)
+                },
+            );
+        }
+    }
+    let bytes = channels
+        .iter()
+        .map(|h| h.0.capacity() * std::mem::size_of_val(h.0.front().unwrap()))
+        .sum::<usize>();
+    assert_eq!(channels[0].recent(21_599 * 250, 3_600_000).count(), 14_401);
+    assert!(
+        channels[3]
+            .recent(21_599 * 250, 3_600_000)
+            .any(|p| p.1.is_none())
+    );
+    assert!(
+        bytes <= 64 * 16 * 16_384,
+        "raw rings allocated {bytes} bytes"
+    );
+    println!(
+        "64 channels × 21,600 raw timestamps (90 min simulated), ring capacity {bytes} bytes, ingest {:?}",
+        start.elapsed()
+    );
+}

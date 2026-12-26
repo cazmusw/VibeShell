@@ -28,8 +28,32 @@ fn move_to(v: &gtk::ColumnView, c: &gtk::ColumnViewColumn, p: usize) {
         v.insert_column(p as u32, c);
     }
 }
+thread_local! {static SAVED:RefCell<String>=const{RefCell::new(String::new())};}
+pub(super) fn preload() {
+    let mut s = String::new();
+    if let Ok(f) = fs::File::open(path())
+        && f.take(8192).read_to_string(&mut s).is_ok()
+    {
+        SAVED.with(|v| *v.borrow_mut() = s);
+    }
+}
 fn contents(v: &gtk::ColumnView) -> String {
-    cols(v)
+    let order = v
+        .sorter()
+        .and_downcast::<gtk::ColumnViewSorter>()
+        .and_then(|s| {
+            Some(format!(
+                "sort\t{}\t{}\n",
+                s.primary_sort_column()?.id()?,
+                if s.primary_sort_order() == gtk::SortType::Descending {
+                    "desc"
+                } else {
+                    "asc"
+                }
+            ))
+        })
+        .unwrap_or_default();
+    let mut result: String = cols(v)
         .into_iter()
         .filter_map(|c| {
             Some(format!(
@@ -39,7 +63,9 @@ fn contents(v: &gtk::ColumnView) -> String {
                 c.fixed_width()
             ))
         })
-        .collect()
+        .collect();
+    result.push_str(&order);
+    result
 }
 fn save(text: String) -> std::io::Result<()> {
     let path = path();
@@ -68,31 +94,54 @@ fn save(text: String) -> std::io::Result<()> {
     result
 }
 pub(super) fn install(view: &gtk::ColumnView) {
-    let mut s = String::new();
-    if let Ok(f) = fs::File::open(path())
-        && f.take(8192).read_to_string(&mut s).is_ok()
+    let s = SAVED.with(|v| v.borrow().clone());
     {
         let all = cols(view);
         for (i, item) in state::parse(&s).iter().enumerate() {
             if let Some(c) = all.iter().find(|c| c.id().as_deref() == Some(&item.id)) {
                 c.set_visible(item.enabled);
-                c.set_fixed_width(item.width);
+                c.set_fixed_width(if item.width < 0 {
+                    super::columns::fit_width(view, c)
+                } else {
+                    item.width
+                });
                 move_to(view, c, i);
             }
         }
     }
+    if let Some((id, desc)) = state::sort(&s)
+        && let Some(c) = cols(view)
+            .into_iter()
+            .find(|c| c.id().as_deref() == Some(id))
+    {
+        view.sort_by_column(
+            Some(&c),
+            if desc {
+                gtk::SortType::Descending
+            } else {
+                gtk::SortType::Ascending
+            },
+        );
+    }
     // One writer serializes small snapshots. Debounce drag-resize and coalesce bursts.
     let pending: Rc<RefCell<Option<glib::SourceId>>> = Default::default();
     let (wake, requests) = async_channel::bounded::<()>(1);
-    let latest: Rc<RefCell<Option<String>>> = Default::default();
+    type WriteRequest = (String, Option<gio::ApplicationHoldGuard>);
+    let latest: Rc<RefCell<Option<WriteRequest>>> = Default::default();
     let target = view.downgrade();
     let pending_save = latest.clone();
     glib::spawn_future_local(async move {
         while requests.recv().await.is_ok() {
             let text = pending_save.borrow_mut().take();
-            let Some(text) = text else {
+            let Some((text, _keep_alive)) = text else {
                 continue;
             };
+            let _guard = target
+                .upgrade()
+                .and_then(|v| v.root())
+                .and_downcast::<gtk::ApplicationWindow>()
+                .and_then(|w| w.application())
+                .map(|a| a.hold());
             let result = gio::spawn_blocking(move || save(text)).await;
             if let Ok(Err(err)) = result
                 && let Some(w) = target
@@ -111,6 +160,40 @@ pub(super) fn install(view: &gtk::ColumnView) {
             }
         }
     });
+    // Flush an unfinished drag/sort on close through the SAME writer. Never race
+    // an older async rename or block GTK waiting for disk I/O.
+    let p = pending.clone();
+    let last = latest.clone();
+    let notify = wake.clone();
+    let attached = std::cell::Cell::new(false);
+    view.connect_realize(move |v| {
+        if attached.get() {
+            return;
+        }
+        let Some(win) = v.root().and_downcast::<gtk::ApplicationWindow>() else {
+            return;
+        };
+        attached.set(true);
+        let p = p.clone();
+        let last = last.clone();
+        let notify = notify.clone();
+        let target = v.downgrade();
+        win.connect_close_request(move |win| {
+            if let Some(view) = target.upgrade() {
+                if let Some(id) = p.borrow_mut().take() {
+                    id.remove();
+                }
+                let text = contents(&view);
+                let changed = SAVED.with(|v| *v.borrow() != text);
+                if changed || last.borrow().is_some() {
+                    SAVED.with(|v| v.borrow_mut().clone_from(&text));
+                    *last.borrow_mut() = Some((text, win.application().map(|a| a.hold())));
+                    let _ = notify.try_send(());
+                }
+            }
+            glib::Propagation::Proceed
+        });
+    });
     let target = view.downgrade();
     let later = Rc::new(move || {
         if let Some(id) = pending.borrow_mut().take() {
@@ -123,7 +206,9 @@ pub(super) fn install(view: &gtk::ColumnView) {
         let id = glib::timeout_add_local_once(std::time::Duration::from_millis(180), move || {
             pending2.borrow_mut().take();
             if let Some(view) = target.upgrade() {
-                *latest.borrow_mut() = Some(contents(&view));
+                let text = contents(&view);
+                SAVED.with(|v| v.borrow_mut().clone_from(&text));
+                *latest.borrow_mut() = Some((text, None));
                 let _ = wake.try_send(());
             }
         });
@@ -132,6 +217,10 @@ pub(super) fn install(view: &gtk::ColumnView) {
     let wake = later.clone();
     view.columns()
         .connect_items_changed(move |_, _, _, _| wake());
+    if let Some(sorter) = view.sorter() {
+        let wake = later.clone();
+        sorter.connect_changed(move |_, _| wake());
+    }
     for c in cols(view) {
         let s = later.clone();
         c.connect_fixed_width_notify(move |_| s());
@@ -156,7 +245,12 @@ pub(super) fn chooser(view: &gtk::ColumnView) -> gtk::MenuButton {
         let columns = cols(&v);
         let names = columns
             .iter()
-            .map(|c| c.title().map(|s| s.to_string()).unwrap_or_default())
+            .map(|c| {
+                c.id()
+                    .and_then(|s| super::columns::title(&s))
+                    .unwrap_or_default()
+                    .to_owned()
+            })
             .collect::<Vec<_>>();
         let names = names.iter().map(String::as_str).collect::<Vec<_>>();
         let picker = gtk::DropDown::from_strings(&names);
@@ -275,9 +369,12 @@ pub(super) fn chooser(view: &gtk::ColumnView) -> gtk::MenuButton {
         }
         let selected = active.clone();
         let rf = refresh.clone();
+        let fit_view = v.downgrade();
         auto.connect_clicked(move |_| {
-            if let Some(c) = selected() {
-                c.set_fixed_width(-1);
+            if let Some(c) = selected()
+                && let Some(v) = fit_view.upgrade()
+            {
+                c.set_fixed_width(super::columns::fit_width(&v, &c));
                 rf();
             }
         });

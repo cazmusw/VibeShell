@@ -91,6 +91,20 @@ impl Center {
         let mut next = self.items.first_child();
         while let Some(w) = next {
             next = w.next_sibling();
+            if w.has_css_class("settings-home-pair")
+                && let Some(row) = w.downcast_ref::<gtk::Box>()
+            {
+                let wide = width >= 1000;
+                let layout = if wide {
+                    gtk::Orientation::Horizontal
+                } else {
+                    gtk::Orientation::Vertical
+                };
+                if row.orientation() != layout {
+                    row.set_orientation(layout);
+                    row.set_homogeneous(wide);
+                }
+            }
             if w.has_css_class("settings-inline")
                 && let Ok(row) = w.downcast::<gtk::Box>()
                 && row.orientation() != desired
@@ -117,16 +131,35 @@ impl Center {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         line.set_valign(gtk::Align::Center);
         let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        toolbar.set_valign(gtk::Align::Center);
         toolbar.append(&line);
         toolbar.append(&super::field_preview::button(self, f));
         row.append(&toolbar);
         self.items.append(&row);
+        let has_slider = matches!(
+            f.key,
+            "theme.surface_opacity"
+                | "theme.radius"
+                | "theme.animation_percent"
+                | "dock.spacing"
+                | "dock.transparency_percent"
+        );
+        let unavailable = text(
+            self.t("Текущее значение недоступно", "Current value unavailable"),
+            "mosaic-muted",
+        );
+        if has_slider {
+            unavailable.set_visible(false);
+            copy.append(&unavailable);
+        }
         let change = |widget: gtk::Widget, update: Box<dyn Fn(&toml::Value)>| {
+            widget.set_widget_name(f.key);
             widget.update_property(&[
                 gtk::accessible::Property::Label(self.tr(f.name)),
                 gtk::accessible::Property::Description(self.tr(f.desc)),
             ]);
             let control = line.clone();
+            let missing = unavailable.clone();
             let center = Rc::downgrade(self);
             let accepted = std::cell::RefCell::new(field_snapshot::Accepted::default());
             self.bindings
@@ -140,6 +173,10 @@ impl Center {
                         s.in_flight.borrow().as_deref() == Some(f.key)
                             || s.queued.borrow().iter().any(|(key, _)| key == f.key)
                     });
+                    if has_slider {
+                        control.set_visible(v.is_some());
+                        missing.set_visible(v.is_none());
+                    }
                     control.set_sensitive(field_snapshot::editable(
                         enabled,
                         v.is_some(),
@@ -156,6 +193,7 @@ impl Center {
                         update(v);
                     }
                 }));
+            super::field_preview::inline(self, &copy, &widget, f);
             if focus {
                 let w = widget.clone();
                 glib::idle_add_local_once(move || {
@@ -185,6 +223,26 @@ impl Center {
             }
             Kind::Number(min, max, step) => {
                 let w = gtk::SpinButton::with_range(min as f64, max as f64, step as f64);
+                // The slider and exact numeric entry share a single draft.
+                // Neither dispatches a real change until the existing Apply button.
+                if has_slider {
+                    let slider =
+                        gtk::Scale::new(gtk::Orientation::Horizontal, Some(&w.adjustment()));
+                    slider.set_widget_name(&format!("slider:{}", f.key));
+                    line.bind_property("sensitive", &slider, "sensitive")
+                        .sync_create()
+                        .build();
+                    line.bind_property("visible", &slider, "visible")
+                        .sync_create()
+                        .build();
+                    slider.set_draw_value(false);
+                    slider.set_hexpand(true);
+                    slider.update_property(&[
+                        gtk::accessible::Property::Label(self.tr(f.name)),
+                        gtk::accessible::Property::Description(self.tr(f.desc)),
+                    ]);
+                    copy.append(&slider);
+                }
                 line.append(&w);
                 let b = button(self.t("Применить", "Apply"));
                 line.append(&b);

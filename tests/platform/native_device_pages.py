@@ -39,7 +39,7 @@ def tool(name, store=None):
     raise SystemExit("Missing test prerequisite: " + name)
 
 
-def main(binary, locale, design_out=None, workbench=False):
+def main(binary, locale, design_out=None, workbench=False, navigation=False, previews=False):
     assert os.getuid() and binary.is_file() and locale in ("en", "ru")
     with tempfile.TemporaryDirectory(prefix="mosaic-device-test-") as work:
         root = Path(work)
@@ -47,7 +47,7 @@ def main(binary, locale, design_out=None, workbench=False):
             (root / key).mkdir(mode=0o700)
         for f, txt in {"rc.xml": "<labwc_config/>", "environment": "", "autostart": ""}.items():
             (root / "labwc" / f).write_text(txt)
-        if design_out is not None:
+        if design_out is not None or previews:
             (root/"labwc/rc.xml").write_text('<labwc_config><windowRules><windowRule identifier="org.mosaic.Settings"><action name="Maximize"/></windowRule></windowRules></labwc_config>')
         addr = "unix:path=" + str(root / "run/session-bus")
         conf = root / "private.conf"
@@ -71,10 +71,24 @@ def main(binary, locale, design_out=None, workbench=False):
                      if v and Path(v).resolve().is_relative_to("/nix/store") and Path(v).is_dir()]
             if paths:
                 env[key] = os.pathsep.join(paths)
+        # UI evidence uses deterministic hardware metadata, never the tester’s
+        # CPU, physical memory, release label or machine name.
+        for file, value in {
+            "cpuinfo": "processor : 0\nmodel name : Mosaic test CPU\n",
+            "meminfo": "MemTotal:       4194304 kB\n",
+            "hostname": "mosaic-fixture\n",
+            "os-release": 'PRETTY_NAME="Mosaic test Linux"\n',
+            "passwd": f"fixture:x:{os.getuid()}:{os.getgid()}:Mosaic Tester:{root / 'home'}:/bin/false\n",
+        }.items():
+            (root/file).write_text(value)
         sandbox = [tool("bwrap", "*-bubblewrap-*/bin/bwrap"), "--die-with-parent",
             "--unshare-pid", "--unshare-net", "--ro-bind", "/nix/store", "/nix/store",
             "--ro-bind", str(BASE), str(BASE), "--proc", "/proc", "--dev", "/dev",
-            "--dir", "/etc", "--ro-bind-try", "/etc/fonts", "/etc/fonts",
+            "--ro-bind",str(root/"cpuinfo"),"/proc/cpuinfo",
+            "--ro-bind",str(root/"meminfo"),"/proc/meminfo",
+            "--ro-bind",str(root/"hostname"),"/proc/sys/kernel/hostname",
+            "--dir", "/etc", "--ro-bind",str(root/"os-release"),"/etc/os-release",
+            "--ro-bind",str(root/"passwd"),"/etc/passwd","--ro-bind-try", "/etc/fonts", "/etc/fonts",
             "--tmpfs", "/tmp", "--bind", str(root), str(root),
             "--ro-bind", str(binary), "/tmp/mosaic-settings", "--", "/tmp/mosaic-settings"]
         processes = []
@@ -137,6 +151,18 @@ def main(binary, locale, design_out=None, workbench=False):
                     (root / "expected.log").write_text(str(missing) + "\n" + str(
                         [m for m in DATA.values() if m in v]))
                 return not missing
+            if previews:
+                from settings_previews import verify as verify_previews
+                def open_preview_route(route):
+                    subprocess.run([*sandbox,"--page",route],env=env,check=True,timeout=6)
+                verify_previews(env, ui, wait, open_preview_route, tool)
+                open_preview_route("wifi")
+            if navigation:
+                from settings_navigation import verify as verify_navigation
+                def open_navigation_route(route):
+                    subprocess.run([*sandbox,"--page",route],env=env,check=True,timeout=6)
+                verify_navigation(env,ui,wait,open_navigation_route,tool,locale,design_out)
+                open_navigation_route("wifi")
             if workbench:
                 from settings_workbench import verify
                 def open_fixture_page(route):
@@ -191,5 +217,7 @@ if __name__ == "__main__":
     parser.add_argument("locale", choices=("ru", "en"))
     parser.add_argument("--design-out", type=Path, help="Record wide and compact Settings screenshots")
     parser.add_argument("--nixos-workbench",action="store_true",help="Exercise the packaged editor against synthetic Git; cancel before any rebuild")
+    parser.add_argument("--navigation", action="store_true", help="Exercise route history, focus, draft retention and Settings pages on the private bus")
+    parser.add_argument("--previews", action="store_true", help="Exercise settings previews using only the private GTK fixture")
     args = parser.parse_args()
-    main(args.binary.resolve(), args.locale, args.design_out, args.nixos_workbench)
+    main(args.binary.resolve(), args.locale, args.design_out, args.nixos_workbench, args.navigation, args.previews)

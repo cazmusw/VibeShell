@@ -2,72 +2,12 @@ use super::{Center, catalog::Page, fields, system, widgets};
 use gtk::{gio, glib, prelude::*};
 use std::rc::Rc;
 impl Center {
-    pub fn home(self: &Rc<Self>) {
-        let profile = widgets::card(self.t("Ваш компьютер", "Your device"), "");
-        let id = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        let avatar = gtk::Image::from_icon_name("avatar-default-symbolic");
-        avatar.set_pixel_size(44);
-        id.append(&avatar);
-        let ident = widgets::text("", "");
-        id.append(&ident);
-        profile.append(&id);
-        self.items.append(&profile);
-        let weak = ident.downgrade();
-        let img = avatar.downgrade();
-        glib::spawn_future_local(async move {
-            let profile = gio::spawn_blocking(system::profile).await;
-            if let (Ok((u, d, h)), Some(label)) = (profile, weak.upgrade()) {
-                label.set_text(&format!("{u}\n{d}\n{h}"));
-            }
-            if let Some(img) = img.upgrade() {
-                let avatar = glib::home_dir().join(".face");
-                if let Ok(m) = std::fs::metadata(&avatar)
-                    && m.is_file()
-                    && m.len() < 1_048_576
-                {
-                    img.set_from_file(Some(avatar));
-                }
-            }
-        });
-        let nm = gio::NetworkMonitor::default();
-        profile.append(&widgets::text(
-            if nm.is_network_available() {
-                self.t("Сеть доступна", "Network available")
-            } else {
-                self.t("Нет подключения", "Offline")
-            },
-            "mosaic-muted",
-        ));
-        for id in ["theme", "wallpaper", "display", "dock"] {
-            let p = super::catalog::page(id).unwrap();
-            self.link(id, self.tr(p.name), self.tr(p.desc), None);
-        }
-        let recent = self.recent.borrow().clone();
-        if !recent.is_empty() {
-            self.items.append(&widgets::text(
-                self.t("Изменено в этом сеансе", "Changed this session"),
-                "mosaic-section-title",
-            ));
-            for key in recent {
-                if let Some(f) = fields::FIELDS.iter().find(|f| f.key == key) {
-                    self.link(f.page, self.tr(f.name), self.tr(f.desc), Some(key));
-                }
-            }
-        }
-        if self.managed {
-            self.route_link("nixos");
-        }
-        if !nm.is_network_available() {
-            let p = super::catalog::page("wifi").unwrap();
-            self.link(
-                p.id,
-                self.t("Настроить подключение", "Set up a network connection"),
-                self.tr(p.desc),
-                None,
-            );
-        }
-    }
     pub fn build_page(self: &Rc<Self>, p: &Page, focus: Option<&'static str>) {
+        if p.id == "theme" {
+            // The same mapped, snapshot-driven scene as Home, not a second renderer.
+            self.items
+                .append(&super::field_preview::appearance_card(self));
+        }
         if p.id == "dock" {
             self.dock_preview();
         }
@@ -636,7 +576,7 @@ impl Center {
         }
     }
     pub(super) fn gsettings(
-        &self,
+        self: &Rc<Self>,
         sch: &str,
         key: &str,
         label: &str,
@@ -656,10 +596,22 @@ impl Center {
             ));
             return None;
         };
-        Some((
-            gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None),
-            row,
-        ))
+        let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+        if let Some(field) = super::catalog::DESKTOP_FIELDS
+            .iter()
+            .find(|f| f.schema == sch && f.key == key)
+        {
+            let weak = Rc::downgrade(self);
+            settings.connect_changed(Some(key), move |_, _| {
+                if let Some(s) = weak.upgrade() {
+                    let mut recent = s.recent.borrow_mut();
+                    recent.retain(|k| *k != field.widget);
+                    recent.insert(0, field.widget);
+                    recent.truncate(6);
+                }
+            });
+        }
+        Some((settings, row))
     }
     pub(super) fn desktop_pref(self: &Rc<Self>, schema: &str, key: &'static str, label: &str) {
         let Some((s, row)) = self.gsettings(schema, key, label) else {
@@ -672,16 +624,45 @@ impl Center {
         entry.update_property(&[gtk::accessible::Property::Label(label)]);
         row.append(&entry);
         let b = widgets::button(self.t("Применить", "Apply"));
-        b.set_sensitive(s.is_writable(key));
         row.append(&b);
-        let w = Rc::downgrade(self);
+        let accepted = Rc::new(std::cell::RefCell::new(entry.text().to_string()));
+        let shown = accepted.clone();
+        let button = b.downgrade();
+        super::desktop_watch::observe(self, &s, key, &entry, move |s, w| {
+            let backend = s.string(key);
+            let writable = s.is_writable(key);
+            w.set_sensitive(writable);
+            if let Some(b) = button.upgrade() {
+                b.set_sensitive(writable);
+            }
+            if super::desktop_watch::reflect_text(
+                &w.text(),
+                &shown.borrow(),
+                &backend,
+                super::desktop_watch::draft(w),
+            ) {
+                if w.text() != backend {
+                    w.set_text(&backend);
+                }
+                shown.replace(w.text().to_string());
+                super::desktop_watch::clean(w);
+            }
+        });
+        let weak = Rc::downgrade(self);
         let empty_ok = schema.starts_with("org.gnome.system.proxy");
         b.connect_clicked(move |_| {
-            if let Some(c) = w.upgrade() {
+            if let Some(c) = weak.upgrade() {
                 let v = entry.text();
                 if !v.trim().is_empty() || empty_ok {
                     match s.set_string(key, &v) {
-                        Ok(()) => c.status(c.t("Сохранено.", "Saved.")),
+                        Ok(()) => {
+                            super::desktop_watch::reflection(&c, || {
+                                entry.set_text(&s.string(key));
+                                accepted.replace(entry.text().to_string());
+                                super::desktop_watch::clean(&entry);
+                            });
+                            c.status(c.t("Сохранено.", "Saved."));
+                        }
                         Err(e) => c.status(&e.to_string()),
                     }
                 }
@@ -699,14 +680,26 @@ impl Center {
         w.set_sensitive(s.is_writable(key));
         w.update_property(&[gtk::accessible::Property::Label(label)]);
         row.append(&w);
+        if key == "high-contrast" {
+            super::field_preview::contrast(&row, &w, self.en.get());
+        }
+        super::desktop_watch::observe(self, &s, key, &w, move |s, w| {
+            w.set_sensitive(s.is_writable(key));
+            w.set_active(s.boolean(key));
+        });
         let weak = Rc::downgrade(self);
-        w.connect_state_set(move |_, v| {
+        w.connect_state_set(move |w, v| {
+            let Some(c) = weak.upgrade() else {
+                return glib::Propagation::Stop;
+            };
+            if c.syncing.get() {
+                return glib::Propagation::Proceed;
+            }
             if s.set_boolean(key, v).is_ok() {
                 glib::Propagation::Proceed
             } else {
-                if let Some(c) = weak.upgrade() {
-                    c.status(c.t("Запись отклонена.", "Change rejected."));
-                }
+                super::desktop_watch::reflection(&c, || w.set_active(s.boolean(key)));
+                c.status(c.t("Запись отклонена.", "Change rejected."));
                 glib::Propagation::Stop
             }
         });

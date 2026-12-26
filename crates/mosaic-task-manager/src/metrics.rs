@@ -12,10 +12,20 @@ mod process_tcp;
 
 use crate::processes::{self, Process};
 use nvml_wrapper::Nvml;
-use std::{collections::HashMap, fs, io, path::Path, time::Instant};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 type Pair = (u64, u64);
-type Counters = HashMap<String, Pair>;
+#[path = "metrics/physical_totals.rs"]
+mod physical_totals;
+#[path = "metrics/search_index.rs"]
+mod search_index;
+pub(crate) use search_index::MAX_KEYS as SEARCH_INDEX_LIMIT;
 
 #[derive(Default)]
 pub struct Load {
@@ -25,13 +35,16 @@ pub struct Load {
     pub disk: Option<Pair>,
     pub network: Option<Pair>,
     pub gpu: Option<(String, u32, Pair)>,
+    /// Busiest reported GPU. A missing VRAM counter does not invalidate utilization.
+    pub gpu_busy_percent: Option<u32>,
+    /// System battery discharge, not wall power nor a per-process estimate.
+    pub power_watts: Option<f64>,
+    pub power_estimated: bool,
 }
 
 struct Reading {
     at: Instant,
     cpu: Option<Pair>,
-    disk: Counters,
-    network: Counters,
 }
 
 #[derive(Default)]
@@ -42,6 +55,9 @@ pub struct Sampler {
     last: Option<Reading>,
     gpu: Option<Option<Nvml>>,
     pub rows: Vec<Process>,
+    index: Option<search_index::Index<processes::Identity>>,
+    pub search_index: Arc<HashMap<processes::Identity, Arc<str>>>,
+    users: processes::Users,
 }
 
 fn cpu_ticks(text: &str) -> Option<Pair> {
@@ -49,14 +65,18 @@ fn cpu_ticks(text: &str) -> Option<Pair> {
     if fields.next()? != "cpu" {
         return None;
     }
+    cpu_fields(fields)
+}
+
+fn cpu_fields<'a>(mut fields: impl Iterator<Item = &'a str>) -> Option<Pair> {
     // Guest times already contribute to user/nice.
-    let mut total = 0;
-    let mut idle = 0;
+    let mut total = 0u64;
+    let mut idle = 0u64;
     for i in 0..8 {
         let n = fields.next()?.parse::<u64>().ok()?;
-        total += n;
+        total = total.checked_add(n)?;
         if matches!(i, 3 | 4) {
-            idle += n;
+            idle = idle.checked_add(n)?;
         }
     }
     Some((total, idle))
@@ -78,80 +98,6 @@ fn memory(text: &str) -> Option<Pair> {
     Some((total.checked_sub(kib("MemAvailable:")?)?, total))
 }
 
-fn devices(path: &str, read: impl Fn(&Path) -> Option<Pair>) -> Counters {
-    fs::read_dir(path)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            if !path.join("device").exists() {
-                return None;
-            }
-            Some((
-                entry.file_name().to_string_lossy().into_owned(),
-                read(&path)?,
-            ))
-        })
-        .collect()
-}
-
-fn number(path: impl AsRef<Path>) -> Option<u64> {
-    fs::read_to_string(path).ok()?.trim().parse().ok()
-}
-
-fn disks() -> Counters {
-    devices("/sys/block", |path| {
-        let text = fs::read_to_string(path.join("stat")).ok()?;
-        let mut fields = text.split_whitespace();
-        // Whole disks only, in 512-byte sectors.
-        Some((
-            fields.nth(2)?.parse::<u64>().ok()? * 512,
-            fields.nth(3)?.parse::<u64>().ok()? * 512,
-        ))
-    })
-}
-
-fn network() -> Counters {
-    devices("/sys/class/net", |path| {
-        Some((
-            number(path.join("statistics/rx_bytes"))?,
-            number(path.join("statistics/tx_bytes"))?,
-        ))
-    })
-}
-
-fn gpu(nvml: Option<&Nvml>) -> Option<(String, u32, Pair)> {
-    if let Some(api) = nvml
-        && let Ok(device) = api.device_by_index(0)
-        && let Ok(load) = device.utilization_rates()
-        && let Ok(mem) = device.memory_info()
-    {
-        return Some((
-            device.name().unwrap_or_else(|_| "NVIDIA".into()),
-            load.gpu,
-            (mem.used, mem.total),
-        ));
-    }
-    fs::read_dir("/sys/class/drm")
-        .ok()?
-        .flatten()
-        .find_map(|entry| {
-            if !entry.file_name().to_string_lossy().starts_with("card") {
-                return None;
-            }
-            let path = entry.path().join("device");
-            Some((
-                "AMD".into(),
-                number(path.join("gpu_busy_percent"))? as u32,
-                (
-                    number(path.join("mem_info_vram_used"))?,
-                    number(path.join("mem_info_vram_total"))?,
-                ),
-            ))
-        })
-}
-
 fn rates(now: Pair, old: Pair, secs: f64) -> Option<Pair> {
     if secs <= 0.0 {
         return None;
@@ -162,21 +108,11 @@ fn rates(now: Pair, old: Pair, secs: f64) -> Option<Pair> {
     ))
 }
 
-fn aggregate(now: &Counters, old: &Counters, secs: f64) -> Option<Pair> {
-    now.iter()
-        .filter_map(|(name, &value)| rates(value, *old.get(name)?, secs))
-        .reduce(|(r, w), (a, b)| (r.saturating_add(a), w.saturating_add(b)))
-}
-
 // Tenths of a percent, relative to all logical CPUs.
 fn percent(ticks: u64, total: u64) -> Option<u32> {
-    Some(
-        (ticks
-            .saturating_mul(1000)
-            .saturating_add(total / 2)
-            .checked_div(total)?)
-        .min(1000) as u32,
-    )
+    let normalized =
+        (u128::from(ticks) * 1000 + u128::from(total / 2)).checked_div(u128::from(total))?;
+    Some(normalized.min(1000) as u32)
 }
 
 fn cpu_delta(now: Pair, old: Pair) -> Option<Pair> {
@@ -186,6 +122,29 @@ fn cpu_delta(now: Pair, old: Pair) -> Option<Pair> {
 }
 
 impl Sampler {
+    /// A pause, discontinuity or manual-only snapshot invalidates rate baselines,
+    /// but must never detach a TCP/DRM worker or reset inventory, NVML or search caches.
+    pub fn reset_rates(&mut self) {
+        self.last = None;
+        self.telemetry.reset_rates();
+        self.tcp.reset_rates();
+        self.drm.reset_rates();
+    }
+    /// Drain obsolete private reports while paused or in manual mode without
+    /// collecting any process/hardware data or admitting new background workers.
+    pub fn discard_obsolete(&mut self) -> bool {
+        let tcp = self.tcp.discard_obsolete();
+        let drm = self.drm.discard_obsolete();
+        tcp || drm
+    }
+    /// Search for command lines is optional. Disable drops all local metadata.
+    pub fn set_search_index(&mut self, enabled: bool) {
+        if enabled && self.index.is_none() {
+            self.index = Some(search_index::Index::default());
+        } else if !enabled && self.index.take().is_some() {
+            self.search_index = Arc::default();
+        }
+    }
     pub fn set_drm_accounting(&mut self, enabled: bool) {
         self.drm.enabled(enabled);
     }
@@ -201,30 +160,52 @@ impl Sampler {
                 Nvml::init().ok()
             }
         });
-        let cpu_stat = fs::read_to_string("/proc/stat").unwrap_or_default();
+        // Inventory may query ip or mounted filesystems and NVML can block.
+        // Refresh slow sources before starting any comparable process/CPU samples.
+        self.telemetry.prepare_inventory();
         let meminfo = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+        let cpu_stat = fs::read_to_string("/proc/stat").unwrap_or_default();
         let now = Instant::now();
+        // Keep the process snapshot adjacent to the aggregate CPU observation.
+        // Dynamic device sensors are sampled afterwards, on their own clocks.
+        let mut rows = self.users.snapshot(now)?;
         let mut load = Load {
             telemetry: self
                 .telemetry
                 .sample(nvml.as_ref(), &cpu_stat, &meminfo, now),
-            gpu: gpu(nvml.as_ref()),
             memory: memory(&meminfo),
             ..Load::default()
         };
         let current = Reading {
             at: now,
             cpu: cpu_ticks(&cpu_stat),
-            disk: disks(),
-            network: network(),
         };
-        let mut rows = processes::snapshot()?;
+        if let Some(index) = &mut self.index {
+            let from = Instant::now();
+            index.update(
+                rows.iter().filter(|p| p.own).map(|p| p.identity),
+                now,
+                128,
+                || from.elapsed() >= Duration::from_millis(8),
+                processes::search_text,
+            );
+            self.search_index = index.snapshot();
+        }
+        load.disk = load.telemetry.physical_disks.value();
+        load.network = load.telemetry.physical_links.value();
+        load.gpu_busy_percent = load.telemetry.gpu_peak;
+        load.gpu = load.telemetry.primary_gpu.take();
+        if let Some((w, estimate)) = load.telemetry.battery.value() {
+            load.power_watts = Some(w);
+            load.power_estimated = estimate;
+        }
         process_gpu::enrich(&mut rows, nvml.as_ref());
-        if let Some(status) = self.drm.sample(&mut rows, now) {
+        let accounting_at = Instant::now();
+        if let Some(status) = self.drm.sample(&mut rows, accounting_at) {
             load.telemetry
                 .detail("gpu", "Own DRM client accounting", status);
         }
-        if let Some(status) = self.tcp.sample(&mut rows, now) {
+        if let Some(status) = self.tcp.sample(&mut rows, accounting_at) {
             load.telemetry
                 .detail("network", "Own processes: observed TCP", status);
         }
@@ -232,11 +213,17 @@ impl Sampler {
             let secs = current.at.duration_since(old.at).as_secs_f64();
             let delta = current.cpu.zip(old.cpu).and_then(|(a, b)| cpu_delta(a, b));
             load.cpu = delta.and_then(|(total, busy)| percent(busy, total));
-            load.disk = aggregate(&current.disk, &old.disk, secs);
-            load.network = aggregate(&current.network, &old.network, secs);
-            let previous: HashMap<_, _> = self.rows.iter().map(|p| (p.identity, p)).collect();
+
+            // Both snapshots are sorted by PID; one merge walk needs no transient map.
+            let mut previous = self.rows.iter().peekable();
             for row in &mut rows {
-                if let Some(prev) = previous.get(&row.identity) {
+                while previous
+                    .peek()
+                    .is_some_and(|p| p.identity.pid < row.identity.pid)
+                {
+                    previous.next();
+                }
+                if let Some(prev) = previous.peek().filter(|p| p.identity == row.identity) {
                     row.cpu = delta
                         .and_then(|(total, _)| percent(row.ticks.checked_sub(prev.ticks)?, total));
                     row.read_write_bps = row.io.zip(prev.io).and_then(|(a, b)| rates(a, b, secs));
@@ -263,6 +250,10 @@ impl Sampler {
 mod tests {
     use super::*;
     #[test]
+    fn large_monotonic_cpu_deltas_do_not_saturate_before_division() {
+        assert_eq!(percent(u64::MAX / 2, u64::MAX), Some(500));
+    }
+    #[test]
     fn cpu_ignores_guest_and_counts_wait_as_idle() {
         assert_eq!(cpu_ticks("cpu 10 5 7 50 10 4 6 8 10 3"), Some((100, 60)));
         assert_eq!(cpu_delta((200, 95), (100, 60)), Some((100, 65)));
@@ -277,8 +268,7 @@ mod tests {
             Some((40, 100))
         );
         assert_eq!(rates((0, 5), (100, 1), 2.), None);
-        let old = Counters::from([("a".into(), (100, 50))]);
-        let now = Counters::from([("a".into(), (140, 90)), ("b".into(), (50000, 50000))]);
-        assert_eq!(aggregate(&now, &old, 2.), Some((20, 20)));
+        assert_eq!(rates((140, 90), (100, 50), 2.), Some((20, 20)));
+        assert_eq!(cpu_ticks("cpu 18446744073709551615 1 0 0 0 0 0 0"), None);
     }
 }

@@ -63,11 +63,284 @@ fn masked_system_entry_remains_visible_and_can_be_reenabled_without_editing_syst
     assert_eq!(e[0].command, "demo");
     assert!(e[0].enabled);
     assert_eq!(fs::read_to_string(system.join(id)).unwrap(), original);
-    for p in [user, system] {
-        for f in fs::read_dir(&p).unwrap().flatten() {
-            fs::remove_file(f.path()).unwrap()
+    fs::remove_dir_all(&root).unwrap();
+}
+#[test]
+fn xdg_roundtrip_restores_declarative_links_and_user_files_without_copying_over_them() {
+    use std::{
+        fs,
+        os::unix::fs::{PermissionsExt, symlink},
+    };
+    let root = std::env::temp_dir().join(format!("mosaic-xdg-restore-{}", std::process::id()));
+    let user = root.join("user");
+    let vendor = root.join("vendor");
+    fs::create_dir_all(&user).unwrap();
+    fs::create_dir_all(&vendor).unwrap();
+    let source = "[Desktop Entry]\r\n# original formatting\r\nType=Application\r\nName=Kept name\r\nExec=task --flag\r\n";
+    fs::write(vendor.join("declared"), source).unwrap();
+    symlink("../vendor/declared", user.join("sym.desktop")).unwrap();
+    fs::write(user.join("local.desktop"), source).unwrap();
+    fs::set_permissions(
+        user.join("local.desktop"),
+        fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
+    let dirs = vec![user.clone(), vendor.clone()];
+    let result = (|| -> io::Result<()> {
+        for id in ["sym.desktop", "local.desktop"] {
+            set_in(&dirs, id, false)?;
+            let rows = desktops(&dirs)?;
+            let hidden = rows.iter().find(|r| r.id == id).unwrap();
+            if hidden.enabled || hidden.name != "Kept name" {
+                return Err(io::Error::other("Masked metadata lost"));
+            }
+            set_in(&dirs, id, true)?;
         }
-        fs::remove_dir(&p).unwrap()
+        if fs::read_link(user.join("sym.desktop"))? != Path::new("../vendor/declared")
+            || fs::read_to_string(user.join("local.desktop"))? != source
+            || fs::metadata(user.join("local.desktop"))?
+                .permissions()
+                .mode()
+                & 0o777
+                != 0o640
+            || fs::read_to_string(vendor.join("declared"))? != source
+        {
+            return Err(io::Error::other("Original identity, bytes or mode lost"));
+        }
+        Ok(())
+    })();
+    fs::remove_dir_all(&root).unwrap();
+    result.unwrap();
+}
+#[test]
+fn service_actions_route_only_to_the_chosen_manager_and_propagate_normal_auth_failures() {
+    for (system, manager) in [(false, "--user"), (true, "--system")] {
+        for (op, verb) in [
+            (ServiceAction::Start, "start"),
+            (ServiceAction::Stop, "stop"),
+            (ServiceAction::Restart, "restart"),
+            (ServiceAction::Enable, "enable"),
+            (ServiceAction::Disable, "disable"),
+        ] {
+            let err = service_action_using(
+                system,
+                "mosaic-fixture.service",
+                op,
+                |bin, args, timeout| {
+                    assert_eq!(bin, "systemctl");
+                    assert_eq!(
+                        args,
+                        [manager, "--no-pager", verb, "--", "mosaic-fixture.service"]
+                    );
+                    assert!(timeout <= Duration::from_secs(60));
+                    Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+        assert!(
+            service_action_using(system, "--edit", ServiceAction::Stop, |_, _, _| panic!(
+                "invalid unit dispatched"
+            ))
+            .is_err()
+        );
     }
-    fs::remove_dir(&root).unwrap();
+}
+#[test]
+fn read_only_declarative_hidden_entry_is_not_rewritten() {
+    use std::{fs, os::unix::fs::symlink};
+    let root =
+        std::env::temp_dir().join(format!("mosaic-hidden-declarative-{}", std::process::id()));
+    let user = root.join("user");
+    fs::create_dir_all(&user).unwrap();
+    let target = root.join("disabled");
+    let original = "[Desktop Entry]\nHidden=true\nExec=fixture\n";
+    fs::write(&target, original).unwrap();
+    symlink("../disabled", user.join("hidden.desktop")).unwrap();
+    let err = set_in(std::slice::from_ref(&user), "hidden.desktop", true).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        fs::read_link(user.join("hidden.desktop")).unwrap(),
+        Path::new("../disabled")
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), original);
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn interrupted_user_mask_stage_recovers_without_overwriting_an_original() {
+    let root = std::env::temp_dir().join(format!("mosaic-xdg-mask-stage-{}", std::process::id()));
+    let user = root.join("user");
+    let saved = user.join(".mosaic-originals");
+    use std::os::unix::fs::DirBuilderExt;
+    fs::create_dir_all(&user).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&saved).unwrap();
+    let id = "owned.desktop";
+    let plain = "[Desktop Entry]\nName=Kept\nExec=fixture\n";
+    fs::write(user.join(id), plain).unwrap();
+    fs::write(saved.join(id), startup_restore::MASK).unwrap();
+    let dirs = std::slice::from_ref(&user);
+    let result = (|| -> io::Result<()> {
+        set_in(dirs, id, false)?;
+        assert_eq!(fs::read_to_string(saved.join(id))?, plain);
+        set_in(dirs, id, true)?;
+        assert_eq!(fs::read_to_string(user.join(id))?, plain);
+        fs::write(saved.join(id), "unrelated recovery")?;
+        assert!(set_in(dirs, id, false).is_err());
+        assert_eq!(fs::read_to_string(saved.join(id))?, "unrelated recovery");
+        Ok(())
+    })();
+    fs::remove_dir_all(&root).unwrap();
+    result.unwrap();
+}
+
+#[test]
+fn existing_hidden_entry_retains_mode_and_windows_line_endings_when_enabled() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("mosaic-hidden-format-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let target = root.join("test.desktop");
+    let old = "[Desktop Entry]\r\n# Keep me\r\nName=Fixture\r\nExec=fixture\r\nHidden=true\r\n[Desktop Action Open]\r\nHidden=false\r\n";
+    fs::write(&target, old).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    let actual = set_in(std::slice::from_ref(&root), "test.desktop", true).map(|_| {
+        (
+            fs::read_to_string(&target).unwrap(),
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        )
+    });
+    fs::remove_dir_all(&root).unwrap();
+    let (actual, mode) = actual.unwrap();
+    assert_eq!(mode, 0o640);
+    assert_eq!(actual, old.replace("Hidden=true", "Hidden=false"));
+}
+#[test]
+fn concurrent_new_entry_is_not_lost_by_enabling_either_kind_of_mask() {
+    let root = std::env::temp_dir().join(format!("mosaic-xdg-race-{}", std::process::id()));
+    let user = root.join("user");
+    let vendor = root.join("vendor");
+    fs::create_dir_all(&user).unwrap();
+    fs::create_dir_all(&vendor).unwrap();
+    let id = "test.desktop";
+    let target = user.join(id);
+    fs::write(vendor.join(id), "[Desktop Entry]\nExec=fixture\n").unwrap();
+    let dirs = [user.clone(), vendor];
+    let edited = "[Desktop Entry]\r\nName=External update\r\nExec=other\r\nHidden=true\r\n";
+    for (n, old) in [
+        MANAGED_MASK,
+        "[Desktop Entry]\nExec=fixture\nHidden=true\n",
+        "[Desktop Entry]\nExec=fixture\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        fs::write(&target, old).unwrap();
+        let external = root.join(format!("external-{n}"));
+        fs::write(&external, edited).unwrap();
+        let res = set_in_with(&dirs, id, n < 2, || {
+            fs::rename(&external, &target).unwrap();
+        });
+        assert!(res.is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), edited);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn concurrent_restore_retains_the_exact_saved_original_and_external_visible_entry() {
+    let root = std::env::temp_dir().join(format!("mosaic-xdg-restore-race-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let target = root.join("test.desktop");
+    let original = "[Desktop Entry]\nExec=original\n";
+    let foreign = "[Desktop Entry]\nExec=external\nHidden=true\n";
+    fs::write(&target, original).unwrap();
+    let paths = std::slice::from_ref(&root);
+    set_in(paths, "test.desktop", false).unwrap();
+    let edit = root.join("foreign");
+    fs::write(&edit, foreign).unwrap();
+    let error = set_in_with(paths, "test.desktop", true, || {
+        fs::rename(&edit, &target).unwrap()
+    })
+    .unwrap_err();
+    let visible = fs::read_to_string(&target).unwrap();
+    let saved = fs::read_to_string(root.join(".mosaic-originals/test.desktop"));
+    fs::remove_dir_all(&root).unwrap();
+    assert_eq!(visible, foreign, "{error}");
+    assert_eq!(saved.unwrap(), original);
+}
+#[test]
+fn an_interrupted_prepublication_temp_never_becomes_a_false_original_slot() {
+    let root = std::env::temp_dir().join(format!("mosaic-xdg-short-write-{}", std::process::id()));
+    let private = root.join(".mosaic-originals");
+    use std::os::unix::fs::DirBuilderExt;
+    fs::create_dir_all(&root).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&private).unwrap();
+    let id = "test.desktop";
+    let text = "[Desktop Entry]\nExec=fixture\n";
+    fs::write(root.join(id), text).unwrap();
+    let old_temp = private.join(".entry-interrupted");
+    fs::write(&old_temp, "[Desktop").unwrap();
+    let paths = std::slice::from_ref(&root);
+    set_in(paths, id, false).unwrap();
+    assert_eq!(fs::read_to_string(private.join(id)).unwrap(), text);
+    set_in(paths, id, true).unwrap();
+    assert_eq!(fs::read_to_string(root.join(id)).unwrap(), text);
+    assert_eq!(fs::read_to_string(old_temp).unwrap(), "[Desktop");
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn a_replacement_with_identical_bytes_or_mode_only_edit_is_still_a_conflict() {
+    use std::os::unix::fs::PermissionsExt;
+    let root =
+        std::env::temp_dir().join(format!("mosaic-xdg-identity-race-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let target = root.join("test.desktop");
+    let paths = std::slice::from_ref(&root);
+    let old = "[Desktop Entry]\nExec=fixture\nHidden=true\n";
+    fs::write(&target, old).unwrap();
+    let other = root.join("replaced");
+    fs::write(&other, old).unwrap();
+    use std::os::unix::fs::MetadataExt;
+    let inode = fs::metadata(&other).unwrap().ino();
+    let res = set_in_with(paths, "test.desktop", true, || {
+        fs::rename(&other, &target).unwrap()
+    });
+    assert!(res.is_err());
+    assert_eq!(fs::metadata(&target).unwrap().ino(), inode);
+    assert_eq!(fs::read_to_string(&target).unwrap(), old);
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o600)).unwrap();
+    let res = set_in_with(paths, "test.desktop", true, || {
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap()
+    });
+    assert!(res.is_err());
+    assert_eq!(fs::metadata(&target).unwrap().mode() & 0o777, 0o640);
+    assert_eq!(fs::read_to_string(&target).unwrap(), old);
+    fs::remove_dir_all(root).unwrap();
+}
+#[test]
+fn enabling_an_old_minimal_mask_keeps_local_annotations_and_metadata() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = std::env::temp_dir().join(format!("mosaic-xdg-oldmask-{}", std::process::id()));
+    let user = root.join("user");
+    let vendor = root.join("vendor");
+    fs::create_dir_all(&user).unwrap();
+    fs::create_dir_all(&vendor).unwrap();
+    let id = "test.desktop";
+    let target = user.join(id);
+    let local = "[Desktop Entry]\r\n# User note\r\nName=Local name\r\nHidden=true\r\n";
+    fs::write(&target, local).unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    fs::write(
+        vendor.join(id),
+        "[Desktop Entry]\nType=Application\nName=Vendor\nExec=fixture\nTryExec=fixture\n",
+    )
+    .unwrap();
+    set_in(&[user, vendor], id, true).unwrap();
+    let result = fs::read_to_string(&target).unwrap();
+    let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+    fs::remove_dir_all(root).unwrap();
+    assert_eq!(mode, 0o640);
+    assert!(result.starts_with(&local.replace("Hidden=true", "Hidden=false")));
+    assert!(result.contains("Exec=fixture\r\nTryExec=fixture\r\n"));
+    assert!(!result.contains("Name=Vendor"));
 }

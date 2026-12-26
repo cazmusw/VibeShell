@@ -134,6 +134,22 @@ fn launch_dialog(win: &gtk::ApplicationWindow) {
     ));
     options.append(&allowed);
     area.append(&more);
+    let elevated = gtk::CheckButton::with_label(t(
+        "Запросить права администратора через Polkit",
+        "Request administrator privileges through Polkit",
+    ));
+    elevated.set_tooltip_text(Some(t("Требуется абсолютный путь к установленной программе. Рабочий каталог и планирование не передаются.","Requires an absolute path to an installed executable. Working directory and scheduling options are not passed.")));
+    let opts = more.downgrade();
+    let dir_input = cwd.downgrade();
+    elevated.connect_toggled(move |b| {
+        if let Some(opts) = opts.upgrade() {
+            opts.set_sensitive(!b.is_active());
+        }
+        if let Some(entry) = dir_input.upgrade() {
+            entry.set_sensitive(!b.is_active());
+        }
+    });
+    area.append(&elevated);
     let weak_hint = allowed.downgrade();
     glib::spawn_future_local(async move {
         let value = gio::spawn_blocking(crate::processes::allowed_cpus).await;
@@ -178,6 +194,13 @@ fn launch_dialog(win: &gtk::ApplicationWindow) {
         if argv.is_empty() {
             return;
         }
+        if elevated.is_active() {
+            if let Some(window) = weak.upgrade() {
+                d.close();
+                glib::spawn_future_local(elevated_launch(window, argv));
+            }
+            return;
+        }
         let dir = cwd.text().trim().to_owned();
         if !dir.is_empty() && !std::path::Path::new(&dir).is_absolute() {
             if let Some(w) = weak.upgrade() {
@@ -216,4 +239,51 @@ fn launch_dialog(win: &gtk::ApplicationWindow) {
     });
     dialog.present();
     initial.grab_focus();
+}
+
+async fn elevated_launch(w: gtk::ApplicationWindow, argv: Vec<std::ffi::OsString>) {
+    let title = t("Запуск от имени администратора", "Run as administrator");
+    let argv = match gio::spawn_blocking(move || crate::processes::elevated_argv(&argv)).await {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => {
+            workbench::show_text(&w, title, &e.to_string());
+            return;
+        }
+        Err(_) => {
+            workbench::show_text(
+                &w,
+                title,
+                t("Подготовка прервана", "Preparation interrupted"),
+            );
+            return;
+        }
+    };
+    if !crate::actions::confirm_elevated(&w, &argv[2..]).await {
+        return;
+    }
+    let args = argv.iter().map(|a| a.as_os_str()).collect::<Vec<_>>();
+    let result = match gio::Subprocess::newv(
+        &args,
+        gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
+    ) {
+        Ok(p) => p.wait_check_future().await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = result {
+        workbench::show_text(
+            &w,
+            t(
+                "Программа не завершилась успешно",
+                "Program did not complete successfully",
+            ),
+            &format!(
+                "{}\n{}",
+                t(
+                    "Проверьте наличие графического агента Polkit. Авторизация могла быть отменена или программа вернула ошибку.",
+                    "Check that a graphical Polkit agent is available. Authorization may have been cancelled or the program returned an error."
+                ),
+                e
+            ),
+        );
+    }
 }

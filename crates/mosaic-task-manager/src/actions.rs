@@ -10,6 +10,9 @@ use gtk::{gio, glib, prelude::*};
 pub enum Op {
     Details,
     CopyPid,
+    CopyPath,
+    Nice,
+    Affinity,
     Service,
     Gpu,
     CopyCommand,
@@ -29,6 +32,9 @@ pub fn name(op: Op) -> &'static str {
         Op::Details => t("Свойства", "Properties"),
         Op::Gpu => t("Клиенты GPU и видеопамять", "GPU clients and memory"),
         Op::Service => t("Перейти к службе", "Go to service"),
+        Op::CopyPath => t("Копировать путь", "Copy executable path"),
+        Op::Nice => t("Изменить приоритет…", "Change priority…"),
+        Op::Affinity => t("Привязка к CPU…", "CPU affinity…"),
         Op::CopyPid => t("Копировать PID", "Copy PID"),
         Op::CopyCommand => t("Копировать командную строку", "Copy command line"),
         Op::Folder => t("Открыть расположение", "Open file location"),
@@ -51,6 +57,7 @@ pub fn available(op: Op, p: &Process) -> bool {
         Op::Pause | Op::Resume | Op::Terminate | Op::Kill | Op::Tree => p.can_terminate,
         Op::CopyCommand | Op::Environment | Op::Gpu => p.own,
         Op::Service => p.service.is_some(),
+        Op::Nice | Op::Affinity => p.can_terminate && processes::is_managed(p.identity),
         _ => true,
     }
 }
@@ -83,7 +90,29 @@ pub fn invoke(win: &gtk::ApplicationWindow, p: &Process, op: Op) {
                     }
                 }
             }
-            Op::CopyPid => w.clipboard().set_text(&id.pid.to_string()),
+            Op::Nice | Op::Affinity => {
+                match gio::spawn_blocking(move || processes::managed_policy(id)).await {
+                    Ok(Ok((nice, mask))) => policy::show(&w, &p, op, nice, &mask),
+                    Ok(Err(e)) => err(e.to_string()),
+                    Err(_) => err(t("Задача недоступна", "Task unavailable").into()),
+                }
+            }
+            Op::CopyPath => match gio::spawn_blocking(move || processes::executable(id)).await {
+                Ok(Ok(path)) => match path.to_str() {
+                    Some(s) => w.clipboard().set_text(s),
+                    None => err(t(
+                        "Путь нельзя представить текстом UTF-8",
+                        "Path cannot be represented as UTF-8 text",
+                    )
+                    .into()),
+                },
+                Ok(Err(e)) => err(e.to_string()),
+                Err(_) => err(t("Путь недоступен", "Path unavailable").into()),
+            },
+            Op::CopyPid => match gio::spawn_blocking(move || processes::same_identity(id)).await {
+                Ok(true) => w.clipboard().set_text(&id.pid.to_string()),
+                _ => err(t("Процесс завершился", "Process exited").into()),
+            },
             Op::Details | Op::CopyCommand | Op::Folder => {
                 let details = gio::spawn_blocking(move || processes::properties(id)).await;
                 let d = match details {
@@ -98,8 +127,8 @@ pub fn invoke(win: &gtk::ApplicationWindow, p: &Process, op: Op) {
                     Op::CopyCommand => {
                         if d.argv.is_empty() {
                             err(t(
-                                "Аргументы процесса недоступны.",
-                                "Process arguments are unavailable.",
+                                "Полная команда в UTF-8 недоступна: процесс завершился, доступ ограничен или превышен лимит чтения.",
+                                "A complete UTF-8 command is unavailable: the process exited, access is restricted, or the read limit was reached.",
                             )
                             .into());
                         } else {
@@ -154,10 +183,17 @@ pub fn invoke(win: &gtk::ApplicationWindow, p: &Process, op: Op) {
                                 .unwrap_or_else(|| "—".into()),
                             d.cgroup.unwrap_or_else(|| "—".into())
                         );
-                        let note = t(
-                            "Nice и список CPU можно задать при запуске новой задачи. Для этого работающего PID изменение недоступно без риска подмены процесса.",
-                            "Nice and CPU affinity can be set when launching a new task. This running PID cannot be changed without risking PID reuse.",
-                        );
+                        let note = if processes::is_managed(id) {
+                            t(
+                                "Меню позволяет изменить nice и привязку к CPU главного потока этой задачи.",
+                                "The menu can change this task’s main-thread nice value and CPU affinity.",
+                            )
+                        } else {
+                            t(
+                                "Для этого процесса планирование доступно только при запуске. Для безопасного изменения на ходу запустите задачу из этого экземпляра диспетчера: Linux применяет nice и привязку к CPU по номеру потока, который может быть использован повторно.",
+                                "For this process, scheduling can only be set at launch. To change it safely while running, start the task from this instance of Task Manager: Linux changes nice and CPU affinity by a reusable thread ID.",
+                            )
+                        };
                         show_text(&w, &p.name, &format!("{text}\n\n{note}"));
                     }
                 }
@@ -313,10 +349,11 @@ pub fn footer(window: &gtk::ApplicationWindow, table: &Table) -> gtk::Box {
     b.append(&menu);
     let buttons = crate::menu::items(window, &table.selection);
     menu.set_popover(Some(&buttons));
-    let tab = table.clone();
+    let tab = table.downgrade();
     let weak = window.downgrade();
     table.view.connect_activate(move |_, idx| {
-        tab.selection.set_selected(idx);
+        let Some(tab) = tab.upgrade() else { return };
+        tab.selection.select_item(idx, true);
         if !tab.toggle_group()
             && let Some(p) = selected_process(&tab.selection)
             && let Some(w) = weak.upgrade()
@@ -327,7 +364,7 @@ pub fn footer(window: &gtk::ApplicationWindow, table: &Table) -> gtk::Box {
     let status = status.downgrade();
     let exp = expand.downgrade();
     let menu = menu.downgrade();
-    table.selection.connect_selected_item_notify(move |s| {
+    table.selection.connect_selection_changed(move |s, _, _| {
         let row = crate::table::selected_row(s);
         if let Some(m) = menu.upgrade() {
             m.set_sensitive(row.is_some());
@@ -337,7 +374,17 @@ pub fn footer(window: &gtk::ApplicationWindow, table: &Table) -> gtk::Box {
         }
         if let Some(l) = status.upgrade() {
             l.set_text(&row.map_or_else(
-                || t("Выберите процесс", "Select a process").into(),
+                || {
+                    let n = s.selection().size();
+                    if n > 1 {
+                        format!(
+                            "{}: {n}",
+                            t("Выбрано процессов и групп", "Selected processes and groups")
+                        )
+                    } else {
+                        t("Выберите процесс", "Select a process").into()
+                    }
+                },
                 |r| {
                     format!(
                         "{} · PID {}{}",
@@ -354,4 +401,28 @@ pub fn footer(window: &gtk::ApplicationWindow, table: &Table) -> gtk::Box {
         }
     });
     b
+}
+
+#[path = "actions_policy.rs"]
+mod policy;
+
+/// Display exactly the already validated target argv. Cancellation never reaches the launcher.
+pub(crate) async fn confirm_elevated(
+    w: &gtk::ApplicationWindow,
+    target: &[std::ffi::OsString],
+) -> bool {
+    let title = t("Запуск от имени администратора", "Run as administrator");
+    let display = target
+        .iter()
+        .map(|a| glib::shell_quote(a).to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let dialog=gtk::AlertDialog::builder().modal(true).message(title).detail(format!("{}\n\n{display}",t("Эта программа и её аргументы будут переданы системному агенту авторизации для запуска от root. Проверьте программу и каждый аргумент.","This program and its arguments will be submitted to the system authorization agent to run as root. Verify the program and every argument."))).build();
+    dialog.set_buttons(&[
+        t("Отмена", "Cancel"),
+        t("Запросить авторизацию", "Request authorization"),
+    ]);
+    dialog.set_default_button(0);
+    dialog.set_cancel_button(0);
+    dialog.choose_future(Some(w)).await == Ok(1)
 }

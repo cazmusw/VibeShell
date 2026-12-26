@@ -4,24 +4,27 @@ use crate::{
     table::{self, Row},
 };
 use gtk::{glib, prelude::*};
-const OPS: [Op; 15] = [
+const OPS: [Op; 18] = [
     Op::Details,
     Op::Service,
     Op::Gpu,
     Op::CopyPid,
+    Op::CopyPath,
     Op::CopyCommand,
     Op::Folder,
     Op::Children,
     Op::OpenFiles,
     Op::Connections,
     Op::Environment,
+    Op::Nice,
+    Op::Affinity,
     Op::Pause,
     Op::Resume,
     Op::Terminate,
     Op::Kill,
     Op::Tree,
 ];
-pub fn items(win: &gtk::ApplicationWindow, sel: &gtk::SingleSelection) -> gtk::Popover {
+pub fn items(win: &gtk::ApplicationWindow, sel: &gtk::MultiSelection) -> gtk::Popover {
     let pinned = std::rc::Rc::new(std::cell::RefCell::new(None::<Process>));
     let source = sel.downgrade();
     let target = pinned.clone();
@@ -95,10 +98,10 @@ pub fn install(label: &gtk::Label, item: &gtk::ListItem) {
         else {
             return;
         };
-        let Some(s) = view.model().and_downcast::<gtk::SingleSelection>() else {
+        let Some(s) = view.model().and_downcast::<gtk::MultiSelection>() else {
             return;
         };
-        s.set_selected(row.position());
+        s.select_item(row.position(), true);
         gesture.set_state(gtk::EventSequenceState::Claimed);
         let pop = items(&win, &s);
         pop.set_parent(&view);

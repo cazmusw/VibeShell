@@ -13,6 +13,7 @@ const EVERY: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub(super) struct TcpTracker {
     enabled: bool,
+    discard_pending: bool,
     pending: Option<Receiver<Report>>,
     requested: Option<Instant>,
     previous: Option<(Instant, Raw)>,
@@ -23,13 +24,43 @@ pub(super) struct TcpTracker {
 impl TcpTracker {
     pub(super) fn enabled(&mut self, enabled: bool) {
         if self.enabled != enabled {
+            // Never abandon a live helper on a toggle. Drain and discard its old
+            // result before admitting another job; do not retain other raw observations.
             *self = Self {
                 enabled,
+                discard_pending: self.pending.is_some(),
+                pending: self.pending.take(),
+                requested: self.requested,
                 ..Self::default()
             };
         }
     }
+    // Keep the receiver until its existing helper completes. No owner data from
+    // an invalidated interval may be used, and no new helper starts here.
+    pub(super) fn reset_rates(&mut self) {
+        self.discard_pending = self.pending.is_some();
+        self.previous = None;
+        self.rates.clear();
+        self.status.clear();
+        self.discard_obsolete();
+    }
+    pub(super) fn discard_obsolete(&mut self) -> bool {
+        if self.discard_pending {
+            if matches!(
+                self.pending.as_ref().map(Receiver::try_recv),
+                Some(Err(mpsc::TryRecvError::Empty))
+            ) {
+                return true;
+            }
+            self.pending = None;
+            self.discard_pending = false;
+        }
+        false
+    }
     pub(super) fn sample(&mut self, rows: &mut [Process], now: Instant) -> Option<&str> {
+        if self.discard_obsolete() {
+            return self.enabled.then_some("Collecting baseline");
+        }
         if !self.enabled {
             return None;
         }
@@ -267,5 +298,85 @@ mod tests {
         );
         assert!(measure(&next, &r, Duration::from_secs(2)).is_empty());
         assert!(measure(&r, &next, Duration::ZERO).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod toggle_tests {
+    use super::*;
+
+    #[test]
+    fn pause_and_manual_refresh_keep_held_worker_until_non_sampling_drain() {
+        let mut tracker = TcpTracker::default();
+        tracker.enabled(true);
+        let now = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        tracker.pending = Some(rx);
+        tracker.requested = Some(now);
+        for _ in 0..50 {
+            // Pause, repeated F5, then rapid off/on while old helper is held.
+            tracker.reset_rates();
+            tracker.sample(&mut [], now);
+            tracker.enabled(false);
+            assert!(tracker.discard_obsolete());
+            tracker.enabled(true);
+            assert!(tracker.pending.is_some());
+        }
+        tracker.enabled(false);
+        tx.send(Ok((
+            now,
+            Raw::from([((Identity::fixture(8, 1), 88), (20, 30))]),
+        )))
+        .unwrap();
+        assert!(!tracker.discard_obsolete());
+        assert!(tracker.pending.is_none() && !tracker.discard_pending);
+        assert!(tracker.previous.is_none() && tracker.rates.is_empty());
+    }
+    #[test]
+    fn disabled_frames_drain_a_delayed_private_report_without_admitting_a_second_worker() {
+        let mut tracker = TcpTracker::default();
+        tracker.enabled(true);
+        let now = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        tracker.pending = Some(rx);
+        tracker.requested = Some(now);
+        tracker.enabled(false);
+        for _ in 0..5 {
+            assert_eq!(tracker.sample(&mut [], now), None);
+            assert!(tracker.pending.is_some());
+        }
+        tx.send(Ok((
+            now,
+            Raw::from([((Identity::fixture(8, 1), 88), (20, 30))]),
+        )))
+        .unwrap();
+        for _ in 0..5 {
+            assert_eq!(tracker.sample(&mut [], now), None);
+            assert!(tracker.pending.is_none());
+            assert!(!tracker.discard_pending);
+        }
+        tracker.enabled(true);
+        assert!(tracker.pending.is_none());
+        assert!(tracker.previous.is_none() && tracker.total.is_empty() && tracker.rates.is_empty());
+    }
+    #[test]
+    fn toggling_does_not_detach_or_replay_an_inflight_sample() {
+        let mut tracker = TcpTracker::default();
+        tracker.enabled(true);
+        let now = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        tracker.pending = Some(rx);
+        tracker.requested = Some(now);
+        for _ in 0..50 {
+            tracker.enabled(false);
+            tracker.enabled(true);
+        }
+        assert!(
+            tracker.pending.is_some(),
+            "a replacement worker could start before the old one exits"
+        );
+        tx.send(Err("pre-toggle report".into())).unwrap();
+        assert_ne!(tracker.sample(&mut [], now), Some("pre-toggle report"));
+        assert!(tracker.pending.is_none());
     }
 }

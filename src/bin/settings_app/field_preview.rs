@@ -1,16 +1,23 @@
 //! User-invoked, isolated setting previews. Only the fixed canvas is repainted.
+#[path = "preview_clock.rs"]
+mod clock;
+#[path = "preview_controls.rs"]
+mod controls;
 #[path = "preview_model.rs"]
 mod model;
+#[path = "preview_scene.rs"]
+mod scene;
+pub(super) use controls::{contrast, numeric};
+#[path = "preview_inline.rs"]
+mod live;
 use super::{
     Center,
     fields::{self, Field, Kind},
     widgets,
 };
-use gtk::{cairo, gdk, glib, prelude::*};
-use std::{
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use gtk::{cairo, gdk, prelude::*};
+pub(super) use live::attach as inline;
+use std::{cell::RefCell, rc::Rc};
 type V = toml::Value;
 
 pub(super) fn button(s: &Rc<Center>, f: &'static Field) -> gtk::Button {
@@ -88,15 +95,25 @@ fn temporal(k: &str) -> bool {
     )
 }
 fn show(s: &Rc<Center>, f: &'static Field) {
-    let current = s
-        .cfg
-        .borrow()
-        .as_ref()
-        .and_then(|snap| fields::value(&snap.cfg, f.key))
-        .cloned();
+    let (cfg, current, unavailable) = {
+        let source = s.cfg.borrow();
+        let raw = source.as_ref().map(|snap| &snap.cfg);
+        match scene::snapshot_settings(raw) {
+            Ok(cfg) => (
+                cfg,
+                raw.and_then(|v| fields::value(v, f.key)).cloned(),
+                None,
+            ),
+            Err(reason) => (
+                mosaic_core::settings::Settings::default(),
+                None,
+                Some(reason),
+            ),
+        }
+    };
     let from_session = current.is_some();
     let Some(value) = current.or_else(|| {
-        toml::Value::try_from(mosaic_core::settings::Settings::default())
+        toml::Value::try_from(&cfg)
             .ok()
             .and_then(|v| fields::value(&v, f.key).cloned())
     }) else {
@@ -110,6 +127,7 @@ fn show(s: &Rc<Center>, f: &'static Field) {
         .default_width(430)
         .build();
     w.add_css_class("mosaic-settings");
+    w.add_css_class("mosaic-workbench");
     w.add_css_class("mosaic-surface");
     let col = gtk::Box::new(gtk::Orientation::Vertical, 8);
     col.set_margin_start(12);
@@ -130,6 +148,11 @@ fn show(s: &Rc<Center>, f: &'static Field) {
             "{}: {}",
             if from_session {
                 s.t("Текущее значение", "Current value")
+            } else if unavailable == Some(scene::SnapshotUnavailable::Incompatible) {
+                s.t(
+                    "Значение по умолчанию: несовместимые параметры сеанса",
+                    "Default value; incompatible session settings",
+                )
             } else {
                 s.t("Значение по умолчанию", "Default value")
             },
@@ -139,14 +162,21 @@ fn show(s: &Rc<Center>, f: &'static Field) {
     );
     col.append(&caption);
     let trial = Rc::new(RefCell::new(value.clone()));
-    let frame = Rc::new(Cell::new(f64::INFINITY));
-    let generation = Rc::new(Cell::new(0_u64));
+
     let a = gtk::DrawingArea::builder()
         .content_width(180)
         .content_height(148)
         .hexpand(true)
         .build();
     a.add_css_class("settings-sample-canvas");
+    a.add_css_class("preview-frame");
+    let frame = clock::Playback::bind(&a);
+    let base = scene::Scene::new(cfg, &a);
+    let states = Rc::new(RefCell::new((
+        base.trial(f.key, &alternative(f, &value, &value), &a),
+        base.trial(f.key, &value, &a),
+    )));
+    let render_states = states.clone();
     a.update_property(&[
         gtk::accessible::Property::Label(s.tr(f.name)),
         gtk::accessible::Property::Description(s.tr(f.desc)),
@@ -157,11 +187,14 @@ fn show(s: &Rc<Center>, f: &'static Field) {
     let original = value.clone();
     a.set_draw_func(move |w, c, width, height| {
         let v = val.borrow();
-        let ms = time.get();
+        let ms = time.time();
+        let mut states = render_states.borrow_mut();
+        states.0.refresh(w);
+        states.1.refresh(w);
         let blend = if temporal(f.key) {
             1.0
         } else {
-            model::progress(ms, 140., 320.)
+            model::progress(ms, 0., 180.)
         };
         // Crossfade two actual semantic states for properties with no intrinsic motion.
         // Cairo groups and saved CTM keep every frame inside the same fixed allocation.
@@ -169,7 +202,15 @@ fn show(s: &Rc<Center>, f: &'static Field) {
             let from = alternative(f, &v, &original);
             let _ = c.save();
             c.push_group();
-            draw(w, c, (width, height), f.key, &from, f64::INFINITY, en);
+            draw(
+                c,
+                (width, height),
+                f.key,
+                &from,
+                f64::INFINITY,
+                en,
+                &states.0,
+            );
             let _ = c.pop_group_to_source();
             let _ = c.paint_with_alpha(1. - blend);
             let _ = c.restore();
@@ -177,7 +218,7 @@ fn show(s: &Rc<Center>, f: &'static Field) {
         if blend > 0.0 {
             let _ = c.save();
             c.push_group();
-            draw(w, c, (width, height), f.key, &v, ms, en);
+            draw(c, (width, height), f.key, &v, ms, en, &states.1);
             let _ = c.pop_group_to_source();
             let _ = c.paint_with_alpha(blend);
             let _ = c.restore();
@@ -192,12 +233,13 @@ fn show(s: &Rc<Center>, f: &'static Field) {
         let val = trial.clone();
         let a = a.clone();
         let frame = frame.clone();
-        let gen_ = generation.clone();
+
         let result = result.clone();
         let original = value.clone();
         move |v| {
-            gen_.set(gen_.get().wrapping_add(1));
-            frame.set(f64::INFINITY);
+            let from = alternative(f, &v, &original);
+            states.replace((base.trial(f.key, &from, &a), base.trial(f.key, &v, &a)));
+            frame.play(&a, duration(f.key, &v), reduced(f.key, &v));
             val.replace(v.clone());
             a.queue_draw();
             let from = alternative(f, &v, &original);
@@ -263,18 +305,12 @@ fn show(s: &Rc<Center>, f: &'static Field) {
             w.close();
         }
     });
-    let gen_ = generation.clone();
-    let val = trial.clone();
-    let t = frame.clone();
     let canvas = a.clone();
     play.connect_clicked(move |_| {
-        let token = gen_.get().wrapping_add(1);
-        gen_.set(token);
-        let reduced = gtk::Settings::default().is_some_and(|s| !s.is_gtk_enable_animations())
-            || (f.key == "general.reduced_motion" && val.borrow().as_bool() == Some(true));
-        if reduced {
-            t.set(f64::INFINITY);
-            canvas.queue_draw();
+        let v = trial.borrow();
+        let static_mode = reduced(f.key, &v) || !canvas.settings().is_gtk_enable_animations();
+        frame.play(&canvas, duration(f.key, &v), static_mode);
+        if static_mode {
             result.set_text(&format!(
                 "{}: {}",
                 if en {
@@ -282,37 +318,140 @@ fn show(s: &Rc<Center>, f: &'static Field) {
                 } else {
                     "Статический образец (движение ограничено)"
                 },
-                repr(&val.borrow())
+                repr(&v)
             ));
-            return;
         }
-        let total = model::span(f.key, val.borrow().as_integer().unwrap_or(100) as f64);
-        let start = Cell::new(None::<i64>);
-        let t = t.clone();
-        let gen_ = gen_.clone();
-        t.set(0.);
-        canvas.queue_draw();
-        canvas.add_tick_callback(move |area, clock| {
-            if gen_.get() != token || !area.is_mapped() {
-                return glib::ControlFlow::Break;
-            }
-            let now = clock.frame_time();
-            let first = start.get().unwrap_or(now);
-            start.set(Some(first));
-            let ms = (now - first) as f64 / 1000.;
-            t.set(ms.min(total));
-            area.queue_draw();
-            if ms >= total {
-                glib::ControlFlow::Break
-            } else {
-                glib::ControlFlow::Continue
-            }
-        });
     });
-    let gen_ = generation;
-    w.connect_unmap(move |_| gen_.set(gen_.get().wrapping_add(1)));
     w.set_child(Some(&col));
     w.present();
+}
+
+fn duration(key: &str, v: &V) -> f64 {
+    if temporal(key) {
+        model::span(key, v.as_integer().unwrap_or(100) as f64)
+    } else {
+        180.
+    }
+}
+fn reduced(key: &str, v: &V) -> bool {
+    key == "general.reduced_motion" && v.as_bool() == Some(true)
+}
+fn fit(c: &cairo::Context, w: i32, h: i32) {
+    let factor = (f64::from(w) / 320.).min(f64::from(h) / 140.);
+    c.translate(
+        (f64::from(w) - 320. * factor) / 2.,
+        (f64::from(h) - 140. * factor) / 2.,
+    );
+    c.scale(factor, factor);
+}
+/// Read-only Home scene: use the applied session snapshot, not invented settings.
+pub(super) fn appearance_card(s: &Rc<Center>) -> gtk::Box {
+    let card = widgets::card(
+        s.t("Текущее оформление Mosaic", "Current Mosaic appearance"),
+        "",
+    );
+    let a = gtk::DrawingArea::builder()
+        .content_height(135)
+        .hexpand(true)
+        .build();
+    a.set_widget_name("mosaic-preview-home");
+    a.add_css_class("preview-frame");
+    a.update_property(&[gtk::accessible::Property::Label(
+        s.t("Образец рабочего стола", "Desktop sample"),
+    )]);
+    let caption = widgets::text("", "mosaic-muted");
+    let en = s.en.get();
+    // The binding below initializes the actual scene and its provenance together.
+    let state = Rc::new(RefCell::new(scene::Scene::new(
+        mosaic_core::settings::Settings::default(),
+        &a,
+    )));
+    let clock = clock::Playback::bind(&a);
+    let st = state.clone();
+    let cclock = clock.clone();
+    a.set_draw_func(move |a, c, w, h| {
+        if w > 0 && h > 0 {
+            fit(c, w, h);
+            let mut scene = st.borrow_mut();
+            scene.refresh(a);
+            scene.overview(c, en, cclock.time());
+        }
+    });
+    let replay = widgets::button(s.t("Повторить образец", "Replay sample"));
+    let st = state.clone();
+    let ca = a.clone();
+    let playback = clock.clone();
+    replay.connect_clicked(move |_| {
+        let st = st.borrow();
+        clock.play(&ca, 220., st.cfg.general.reduced_motion);
+    });
+    let canvas = a.downgrade();
+    let note = caption.downgrade();
+    let update = move |snap: Option<&super::backend::Snapshot>, _: bool| {
+        let (Some(a), Some(note)) = (canvas.upgrade(), note.upgrade()) else {
+            return;
+        };
+        let (scene, provenance) = match scene::Scene::from_snapshot(snap.map(|s| &s.cfg), &a) {
+            Ok(scene) => (scene, None),
+            Err(reason) => (
+                scene::Scene::new(mosaic_core::settings::Settings::default(), &a),
+                Some(reason),
+            ),
+        };
+        let mode = match scene.cfg.theme.mode {
+            mosaic_core::settings::ThemeMode::Dark => {
+                if en {
+                    "Dark"
+                } else {
+                    "Тёмная"
+                }
+            }
+            mosaic_core::settings::ThemeMode::Light => {
+                if en {
+                    "Light"
+                } else {
+                    "Светлая"
+                }
+            }
+            mosaic_core::settings::ThemeMode::System => {
+                if en {
+                    "System"
+                } else {
+                    "Системная"
+                }
+            }
+        };
+        let where_ = match (provenance, en) {
+            (None, true) => "Session settings",
+            (None, false) => "Параметры сеанса",
+            (Some(scene::SnapshotUnavailable::Missing), true) => {
+                "Default settings; session unavailable"
+            }
+            (Some(scene::SnapshotUnavailable::Missing), false) => {
+                "Параметры по умолчанию: сеанс недоступен"
+            }
+            (Some(scene::SnapshotUnavailable::Incompatible), true) => {
+                "Default settings; incompatible session settings"
+            }
+            (Some(scene::SnapshotUnavailable::Incompatible), false) => {
+                "Параметры по умолчанию: несовместимые параметры сеанса"
+            }
+        };
+        let label = format!(
+            "{where_} · {mode} · {} px · {}%",
+            scene.cfg.theme.radius, scene.cfg.theme.surface_opacity
+        );
+        note.set_text(&label);
+        a.update_property(&[gtk::accessible::Property::Description(&label)]);
+        state.replace(scene);
+        playback.stop(&a);
+    };
+    update(s.cfg.borrow().as_ref(), false);
+    s.bindings.borrow_mut().push(Box::new(update));
+    card.append(&a);
+    card.append(&caption);
+    card.append(&replay);
+    card
 }
 
 fn fill(c: &cairo::Context, color: &gdk::RGBA, alpha: f64) {
@@ -348,25 +487,20 @@ fn words(c: &cairo::Context, fg: &gdk::RGBA, x: f64, y: f64, s: &str) {
     let _ = c.show_text(s);
 }
 fn draw(
-    area: &gtk::DrawingArea,
     c: &cairo::Context,
     (w, h): (i32, i32),
     k: &str,
     v: &V,
     ms: f64,
     en: bool,
+    sc: &scene::Scene,
 ) {
     if w < 1 || h < 1 {
         return;
     }
-    let factor = (w as f64 / 320.).min(h as f64 / 140.);
-    c.translate(
-        (w as f64 - 320. * factor) / 2.,
-        (h as f64 - 140. * factor) / 2.,
-    );
-    c.scale(factor, factor);
-    let ink = area.color();
-    let accent = mosaic_design::swatch(mosaic_design::Swatch::Accent).unwrap_or(ink);
+    fit(c, w, h);
+    let ink = sc.colors.text;
+    let accent = sc.colors.accent_ink;
     let stage = model::progress(ms, 0., 350.);
     let n = v.as_integer().unwrap_or(0) as f64;
     let b = v.as_bool().unwrap_or(false);
@@ -430,161 +564,180 @@ fn draw(
         }
         return;
     }
-    screen(5., 310.);
-    if k.starts_with("panel.") {
-        let y = if k == "panel.edge" && s == "bottom" {
-            94.
+    sc.desktop(c);
+    if k.starts_with("theme.") || k == "general.language" {
+        let language = if k == "general.language" && s != "system" {
+            s == "en"
         } else {
-            14.
+            en
         };
-        let ph = if k == "panel.height" { n * 0.68 } else { 28. };
-        let alpha = if k == "panel.transparency_percent" {
-            1. - n / 100.
-        } else {
-            0.42
-        };
-        let bg = if k == "panel.background_color" {
-            gdk::RGBA::parse(s).unwrap_or(accent)
-        } else {
-            accent
-        };
-        shape(c, &bg, (12., y, 296., ph), 3., alpha);
-        let size = if k == "panel.icon_size" {
-            n * 0.65
-        } else {
-            14.
-        };
-        let gap = if k == "panel.compact_tray" && b {
-            2.
-        } else {
-            8.
-        };
-        for i in 0..3 {
-            shape(
-                c,
-                &ink,
-                (
-                    22. + i as f64 * (size + gap),
-                    y + (ph - size) / 2.,
-                    size,
-                    size,
-                ),
-                3.,
-                0.92,
-            );
-        }
-        let clock = match s {
-            "time12" => "5:45 PM",
-            "date_time" => "16.05 · 17:45",
-            "weekday_time" => t("Пн 17:45", "Mon 17:45"),
-            _ => "17:45",
-        };
-        words(c, &ink, 198., y + ph / 2. + 5., clock);
-        return;
-    }
-    if k.starts_with("dock.") {
-        let mut visible = true;
-        let mut cards = false;
-        let mut window = true;
-        let mut mag = 1.;
-        let mut cursor = 0.;
-        let reverse = matches!(
-            k,
-            "dock.hover.shrink_ms" | "dock.hide_delay_ms" | "dock.hover.cards_hide_delay_ms"
-        );
-        match k {
-            "dock.enabled" => visible = b,
-            "dock.auto_hide" => visible = !b || ms < 250.,
-            "dock.show_delay_ms" | "dock.hide_delay_ms" => {
-                let disp = model::progress(ms, 100. + n, 100.);
-                visible = if reverse { disp < 1. } else { disp > 0. };
-            }
-            "dock.hover.cards_show_delay_ms" | "dock.hover.cards_hide_delay_ms" => {
-                let disp = model::progress(ms, 100. + n, 80.);
-                cards = if reverse { disp < 1. } else { disp > 0. };
-            }
-            "dock.hover.cards_enabled" => cards = b && stage > 0.3,
-            "dock.magnification" => mag += if b { 0.6 * stage } else { 0. },
-            "dock.hover.zoom_percent" => mag += n / 100. * stage,
-            "dock.hover.radius_percent" => {
-                cursor = 0.55;
-                mag += 0.7 * (1. - 55. / n.max(1.)).max(0.) * stage;
-            }
-            "dock.hover.grow_ms" | "dock.hover.shrink_ms" => {
-                let disp = model::progress(ms, 100., n);
-                mag += 0.65 * if reverse { 1. - disp } else { disp };
-            }
-            "dock.hover.easing" => mag += 0.8 * model::easing(s, model::progress(ms, 50., 500.)),
-            "dock.hover.hold_to_bottom_edge" => {
-                cursor = 1.;
-                mag += if b || stage < 0.5 { 0.6 } else { 0. };
-            }
-            "dock.minimize_on_click" => window = !b || stage < 0.6,
-            _ => {}
-        }
-        if k == "dock.minimize_on_click" && window {
-            shape(c, &ink, (75., 25., 148., 42.), 3., 0.45);
-        }
-        if cards {
-            shape(c, &ink, (137., 34., 62., 36.), 4., 0.56);
-        }
-        if !visible {
-            return;
-        }
-        let vertical = k == "dock.edge" && s != "bottom";
-        let cell = if k == "dock.icon_size" {
-            (n * 0.5).clamp(16., 40.)
-        } else {
-            25.
-        };
-        let visual = if k == "dock.icon_visual_percent" {
-            n / 100.
-        } else {
-            0.8
-        };
-        let gap = if k == "dock.spacing" { n * 0.55 } else { 6. };
-        let padding = if k == "dock.padding" { n * 0.65 } else { 6. };
-        let count = if (k == "dock.show_pins" || k == "dock.show_utilities") && !b {
-            2
-        } else {
-            3
-        };
-        let extent = (cell + gap) * count as f64 - gap + 2. * padding;
-        let extra = if k == "dock.hover.background_percent" {
-            n * 0.5 * stage
+        sc.panel(c, language);
+        let shift = if k == "theme.animation_percent" {
+            18. * (1. - model::easing("ease_out", model::progress(ms, 0., 120. * 100. / n.max(1.))))
         } else {
             0.
         };
-        let height = cell + 2. * padding + extra;
-        let margin = if k == "dock.bottom_margin" {
-            n * 0.78
-        } else {
-            8.
+        sc.window(c, (76. + shift, 25., 166., 78.), language);
+        sc.dock(c);
+        return;
+    }
+    if k.starts_with("panel.") {
+        sc.window(c, (82., 29., 155., 80.), en);
+        sc.panel(c, en);
+        return;
+    }
+    if k.starts_with("dock.") {
+        let d = &sc.cfg.dock;
+        let mut shown = 1.;
+        let mut card_t = 0.;
+        let mut hover = 0.;
+        let mut pointer: Option<f64> = None;
+        let vertical = d.edge.vertical();
+        let clamp = |v: f64| v.clamp(0., 1.);
+        let at = |start: f64, duration: f64| {
+            mosaic_core::dock_model::ease(d.hover.easing, model::progress(ms, start, duration))
         };
-        let mut x = (320. - extent) / 2.;
-        let mut y = 127. - height - margin;
-        if k == "dock.window_gap" {
-            shape(c, &ink, (22., 8., 276., y - 8. - n * 0.78), 4., 0.45);
+        match k {
+            "dock.auto_hide" if d.auto_hide => {
+                shown = at(90., 120.);
+                pointer = Some(0.);
+            }
+            "dock.show_delay_ms" => {
+                shown = at(100. + n, 100.);
+                pointer = Some(0.);
+            }
+            "dock.hide_delay_ms" => {
+                shown = 1. - at(100. + n, 100.);
+            }
+            "dock.hover.cards_show_delay_ms" => {
+                card_t = at(100. + n, 100.);
+                pointer = Some(0.);
+            }
+            "dock.hover.cards_hide_delay_ms" => {
+                card_t = 1. - at(100. + n, 100.);
+            }
+            "dock.hover.cards_enabled" => {
+                card_t = at(50., 180.);
+                pointer = Some(0.);
+            }
+            "dock.hover.shrink_ms" => {
+                hover = 1. - at(50., n);
+            }
+            "dock.hover.hold_to_bottom_edge" => {
+                pointer = Some(0.);
+                hover = if d.hover.hold_to_bottom_edge || stage < 0.5 {
+                    1.
+                } else {
+                    0.
+                };
+            }
+            "dock.magnification"
+            | "dock.hover.zoom_percent"
+            | "dock.hover.radius_percent"
+            | "dock.hover.grow_ms"
+            | "dock.hover.background_percent"
+            | "dock.hover.easing" => {
+                hover = at(50., f64::from(d.hover.grow_ms));
+                pointer = Some(if k == "dock.hover.radius_percent" {
+                    0.7
+                } else {
+                    0.
+                });
+            }
+            _ => {}
         }
+        let cell = f64::from(d.icon_size) * 0.43;
+        let visual = f64::from(d.icon_visual_percent) / 100.;
+        let gap = f64::from(d.spacing) * 0.43;
+        let padding = f64::from(d.padding) * 0.43;
+        let count = 1 + usize::from(d.show_pins) + usize::from(d.show_utilities);
+        let extent = (cell + gap) * count as f64 - gap + 2. * padding;
+        let amount = if d.magnification && !sc.cfg.general.reduced_motion {
+            clamp(hover)
+        } else {
+            0.
+        };
+        let centers = [
+            padding + cell / 2.,
+            padding + 1.5 * cell + gap,
+            padding + 2.5 * cell + 2. * gap,
+        ];
+        let target = usize::min(1, count - 1);
+        let cursor = centers[target] + pointer.unwrap_or(0.) * cell;
+        let lens = mosaic_core::dock_model::dock_lens(
+            &centers[..count],
+            cursor,
+            cell,
+            cell * visual,
+            amount,
+            &d.hover,
+        );
+        let extra = cell * f64::from(d.hover.background_percent) / 100. * amount;
+        let height = cell + 2. * padding + extra;
+        let margin = 2. + f64::from(d.bottom_margin) * 0.43;
+        let mut x = (320. - extent) / 2.;
+        let mut y = 130. - height - margin + (1. - shown) * height;
         if vertical {
-            x = if s == "right" { 278. } else { 15. };
+            x = if d.edge == mosaic_core::settings::DockEdge::Right {
+                313. - height - margin + (1. - shown) * height
+            } else {
+                7. + margin - (1. - shown) * height
+            };
             y = (136. - extent) / 2.;
         }
-        let bg = if k == "dock.background_color" {
-            gdk::RGBA::parse(s).unwrap_or(accent)
+        let (cx, cy) = if vertical {
+            (x + height / 2., y + centers[target])
         } else {
-            accent
+            (x + centers[target], y + height / 2.)
         };
-        let alpha = if k == "dock.transparency_percent" {
-            1. - n / 100.
-        } else {
-            0.52
-        };
-        let radius = if k == "dock.corner_radius" {
-            n * 0.64
-        } else {
-            7.
-        };
+        if k == "dock.window_gap" {
+            let gap = f64::from(d.window_gap) * 0.43;
+            let (left, top, right, bottom) = match d.edge {
+                mosaic_core::settings::DockEdge::Bottom => (20., 15., 300., y - gap),
+                mosaic_core::settings::DockEdge::Right => (20., 15., x - gap, 120.),
+                mosaic_core::settings::DockEdge::Left => (x + height + gap, 15., 300., 120.),
+            };
+            sc.window(
+                c,
+                (left, top, (right - left).max(5.), (bottom - top).max(5.)),
+                en,
+            );
+        } else if k == "dock.minimize_on_click" {
+            let u = if d.enabled && d.minimize_on_click {
+                at(60., 220.)
+            } else {
+                0.
+            };
+            if u < 1. {
+                let _ = c.save();
+                c.translate((cx - 138.) * u, (cy - 52.) * u);
+                c.translate(138., 52.);
+                c.scale(1. - u * 0.9, 1. - u * 0.9);
+                sc.window(c, (-64., -29., 128., 58.), en);
+                let _ = c.restore();
+            }
+        }
+        if !d.enabled {
+            words(c, &ink, 25., 117., t("Dock выключен", "Dock is off"));
+            return;
+        }
+        if card_t > 0. && d.hover.cards_enabled {
+            let _ = c.save();
+            c.translate(
+                (cx - 40.).clamp(15., 215.),
+                (cy - 68.).clamp(7., 70.) + 5. * (1. - card_t),
+            );
+            c.scale(0.60, 0.60);
+            sc.window(c, (0., 0., 120., 68.), en);
+            let _ = c.restore();
+        }
+        if shown <= 0. {
+            words(c, &ink, 25., 117., t("Dock скрыт", "Dock hidden"));
+            return;
+        }
+        let bg = gdk::RGBA::parse(&d.background_color).unwrap_or(sc.colors.card);
+        let alpha = 1. - f64::from(d.transparency_percent) / 100.;
+        let radius = f64::from(d.corner_radius) * 0.43;
         shape(
             c,
             &bg,
@@ -597,8 +750,8 @@ fn draw(
             alpha,
         );
         for i in 0..count {
-            let span = cell * visual * if i == 1 { mag } else { 1. };
-            let pos = padding + i as f64 * (cell + gap) + cell / 2.;
+            let span = cell * visual * lens[i].scale;
+            let pos = centers[i] + lens[i].offset;
             let (cx, cy) = if vertical {
                 (x + height / 2., y + pos)
             } else {
@@ -615,13 +768,16 @@ fn draw(
                     0.95,
                 );
             }
-            if k == "dock.show_running_indicators" && b {
+            if i == target && d.show_running_indicators {
                 shape(c, &ink, (cx - 2., cy + span / 2. + 1., 4., 2.), 1., 1.);
             }
         }
-        if cursor > 0. {
-            let x = 160. + if cursor < 1. { 16. } else { 0. };
-            let y = if cursor == 1. { 127. } else { 72. };
+        if pointer.is_some() {
+            let (x, y) = if vertical {
+                (cx + cell / 2., y + cursor)
+            } else {
+                (x + cursor, cy + cell / 2.)
+            };
             fill(c, &ink, 1.);
             c.move_to(x, y);
             c.line_to(x + 8., y + 4.);
@@ -631,108 +787,34 @@ fn draw(
         }
         return;
     }
-    let fg = if k == "theme.mode" && s != "system" {
-        if s == "light" {
-            gdk::RGBA::BLACK
-        } else {
-            gdk::RGBA::WHITE
-        }
-    } else {
-        ink
-    };
-    if k == "theme.mode" && s != "system" {
-        shape(
-            c,
-            if s == "light" {
-                &gdk::RGBA::WHITE
-            } else {
-                &gdk::RGBA::BLACK
-            },
-            (8., 7., 304., 122.),
-            3.,
-            1.,
-        );
-    }
     if k == "general.do_not_disturb" {
-        if !b && stage > 0. {
-            shape(c, &accent, (90., 18., 201., 28.), 4., 0.45);
-            words(c, &fg, 103., 37., t("Уведомление", "Notification"));
-        }
-        return;
-    }
-    let sample = if k == "general.language" {
-        match s {
-            "ru" => "Настройки",
-            "en" => "Settings",
-            _ => t("Настройки", "Settings"),
-        }
-    } else {
-        t("Настройки", "Settings")
-    };
-    let gap = if k == "theme.density" {
-        match s {
-            "compact" => 3.,
-            "spacious" => 14.,
-            _ => 8.,
-        }
-    } else {
-        7.
-    };
-    let radius = if k == "theme.radius" { n * 0.65 } else { 4. };
-    let bg = if k == "theme.accent" {
-        gdk::RGBA::parse(s).unwrap_or(accent)
-    } else {
-        accent
-    };
-    let opacity = if k == "theme.surface_opacity" {
-        n / 100.
-    } else {
-        0.26
-    };
-    if k == "theme.material" && s == "wallpaper_tint" {
-        shape(c, &accent, (24., 15., 272., 101.), 8., 0.25);
-    }
-    if k == "theme.accent_source" {
-        words(
-            c,
-            &fg,
-            23.,
-            32.,
-            if s == "wallpaper" {
-                t("Акцент: из обоев", "Accent: wallpaper")
-            } else {
-                t("Акцент: системный", "Accent: system")
-            },
-        );
-    } else {
-        words(c, &fg, 23., 32., sample);
-    }
-    let shift = if k == "theme.animation_percent" {
-        model::progress(ms, 30., 120. * 100. / n.max(1.)) * 48.
-    } else if k == "general.reduced_motion" {
-        if b { 48. } else { stage * 48. }
-    } else {
-        0.
-    };
-    for i in 0..2 {
-        let y = 44. + i as f64 * (23. + gap);
-        shape(c, &bg, (24. + shift, y, 126., 22.), radius, opacity);
-        fill(c, &fg, 1.);
-        c.set_line_width(if k == "theme.symbolic_icon_weight" {
-            match s {
-                "bold" => 3.2,
-                "medium" => 2.3,
-                _ => 1.3,
-            }
+        sc.window(c, (41., 31., 157., 79.), en);
+        let p = &sc.colors;
+        if b {
+            words(
+                c,
+                &p.text,
+                45.,
+                121.,
+                t("Баннер скрыт", "Banner suppressed"),
+            );
         } else {
-            1.6
-        });
-        c.move_to(34. + shift, y + 10.);
-        c.line_to(38. + shift, y + 14.);
-        c.line_to(46. + shift, y + 6.);
-        let _ = c.stroke();
+            let xx = 111. + 18. * (1. - stage);
+            shape(c, &p.card, (xx, 14., 181., 39.), 6., 1.);
+            fill(c, &p.secondary, 1.);
+            rect(c, xx, 14., 181., 39., 6.);
+            let _ = c.stroke();
+            shape(c, &p.accent_ink, (xx + 7., 22., 11., 11.), 3., 1.);
+            words(c, &p.text, xx + 25., 34., t("Уведомление", "Notification"));
+        }
+    } else {
+        let t = if b { 1. } else { stage };
+        sc.panel(c, en);
+        sc.window(c, (42. + 40. * t, 26., 154., 76.), en);
+        sc.dock(c);
     }
 }
+
 fn bitmap(c: &cairo::Context, fg: &gdk::RGBA, x: f64, y: f64, size: f64, filter: &str) {
     let Ok(surf) = cairo::ImageSurface::create(cairo::Format::ARgb32, 4, 4) else {
         return;
@@ -758,3 +840,7 @@ fn bitmap(c: &cairo::Context, fg: &gdk::RGBA, x: f64, y: f64, size: f64, filter:
     }
     let _ = c.restore();
 }
+
+#[cfg(test)]
+#[path = "preview_render_tests.rs"]
+mod render_tests;

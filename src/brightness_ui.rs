@@ -61,6 +61,10 @@ pub struct BrightnessPane {
 }
 
 impl BrightnessPane {
+    pub(crate) fn level_preview(&self) -> gtk::Expander {
+        use crate::device_settings::level_preview::{Level, build};
+        build(Level::Light, &self.slider, &self.controls, None)
+    }
     pub fn new() -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 10);
         let devices = gtk::DropDown::from_strings(&[]);

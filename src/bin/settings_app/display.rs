@@ -121,6 +121,7 @@ impl Center {
                 s.t("Схема расположения дисплеев", "Display arrangement diagram"),
             )]);
             form.append(&scheme);
+            super::field_preview::numeric(&form, &scale, "display-scale", s.en.get());
             let o = outputs.clone();
             let md = mode.clone();
             let rt = rot.clone();

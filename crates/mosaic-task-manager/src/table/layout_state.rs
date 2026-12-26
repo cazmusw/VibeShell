@@ -1,6 +1,6 @@
-pub const KEYS: [&str; 19] = [
+pub const KEYS: [&str; 20] = [
     "name", "pid", "ppid", "category", "state", "cpu", "rss", "vm", "read", "write", "threads",
-    "user", "gpu", "vram", "nice", "fds", "elapsed", "tcp-rx", "tcp-tx",
+    "user", "gpu", "vram", "nice", "fds", "elapsed", "tcp-rx", "tcp-tx", "power",
 ];
 #[derive(Debug, PartialEq, Eq)]
 pub struct Item {
@@ -56,5 +56,34 @@ mod tests {
                 }
             ]
         );
+    }
+}
+
+pub fn sort(value: &str) -> Option<(&'static str, bool)> {
+    value.lines().take(80).find_map(|line| {
+        let mut v = line.split('\t');
+        if v.next()? != "sort" {
+            return None;
+        }
+        let key = v.next()?;
+        let desc = match v.next()? {
+            "asc" => false,
+            "desc" => true,
+            _ => return None,
+        };
+        if v.next().is_some() {
+            return None;
+        }
+        Some((*KEYS.iter().find(|k| **k == key)?, desc))
+    })
+}
+#[cfg(test)]
+mod sort_tests {
+    use super::sort;
+    #[test]
+    fn stable_keys_only_and_exact_direction() {
+        assert_eq!(sort("sort\trss\tdesc"), Some(("rss", true)));
+        assert_eq!(sort("sort\tнаш\tasc"), None);
+        assert_eq!(sort("sort\tpid\tasc\textra"), None);
     }
 }

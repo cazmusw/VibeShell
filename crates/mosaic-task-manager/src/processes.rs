@@ -25,11 +25,14 @@ mod service;
 pub use service::{ServiceRef, confirmed_service, service_main};
 #[path = "processes/launch.rs"]
 mod launch;
-pub use launch::{allowed_cpus, launch_task};
+pub use launch::{
+    allowed_cpus, elevated_argv, is_managed, launch_task, managed_policy, set_managed_policy,
+};
 #[path = "processes/drm.rs"]
 pub(crate) mod drm;
 pub use drm::gpu_details;
 pub use procfs::executable;
+pub(crate) use procfs::search_text;
 use procfs::{ProcessFiles, disk_bytes, status_field};
 
 use std::{collections::HashMap, fs, io, os::unix::ffi::OsStrExt};
@@ -39,7 +42,7 @@ use super::proc_stat::{Stat, parse_pid, parse_stat};
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Identity {
     pub pid: i32,
-    start_time: u64,
+    pub(crate) start_time: u64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -107,23 +110,42 @@ fn state(code: u8) -> &'static str {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Users {
+    at: Option<std::time::Instant>,
+    names: HashMap<u32, String>,
+}
+impl Users {
+    pub(crate) fn snapshot(&mut self, now: std::time::Instant) -> io::Result<Vec<Process>> {
+        if self
+            .at
+            .is_none_or(|t| now.saturating_duration_since(t) >= std::time::Duration::from_secs(60))
+        {
+            self.names = fs::read_to_string("/etc/passwd")
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| {
+                    let mut fields = line.split(':');
+                    let name = fields.next()?;
+                    Some((fields.nth(1)?.parse().ok()?, name.to_owned()))
+                })
+                .collect();
+
+            self.at = Some(now);
+        }
+        snapshot_with(&self.names)
+    }
+}
 pub fn snapshot() -> io::Result<Vec<Process>> {
+    Users::default().snapshot(std::time::Instant::now())
+}
+fn snapshot_with(users: &HashMap<u32, String>) -> io::Result<Vec<Process>> {
     let scope = ProcessScope::current();
     let mut processes = Vec::new();
     let uptime = fs::read_to_string("/proc/uptime")
         .ok()
         .and_then(|s| s.split_ascii_whitespace().next()?.parse::<f64>().ok());
     let hz = ticks_per_second();
-    let users: HashMap<u32, String> = fs::read_to_string("/etc/passwd")
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.split(':');
-            let name = fields.next()?;
-            Some((fields.nth(1)?.parse().ok()?, name.to_owned()))
-        })
-        .collect();
-
     for entry in fs::read_dir("/proc")?.flatten() {
         let Some(pid) = parse_pid(entry.file_name().as_bytes()) else {
             continue;

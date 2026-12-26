@@ -47,6 +47,17 @@ pub(super) fn age(uptime: f64, start: u64, hz: u64) -> Option<u64> {
     // be younger than that precision, but arbitrary future ticks are invalid.
     (age >= -0.011).then(|| age.max(0.).floor() as u64)
 }
+fn command_args(bytes: &[u8]) -> Option<Vec<String>> {
+    // ProcessFiles::read is deliberately bounded. Refuse an ambiguous last byte at
+    // the cap rather than copying a plausible-looking but partial command.
+    if bytes.len() >= 64 * 1024 {
+        return None;
+    }
+    let body = bytes.strip_suffix(&[0])?;
+    body.split(|b| *b == 0)
+        .map(|part| std::str::from_utf8(part).ok().map(str::to_owned))
+        .collect()
+}
 /// Read lazily for a selected/examined process, not in global telemetry or persisted history.
 pub fn properties(identity: Identity) -> io::Result<ProcessDetail> {
     let files = ProcessFiles::open(identity.pid)?;
@@ -61,14 +72,8 @@ pub fn properties(identity: Identity) -> io::Result<ProcessDetail> {
     let argv = files
         .read("cmdline")
         .ok()
-        .into_iter()
-        .flat_map(|b| {
-            b.split(|c| *c == 0)
-                .filter(|s| !s.is_empty())
-                .map(|s| String::from_utf8_lossy(s).into_owned())
-                .collect::<Vec<_>>()
-        })
-        .collect();
+        .and_then(|b| command_args(&b))
+        .unwrap_or_default();
     let cgroup = files
         .read("cgroup")
         .ok()
@@ -98,4 +103,19 @@ pub fn properties(identity: Identity) -> io::Result<ProcessDetail> {
         elapsed_seconds,
         cpu_allowed,
     })
+}
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+    #[test]
+    fn clipboard_args_preserve_empty_values_and_never_report_truncated_or_lossy_commands() {
+        assert_eq!(
+            command_args(b"fixture\0\0two words\0\0").unwrap(),
+            ["fixture", "", "two words", ""]
+        );
+        assert!(command_args(b"fixture\0bad\xff\0").is_none());
+        assert!(command_args(b"fixture\0unterminated").is_none());
+        assert!(command_args(&vec![0; 65536]).is_none());
+        assert!(command_args(b"").is_none());
+    }
 }

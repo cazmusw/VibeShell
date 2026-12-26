@@ -44,6 +44,15 @@ pub struct AudioPane {
 }
 
 impl AudioPane {
+    pub(crate) fn level_preview(&self) -> gtk::Expander {
+        use crate::device_settings::level_preview::{Level, build};
+        build(
+            Level::Sound,
+            &self.volume,
+            &self.controls,
+            Some(&self.sink_mute),
+        )
+    }
     pub fn new() -> Rc<Self> {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let status = gtk::Label::new(Some(t("Проверяем аудиосервер…", "Checking audio server…")));

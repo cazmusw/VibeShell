@@ -857,7 +857,32 @@ pub fn page(id: &str) -> Option<&'static Page> {
 pub fn matches(query: &str, fields: &[&str]) -> bool {
     let hay = fields.join(" ").to_lowercase().replace('ё', "е");
     let query = query.to_lowercase().replace('ё', "е");
-    query.split_whitespace().all(|word| hay.contains(word))
+    // Synonym groups are deliberately narrow. Multi-token queries still
+    // require a match for every token, even when RU/EN are mixed.
+    const ALIASES: &[&[&str]] = &[
+        &["wifi", "wi-fi", "вайфай", "wlan", "беспроводн"],
+        &["bluetooth", "блютуз", "bluez"],
+        &["monitor", "display", "монитор", "экран"],
+        &["volume", "громкост", "звук", "audio", "sound"],
+        &["pointer", "cursor", "указател", "курсор"],
+        &["wallpaper", "обои", "background"],
+        &["theme", "темы", "тема", "оформлен"],
+        &["colour", "color", "цвет"],
+        &["night", "ночн"],
+        &["scale", "scaling", "zoom", "масштаб"],
+        &["opacity", "прозрачност", "непрозрачност"],
+        &["animation", "анимац", "motion", "движен"],
+        &["shortcut", "hotkey", "сочетан", "горячие"],
+        &["dock", "док"],
+        &["battery", "аккумулятор", "батаре"],
+        &["notific", "уведомлен"],
+    ];
+    query.split_whitespace().all(|word| {
+        hay.contains(word)
+            || ALIASES.iter().any(|group| {
+                group.iter().any(|a| word.starts_with(a)) && group.iter().any(|a| hay.contains(a))
+            })
+    })
 }
 pub fn page_matches(p: &Page, q: &str) -> bool {
     let c = category(p.category).unwrap();
@@ -888,5 +913,8 @@ mod tests {
         let p = page("display").unwrap();
         assert!(page_matches(p, "экран monitor"));
         assert!(!page_matches(p, "printer"));
+        assert!(matches("курсоры colour", &["pointer color"]));
+        assert!(matches("вайфай", &["Wi-Fi networks"]));
+        assert!(!matches("курсоры аппаратный", &["pointer color"]));
     }
 }

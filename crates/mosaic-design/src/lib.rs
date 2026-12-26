@@ -62,11 +62,27 @@ impl Design {
         let tint = (config.theme.material == mosaic_core::settings::Material::WallpaperTint)
             .then(|| palette::rgb(&wallpaper))
             .flatten();
+        SCENE_SOURCE.with_borrow_mut(|s| {
+            if s.0.as_str() != portal.as_str() || s.1.as_str() != wallpaper.as_str() || s.2 != light
+            {
+                *s = (portal.clone(), wallpaper.clone(), light);
+                SCENE_VERSION.set(SCENE_VERSION.get().wrapping_add(1));
+            }
+        });
         let palette = palette::resolve(light, accent, tint, config.theme.surface_opacity);
         SWATCH.with_borrow_mut(|colors| {
             *colors = Some([palette.accent, palette.panel, palette.dock])
         });
         let mut css = palette.css;
+        if accent.is_empty() {
+            let scoped = palette::resolve(
+                light,
+                palette::workbench_accent(accent),
+                tint,
+                config.theme.surface_opacity,
+            );
+            css.push_str(&scoped.css.replacen(":root {", ".mosaic-workbench {", 1));
+        }
         let pad = match config.theme.density {
             mosaic_core::settings::Density::Comfortable => 12,
             mosaic_core::settings::Density::Compact => 8,
@@ -78,6 +94,12 @@ impl Design {
             120u32 * 100 / config.theme.animation_percent.max(1)
         };
         css.push_str(&format!(".mosaic-surface .mosaic-card {{ padding: {pad}px; border-radius: {}px; }} .mosaic-surface button {{ transition-duration: {duration}ms; border-radius: {}px; }}",config.theme.radius,config.theme.radius.saturating_sub(2)));
+        let page_duration = if config.general.reduced_motion {
+            0
+        } else {
+            220u32 * 100 / config.theme.animation_percent.max(1)
+        };
+        css.push_str(&format!(".mosaic-workbench {{ --mw-radius: {}px; --mw-gap: {pad}px; --mw-micro: {duration}ms; --mw-transition: {page_duration}ms; }}", config.theme.radius));
         if *self.last_css.borrow() != css {
             self.css.load_from_string(&css);
             self.last_css.replace(css);
@@ -106,6 +128,66 @@ impl Design {
     }
 }
 thread_local! { static SWATCH: RefCell<Option<[String;3]>> = const { RefCell::new(None) }; }
+thread_local! { static SCENE_SOURCE: RefCell<(String,String,bool)> = const { RefCell::new((String::new(),String::new(),false)) }; static SCENE_VERSION: Cell<u64> = const { Cell::new(0) }; }
+/// Changes only when a desktop color input changes. Safe to read during drawing.
+pub fn scene_version() -> u64 {
+    SCENE_VERSION.get()
+}
+/// Native palette roles for a hypothetical theme. Resolving a trial must never
+/// install CSS or change GtkSettings. Call when inputs change, not per frame.
+#[derive(Clone, Copy)]
+pub struct SceneColors {
+    pub canvas: gdk::RGBA,
+    pub panel: gdk::RGBA,
+    pub card: gdk::RGBA,
+    pub text: gdk::RGBA,
+    pub secondary: gdk::RGBA,
+    pub accent_ink: gdk::RGBA,
+    pub accent: gdk::RGBA,
+}
+pub fn scene_colors(theme: &mosaic_core::settings::Theme, system_light: bool) -> SceneColors {
+    use mosaic_core::settings::{AccentSource, Material};
+    SCENE_SOURCE.with_borrow(|(portal, wallpaper, _)| {
+        let light = match theme.mode {
+            ThemeMode::Dark => false,
+            ThemeMode::Light => true,
+            ThemeMode::System => system_light,
+        };
+        let accent = if !theme.accent.is_empty() {
+            &theme.accent
+        } else if theme.accent_source == AccentSource::Wallpaper && !wallpaper.is_empty() {
+            wallpaper
+        } else {
+            portal
+        };
+        let tint = (theme.material == Material::WallpaperTint)
+            .then(|| palette::rgb(wallpaper))
+            .flatten();
+        let p = palette::resolve(
+            light,
+            palette::workbench_accent(accent),
+            tint,
+            theme.surface_opacity,
+        );
+        let [canvas, panel, card, text, secondary, accent_ink] = p.scene.map(|[r, g, b]| {
+            gdk::RGBA::new(
+                f32::from(r) / 255.,
+                f32::from(g) / 255.,
+                f32::from(b) / 255.,
+                1.,
+            )
+        });
+        SceneColors {
+            canvas,
+            panel,
+            card,
+            text,
+            secondary,
+            accent_ink,
+            accent: gdk::RGBA::parse(p.accent).unwrap_or(accent_ink),
+        }
+    })
+}
 pub enum Swatch {
     Accent,
     Panel,

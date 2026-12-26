@@ -1,6 +1,8 @@
 use crate::workbench::navigation::Page;
 use gtk::{gio, glib, prelude::*};
 pub(super) fn run() -> glib::ExitCode {
+    // Bounded local preference reads precede the GTK event loop.
+    super::window::preload();
     let app = gtk::Application::builder()
         .application_id("org.mosaic.TaskManager")
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)

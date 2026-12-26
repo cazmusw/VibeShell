@@ -20,6 +20,7 @@ struct Last {
 #[derive(Default)]
 pub(super) struct DrmTracker {
     enabled: bool,
+    discard_pending: bool,
     pending: Option<Receiver<(Capture, usize)>>,
     cursor: usize,
     requested: Option<Instant>,
@@ -29,8 +30,13 @@ pub(super) struct DrmTracker {
 impl DrmTracker {
     pub(super) fn enabled(&mut self, enabled: bool) {
         if self.enabled != enabled {
+            // Never abandon a live helper on a toggle. Drain and discard its old
+            // result before admitting another job; do not retain other raw observations.
             *self = Self {
                 enabled,
+                discard_pending: self.pending.is_some(),
+                pending: self.pending.take(),
+                requested: self.requested,
                 ..Self::default()
             };
         }
@@ -84,7 +90,31 @@ impl DrmTracker {
             "No unambiguous DRM counters in sample"
         };
     }
+    // Keep the receiver until its existing helper completes. No owner data from
+    // an invalidated interval may be used, and no new helper starts here.
+    pub(super) fn reset_rates(&mut self) {
+        self.discard_pending = self.pending.is_some();
+        self.by_id.clear();
+        self.status = "";
+        self.discard_obsolete();
+    }
+    pub(super) fn discard_obsolete(&mut self) -> bool {
+        if self.discard_pending {
+            if matches!(
+                self.pending.as_ref().map(Receiver::try_recv),
+                Some(Err(mpsc::TryRecvError::Empty))
+            ) {
+                return true;
+            }
+            self.pending = None;
+            self.discard_pending = false;
+        }
+        false
+    }
     pub(super) fn sample(&mut self, rows: &mut [Process], now: Instant) -> Option<&'static str> {
+        if self.discard_obsolete() {
+            return self.enabled.then_some("Collecting baseline");
+        }
         if !self.enabled {
             return None;
         }
@@ -188,5 +218,78 @@ mod tests {
             (b, t + Duration::from_secs(6), drm::test_clients(raw)),
         ]);
         assert_eq!(tracker.by_id[&b].vram, Some(8192));
+    }
+}
+
+#[cfg(test)]
+mod toggle_tests {
+    use super::*;
+
+    #[test]
+    fn pause_and_manual_refresh_keep_held_worker_until_non_sampling_drain() {
+        let mut tracker = DrmTracker::default();
+        tracker.enabled(true);
+        let now = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        tracker.pending = Some(rx);
+        tracker.requested = Some(now);
+        for _ in 0..50 {
+            // Pause, repeated F5, then rapid off/on while old helper is held.
+            tracker.reset_rates();
+            tracker.sample(&mut [], now);
+            tracker.enabled(false);
+            assert!(tracker.discard_obsolete());
+            tracker.enabled(true);
+            assert!(tracker.pending.is_some());
+        }
+        tracker.enabled(false);
+        tx.send((Vec::new(), 77)).unwrap();
+        assert!(!tracker.discard_obsolete());
+        assert!(tracker.pending.is_none() && !tracker.discard_pending);
+        assert!(tracker.by_id.is_empty() && tracker.cursor != 77);
+    }
+    #[test]
+    fn disabled_frames_drain_a_delayed_private_report_without_admitting_a_second_worker() {
+        let mut tracker = DrmTracker::default();
+        tracker.enabled(true);
+        let now = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        tracker.pending = Some(rx);
+        tracker.requested = Some(now);
+        tracker.enabled(false);
+        for _ in 0..5 {
+            assert_eq!(tracker.sample(&mut [], now), None);
+            assert!(tracker.pending.is_some());
+        }
+        tx.send((Vec::new(), 77)).unwrap();
+        for _ in 0..5 {
+            assert_eq!(tracker.sample(&mut [], now), None);
+            assert!(tracker.pending.is_none());
+            assert!(!tracker.discard_pending);
+        }
+        tracker.enabled(true);
+        assert!(tracker.pending.is_none());
+        assert!(tracker.by_id.is_empty() && tracker.cursor == 0);
+    }
+    #[test]
+    fn toggling_does_not_detach_or_replay_an_inflight_sample() {
+        let mut tracker = DrmTracker::default();
+        tracker.enabled(true);
+        let now = Instant::now();
+        let (tx, rx) = mpsc::channel();
+        tracker.pending = Some(rx);
+        tracker.requested = Some(now);
+        for _ in 0..50 {
+            tracker.enabled(false);
+            tracker.enabled(true);
+        }
+        assert!(
+            tracker.pending.is_some(),
+            "a replacement worker could start before the old one exits"
+        );
+        tx.send((Vec::new(), 77)).unwrap();
+        tracker.sample(&mut [], now);
+        assert!(tracker.pending.is_none());
+        assert_ne!(tracker.cursor, 77);
     }
 }

@@ -69,3 +69,37 @@
 .mosaic-surface .suggested-action { background-color: var(--mosaic-action-fill); color: var(--mosaic-on-accent); }
 .mosaic-surface .suggested-action:focus:focus-visible { outline-color: var(--mosaic-on-accent); }
 .mosaic-surface separator { background: var(--mosaic-divider); min-height: 1px; min-width: 1px; }
+
+/* Opt-in native system applications. All colors come from the live session
+ * palette; the selected state has shape as well as color. No backdrop blur. */
+.mosaic-workbench .mosaic-toolbar {
+  background-color: var(--mosaic-title); color: var(--mosaic-text);
+  border-bottom: 1px solid var(--mosaic-divider); padding: 4px 8px;
+}
+.mosaic-workbench .mosaic-nav { background-color: var(--mosaic-sidebar); color: var(--mosaic-text); }
+.mosaic-workbench .mosaic-card {
+  background-color: var(--mosaic-card); color: var(--mosaic-text);
+  border: 1px solid var(--mosaic-divider); box-shadow: none;
+}
+.mosaic-workbench .mosaic-muted {color: var(--mosaic-secondary);}
+.mosaic-workbench .mosaic-section-title {font-weight: 600; font-size: 1.16rem;}
+.mosaic-workbench .mosaic-selected {
+  background-color: var(--mosaic-selected); color: var(--mosaic-text);
+  box-shadow: inset 3px 0 var(--mosaic-accent-ink);
+}
+.mosaic-workbench .preview-frame {
+  background-color: var(--mosaic-canvas); color: var(--mosaic-text);
+  border: 1px solid var(--mosaic-divider); border-radius: var(--mw-radius);
+}
+.mosaic-workbench popover > contents {
+  background-color: var(--mosaic-card); color: var(--mosaic-text);
+  border: 1px solid var(--mosaic-control-line); border-radius: var(--mw-radius);
+}
+.mosaic-workbench switch:checked {background-color: var(--mosaic-action-fill);}
+.mosaic-workbench scrollbar slider {min-width: 5px; min-height: 5px; background-color: var(--mosaic-control-line);}
+.mosaic-workbench .mosaic-nav button, .mosaic-workbench switch {
+  transition: background-color var(--mw-micro) ease-out;
+}
+.mosaic-workbench expander title:focus-visible {
+  outline: 3px solid var(--mosaic-focus); outline-offset: -3px;
+}

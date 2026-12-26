@@ -5,6 +5,11 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
 
+// Home may report a completed explicit check. Opening Home never triggers one.
+thread_local! { static LAST_CHECK: Cell<Option<(u64,u64)>> = const { Cell::new(None) }; }
+pub(super) fn last_check() -> Option<(u64, u64)> {
+    LAST_CHECK.with(Cell::get)
+}
 type ReviewedRequest = (String, &'static str, &'static str, usize);
 type Text = (&'static str, &'static str);
 type LocaleBinding = Box<dyn Fn(bool)>;
@@ -487,6 +492,7 @@ impl Apps {
                 .set(data["total"].as_u64().unwrap_or_default() as usize);
             let rows = data["rows"].as_array().cloned().unwrap_or_default();
             if op == "check" {
+                LAST_CHECK.set(data["updates"].as_u64().zip(data["failed"].as_u64()));
                 self.checked.replace(rows);
                 self.show(
                     &self.checked.borrow()

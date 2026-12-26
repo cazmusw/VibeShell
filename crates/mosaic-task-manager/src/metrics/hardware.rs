@@ -118,6 +118,20 @@ pub(super) fn inventory(o: &mut Telemetry) {
         );
     }
 }
+// A known source that changed while reading must not report values at all.
+// Unknown identity can still yield instantaneous observations, never a joined history.
+fn finish_source(
+    o: &mut Telemetry,
+    first: usize,
+    sources: &mut source_generation::Tracker,
+    source: Option<source_generation::Ticket>,
+) -> bool {
+    let had_pin = source.is_some();
+    let generation = source.and_then(|ticket| sources.finish(ticket));
+    let valid = !had_pin || generation.is_some();
+    o.tag_source(first, generation, valid);
+    valid
+}
 fn nvml(o: &mut Telemetry, n: &Nvml) {
     if let Ok(driver) = n.sys_driver_version() {
         o.detail("gpu", "NVIDIA driver", driver)
@@ -127,11 +141,23 @@ fn nvml(o: &mut Telemetry, n: &Nvml) {
             continue;
         };
         let name = d.name().unwrap_or_else(|_| format!("NVIDIA {i}"));
-        let prefix = format!("gpu:{}", d.uuid().unwrap_or_else(|_| format!("nvidia{i}")));
+        let uuid = d.uuid().ok().filter(|v| !v.trim().is_empty());
+        let prefix = format!(
+            "gpu:{}",
+            uuid.clone().unwrap_or_else(|| format!("nvidia{i}"))
+        );
+        let first = o.series.len();
         o.detail("gpu", format!("GPU {i}"), &name);
         if let Ok(p) = d.pci_info() {
             o.detail("gpu", format!("{name} PCI"), p.bus_id);
         }
+        let busy = d
+            .utilization_rates()
+            .ok()
+            .map(|v| v.gpu)
+            .filter(|v| *v <= 100);
+        let mem = d.memory_info().ok();
+
         let mut add = |id: &str, l: &str, unit: &'static str, v: Option<f64>| {
             if let Some(v) = v {
                 o.gauge(
@@ -142,12 +168,7 @@ fn nvml(o: &mut Telemetry, n: &Nvml) {
                 )
             }
         };
-        add(
-            "busy",
-            "GPU",
-            "%",
-            d.utilization_rates().ok().map(|v| f64::from(v.gpu)),
-        );
+        add("busy", "GPU", "%", busy.map(f64::from));
         add(
             "decode",
             "Video decode",
@@ -164,7 +185,7 @@ fn nvml(o: &mut Telemetry, n: &Nvml) {
                 .ok()
                 .map(|v| f64::from(v.utilization)),
         );
-        let mem = d.memory_info().ok();
+
         add("vram", "VRAM", "B", mem.as_ref().map(|m| m.used as f64));
         add(
             "temp",
@@ -190,12 +211,23 @@ fn nvml(o: &mut Telemetry, n: &Nvml) {
                 d.clock_info(kind).ok().map(|x| f64::from(x) * 1e6),
             )
         }
-        if let Some(m) = mem {
-            o.detail("gpu", format!("{name} VRAM total"), bytes(m.total))
+        let end = d.uuid().ok().filter(|v| !v.trim().is_empty());
+        let valid = uuid.is_none() || uuid == end;
+        let generation = uuid.filter(|_| valid).map(|id| format!("nvml:{id}"));
+        o.tag_source(first, generation, valid);
+        if valid {
+            o.gpu(&name, busy, mem.as_ref().map(|v| (v.used, v.total)));
+            if let Some(m) = mem {
+                o.detail("gpu", format!("{name} VRAM total"), bytes(m.total));
+            }
         }
     }
 }
-pub(super) fn sample(o: &mut Telemetry, n: Option<&Nvml>) {
+pub(super) fn sample(
+    o: &mut Telemetry,
+    n: Option<&Nvml>,
+    sources: &mut source_generation::Tracker,
+) {
     if let Some(v) = number("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq") {
         o.gauge(
             "cpu:frequency",
@@ -223,6 +255,8 @@ pub(super) fn sample(o: &mut Telemetry, n: Option<&Nvml>) {
         if !z.starts_with("thermal_zone") {
             continue;
         }
+        let source = sources.begin(&zone, false);
+        let first = o.series.len();
         if let Some(t) = read(zone.join("temp")).and_then(|s| s.parse::<i64>().ok()) {
             let label = read(zone.join("type")).unwrap_or_else(|| z.clone());
             o.gauge(
@@ -232,8 +266,11 @@ pub(super) fn sample(o: &mut Telemetry, n: Option<&Nvml>) {
                 Some(t as f64 / 1000.),
             );
         }
+        finish_source(o, first, sources, source);
     }
     for hw in entries("/sys/class/hwmon") {
+        let source = sources.begin(&hw, false);
+        let first = o.series.len();
         let chip = read(hw.join("name")).unwrap_or_else(|| name(&hw));
         let id = name(&hw);
         for sensor in entries(&hw) {
@@ -282,34 +319,50 @@ pub(super) fn sample(o: &mut Telemetry, n: Option<&Nvml>) {
                 );
             }
         }
+        finish_source(o, first, sources, source);
     }
     for supply in entries("/sys/class/power_supply") {
+        let source = sources.begin(&supply, false);
+        let first = o.series.len();
         let id = name(&supply);
-        if let Some(t) = read(supply.join("type")) {
+        let kind = read(supply.join("type"));
+        let status = read(supply.join("status"));
+        if let Some(t) = kind.as_deref() {
             o.detail(
                 "power",
                 format!("{id} {t}"),
-                read(supply.join("status"))
+                status
+                    .clone()
                     .or_else(|| read(supply.join("online")))
                     .unwrap_or_default(),
-            )
+            );
         }
-        let measured = number(supply.join("power_now"))
-            .map(|v| v as f64 / 1e6)
-            .or_else(|| {
-                Some(
-                    number(supply.join("current_now"))? as f64
-                        * number(supply.join("voltage_now"))? as f64
-                        / 1e12,
-                )
-            });
-        if let Some(w) = measured {
+        let signed = |key: &str| read(supply.join(key))?.parse::<i64>().ok();
+        let direct = signed("power_now");
+        let measured = if direct.is_some() {
+            super::super::physical_totals::watts(direct, None, None)
+        } else {
+            super::super::physical_totals::watts(
+                None,
+                signed("current_now"),
+                number(supply.join("voltage_now")),
+            )
+        };
+        let battery = kind.as_deref() == Some("Battery")
+            && number(supply.join("present")) != Some(0)
+            && read(supply.join("scope")).as_deref() != Some("Device");
+        if let Some((w, estimate)) = measured {
+            let descriptor = if estimate {
+                "power (estimated: current × voltage)"
+            } else {
+                "power"
+            };
             o.gauge(
                 format!("power:{id}:draw"),
-                format!("{id} power"),
+                format!("{id} {descriptor}"),
                 "W",
                 Some(w),
-            )
+            );
         }
         if let Some(v) = number(supply.join("capacity")) {
             o.gauge(
@@ -318,6 +371,13 @@ pub(super) fn sample(o: &mut Telemetry, n: Option<&Nvml>) {
                 "%",
                 Some(v as f64),
             )
+        }
+        let valid = finish_source(o, first, sources, source);
+        if battery {
+            o.battery.push(
+                status.as_deref().filter(|_| valid),
+                measured.filter(|_| valid),
+            );
         }
     }
     if let Some(n) = n {
@@ -332,22 +392,32 @@ pub(super) fn sample(o: &mut Telemetry, n: Option<&Nvml>) {
             continue;
         }
         let d = card.join("device");
-        for (file, label, unit) in [
-            ("gpu_busy_percent", "GPU busy", "%"),
-            ("mem_info_vram_used", "VRAM", "B"),
-            ("mem_info_gtt_used", "GTT", "B"),
+        let source = sources.begin(&card, true);
+        let first = o.series.len();
+        let busy = number(d.join("gpu_busy_percent"))
+            .and_then(|x| u32::try_from(x).ok())
+            .filter(|v| *v <= 100);
+        let used = number(d.join("mem_info_vram_used"));
+        let total = number(d.join("mem_info_vram_total"));
+
+        for (file, label, unit, value) in [
+            ("gpu_busy_percent", "GPU busy", "%", busy.map(u64::from)),
+            ("mem_info_vram_used", "VRAM", "B", used),
+            (
+                "mem_info_gtt_used",
+                "GTT",
+                "B",
+                number(d.join("mem_info_gtt_used")),
+            ),
         ] {
-            if let Some(v) = number(d.join(file)) {
+            if let Some(v) = value {
                 o.gauge(
                     format!("gpu:{id}:{file}"),
                     format!("{id} {label}"),
                     unit,
                     Some(v as f64),
-                )
+                );
             }
-        }
-        if let Some(v) = number(d.join("mem_info_vram_total")) {
-            o.detail("gpu", format!("{id} VRAM total"), bytes(v))
         }
         if let Some(f) = number(card.join("gt_cur_freq_mhz")) {
             o.gauge(
@@ -356,6 +426,12 @@ pub(super) fn sample(o: &mut Telemetry, n: Option<&Nvml>) {
                 "Hz",
                 Some(f as f64 * 1e6),
             )
+        }
+        if finish_source(o, first, sources, source) {
+            o.gpu(&id, busy, used.zip(total));
+            if let Some(total) = total {
+                o.detail("gpu", format!("{id} VRAM total"), bytes(total));
+            }
         }
     }
 }

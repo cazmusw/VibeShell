@@ -10,21 +10,36 @@ pub(super) fn install(window: &gtk::ApplicationWindow) -> gtk::SearchEntry {
     name.add_css_class("task-product");
     brand.append(&name);
     header.pack_start(&brand);
+    let search = gtk::SearchEntry::builder()
+        .placeholder_text(t("Поиск по текущему разделу", "Search this page"))
+        .search_delay(35)
+        .width_chars(18)
+        .build();
     let weak = name.downgrade();
+    let entry = search.downgrade();
     window.connect_realize(move |w| {
         if let Some(surface) = w.surface() {
             let name = weak.clone();
+            let entry = entry.clone();
             surface.connect_layout(move |_, width, _| {
+                if let Some(search) = entry.upgrade() {
+                    let n = if width >= 760 {
+                        25
+                    } else if width >= 500 {
+                        18
+                    } else {
+                        12
+                    };
+                    if search.width_chars() != n {
+                        search.set_width_chars(n);
+                    }
+                }
                 if let Some(name) = name.upgrade() {
                     name.set_visible(width >= 780);
                 }
             });
         }
     });
-    let search = gtk::SearchEntry::builder()
-        .placeholder_text(t("Поиск по текущему разделу", "Search this page"))
-        .width_chars(24)
-        .build();
     search.update_property(&[gtk::accessible::Property::Label(t(
         "Поиск по текущему разделу",
         "Search this page",

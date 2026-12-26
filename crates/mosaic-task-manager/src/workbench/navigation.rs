@@ -133,6 +133,7 @@ impl Nav {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
         widget.add_css_class("mosaic-sidebar");
         widget.add_css_class("task-nav");
+        widget.add_css_class("mosaic-nav");
         let compact = gtk::ToggleButton::new();
         compact.set_child(Some(&super::glyph::glyph("compact", 18)));
         compact.set_halign(gtk::Align::Start);

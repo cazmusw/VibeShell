@@ -10,6 +10,11 @@ pub(super) fn rgb(s: &str) -> Option<[u8; 3]> {
         u8::from_str_radix(&v[4..6], 16).ok()?,
     ])
 }
+/// A neutral Fluent blue only when no desktop, wallpaper or manual accent was
+/// provided. Preserve the existing fallback of applications not opting in.
+pub(super) fn workbench_accent(raw: &str) -> &str {
+    if rgb(raw).is_some() { raw } else { "#0067C0" }
+}
 fn luminance(rgb: [u8; 3]) -> f64 {
     let [r, g, b] = rgb.map(|c| {
         let n = f64::from(c) / 255.;
@@ -85,6 +90,7 @@ fn blend(a: [u8; 3], b: [u8; 3], percent_b: u32) -> [u8; 3] {
 /// the text contrast target on both an all-white and an all-black desktop backdrop.
 pub(super) struct Palette {
     pub css: String,
+    pub scene: [[u8; 3]; 6],
     pub accent: String,
     pub panel: String,
     pub dock: String,
@@ -158,6 +164,14 @@ pub(super) fn resolve(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity:
          --accent-fg-color: var(--mosaic-on-accent);\n}}\n"
     ));
     Palette {
+        scene: [
+            resolved[0],
+            resolved[2],
+            resolved[4],
+            resolved[8],
+            resolved[9],
+            rgb(&ink).unwrap(),
+        ],
         css,
         accent,
         panel: hex(resolved[2]),
@@ -171,6 +185,13 @@ fn css(light: bool, accent: &str, tint: Option<[u8; 3]>, opacity: u32) -> String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workbench_default_never_overrides_an_explicit_accent() {
+        assert_eq!(workbench_accent(""), "#0067C0");
+        for chosen in ["#F000A0", "#000000", "#1177A3"] {
+            assert_eq!(workbench_accent(chosen), chosen);
+        }
+    }
     #[test]
     fn arbitrary_accent_cannot_inject_css() {
         assert!(!css(false, "red; } * {", None, 100).contains("* {"));

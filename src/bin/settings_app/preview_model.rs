@@ -9,11 +9,15 @@ pub(super) fn progress(ms: f64, start: f64, duration: f64) -> f64 {
     }
 }
 pub(super) fn easing(which: &str, v: f64) -> f64 {
-    match which {
-        "ease_out" => 1. - (1. - v).powi(3),
-        "ease_in_out" => v * v * (3. - 2. * v),
-        _ => v,
-    }
+    use mosaic_core::settings::HoverEasing;
+    mosaic_core::dock_model::ease(
+        match which {
+            "ease_out" => HoverEasing::EaseOut,
+            "ease_in_out" => HoverEasing::EaseInOut,
+            _ => HoverEasing::Linear,
+        },
+        v,
+    )
 }
 pub(super) fn span(key: &str, n: f64) -> f64 {
     match key {

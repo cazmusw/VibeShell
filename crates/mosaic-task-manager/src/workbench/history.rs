@@ -42,6 +42,7 @@ pub struct Recorder {
     last: Option<Instant>,
     saved: Option<Instant>,
     ready: bool,
+    dirty: bool,
     epoch: u64,
     previous: HashMap<Identity, Counters>,
 }
@@ -60,7 +61,7 @@ pub fn day() -> u64 {
         / 86_400
 }
 impl Recorder {
-    pub fn observe(&mut self, enabled: bool, epoch: u64, rows: &[Process]) -> std::io::Result<()> {
+    pub fn maintain(&mut self, enabled: bool, epoch: u64) -> std::io::Result<()> {
         let path = path();
         if !self.ready {
             match load(&path) {
@@ -72,6 +73,7 @@ impl Recorder {
         }
         if self.epoch != epoch {
             self.rows.clear();
+            self.dirty = false;
             self.previous.clear();
             self.epoch = epoch;
             self.last = None;
@@ -84,19 +86,45 @@ impl Recorder {
         let today = day();
         self.rows.retain(|(d, _), _| *d <= today && today - *d < 7);
         if !enabled {
-            if self.last.is_some() && !self.rows.is_empty() {
+            if self.dirty {
                 persist(&path, &self.rows)?;
                 self.saved = None;
+                self.dirty = false;
             }
             self.last = None;
             self.previous.clear();
             return Ok(());
         }
-        let now = Instant::now();
+        Ok(())
+    }
+    pub fn break_history(&mut self) {
+        self.last = None;
+        self.previous.clear();
+    }
+    pub fn observe_at(
+        &mut self,
+        epoch: u64,
+        rows: &[Process],
+        now: Instant,
+    ) -> std::io::Result<()> {
+        self.maintain(true, epoch)?;
+        self.accumulate(day(), rows, now);
+        if self.dirty
+            && self
+                .saved
+                .is_none_or(|s| now.saturating_duration_since(s) >= Duration::from_secs(30))
+        {
+            persist(&path(), &self.rows)?;
+            self.saved = Some(now);
+            self.dirty = false;
+        }
+        Ok(())
+    }
+    fn accumulate(&mut self, today: u64, rows: &[Process], now: Instant) {
         let dt = self
             .last
             .replace(now)
-            .map(|p| now.duration_since(p).as_secs_f64())
+            .map(|p| now.saturating_duration_since(p).as_secs_f64())
             .unwrap_or_default();
         let previous = std::mem::replace(
             &mut self.previous,
@@ -115,7 +143,7 @@ impl Recorder {
                 .collect(),
         );
         if dt == 0. || dt > 12. {
-            return Ok(());
+            return;
         }
         #[derive(Default)]
         struct Sample {
@@ -175,6 +203,7 @@ impl Recorder {
                 continue;
             }
             let v = self.rows.entry((today, name.to_owned())).or_default();
+            self.dirty = true;
             v.seconds += dt;
             v.tcp_bytes = net_add(v.tcp_bytes, tcp);
             if let Some((ticks, hz)) = ticks.zip(hz) {
@@ -195,14 +224,6 @@ impl Recorder {
                 v.io_valid = true;
             }
         }
-        if self
-            .saved
-            .is_none_or(|s| s.elapsed() >= Duration::from_secs(30))
-        {
-            persist(&path, &self.rows)?;
-            self.saved = Some(now);
-        }
-        Ok(())
     }
     pub fn summary(&self, days: u64, query: &str) -> String {
         let today = day();
@@ -364,4 +385,44 @@ fn load(path: &Path) -> std::io::Result<BTreeMap<(u64, String), Usage>> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failed_sample_and_quick_pause_do_not_accrue_time_or_counters_across_gap() {
+        let mut recorder = Recorder::default();
+        let now = Instant::now();
+        let mut p = crate::table::stress::fixture(8);
+        p.gpu_busy_pct = Some(20);
+        p.rss_kib = Some(500);
+        let name = p.name.clone();
+        let mut accept = |rec: &mut Recorder, secs: u64, ticks: u64| {
+            p.ticks = ticks;
+            rec.accumulate(
+                123,
+                std::slice::from_ref(&p),
+                now + Duration::from_secs(secs),
+            );
+        };
+        accept(&mut recorder, 0, 10);
+        accept(&mut recorder, 1, 20);
+        recorder.break_history(); // collection returned an error, never observe stale previous rows
+        accept(&mut recorder, 3, 200);
+        assert_eq!(recorder.rows[&(123, name.clone())].seconds, 1.);
+        recorder.break_history(); // quick Pause -> resume
+        accept(&mut recorder, 4, 300);
+        accept(&mut recorder, 5, 310);
+        let v = &recorder.rows[&(123, name)];
+        assert_eq!(v.seconds, 2.);
+        assert_eq!(v.rss_weight, 2.);
+        assert_eq!(v.rss_sum, 1000.);
+        assert_eq!(v.gpu_weight, 2.);
+        assert_eq!(v.gpu_sum, 40.);
+        assert!(recorder.dirty);
+        if let Some(hz) = processes::ticks_per_second() {
+            assert!((v.cpu_seconds - 20. / hz as f64).abs() < 1e-8);
+        }
+    }
 }

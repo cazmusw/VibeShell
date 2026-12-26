@@ -27,12 +27,26 @@ pub fn exact(s: &str) -> Option<Exact<'_>> {
     };
     Some(Exact::Unit { system, name })
 }
+/// Keep the systemd instance name verbatim; ordinary text search is case-insensitive.
+pub fn normalize(s: &str) -> String {
+    let s = s.trim();
+    if matches!(exact(s), Some(Exact::Unit { .. })) {
+        s.to_owned()
+    } else {
+        s.to_lowercase()
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn exact_routes_do_not_match_substrings() {
         assert_eq!(exact("pid:12"), Some(Exact::Pid(12)));
+        assert_eq!(
+            normalize(" unit:user:Example@Case.service "),
+            "unit:user:Example@Case.service"
+        );
+        assert_eq!(normalize(" Ordinary TEXT "), "ordinary text");
         assert_eq!(exact("uid:0"), Some(Exact::Uid(0)));
         assert_eq!(
             exact("unit:user:example.service"),

@@ -4,18 +4,29 @@ use crate::{
     menu,
     table::{Row, category_label},
 };
-use gtk::{gio, glib, prelude::*};
+use gtk::{glib, prelude::*};
 use std::cmp::Ordering;
 type CellText = fn(&Row) -> String;
-type Compare = fn(&Row, &Row) -> Ordering;
+pub(super) type Compare = fn(&Row, &Row) -> Ordering;
 type Column = (&'static str, i32, CellText, Compare, bool);
-fn specs() -> [Column; 19] {
+fn specs() -> [Column; 20] {
     [
         (
             t("Процесс", "Process"),
-            0,
-            |r| r.name.clone(),
-            |a, b| a.process.name.cmp(&b.process.name),
+            220,
+            |r| {
+                if r.members > 1 {
+                    format!(
+                        "{} {} ({})",
+                        if r.expanded { "▾" } else { "▸" },
+                        r.name,
+                        r.members
+                    )
+                } else {
+                    r.name.clone()
+                }
+            },
+            |a, b| a.name.cmp(&b.name),
             true,
         ),
         (
@@ -182,6 +193,13 @@ fn specs() -> [Column; 19] {
             },
             false,
         ),
+        (
+            t("Мощность", "Power"),
+            116,
+            |_| t("н/д", "N/A").to_owned(),
+            |_, _| Ordering::Equal,
+            false,
+        ),
     ]
 }
 pub(super) fn grouped_sort(view: &gtk::ColumnView) -> Option<(Compare, bool)> {
@@ -193,14 +211,121 @@ pub(super) fn grouped_sort(view: &gtk::ColumnView) -> Option<(Compare, bool)> {
         sorter.primary_sort_order() == gtk::SortType::Descending,
     ))
 }
-pub(super) fn install(view: &gtk::ColumnView) {
+pub(super) fn fit_width(view: &gtk::ColumnView, col: &gtk::ColumnViewColumn) -> i32 {
+    let key = col.id().unwrap_or_default();
+    if key == "name" {
+        return -1;
+    }
+    let standard = super::layout::KEYS
+        .iter()
+        .position(|id| *id == key.as_str())
+        .map_or(90, |i| specs()[i].1);
+    let example = match key.as_str() {
+        "read" | "write" | "tcp-rx" | "tcp-tx" => "999.9 MB/s",
+        "rss" | "vram" | "vm" => "99999.9 MiB",
+        "elapsed" => "99999:59:59",
+        "cpu" | "gpu" => "9999.9 %",
+        _ => "999999",
+    };
+    let title = col.title().unwrap_or_default();
+    let measured = view
+        .create_pango_layout(Some(&title))
+        .pixel_size()
+        .0
+        .max(view.create_pango_layout(Some(example)).pixel_size().0);
+    standard.max(measured + 28).clamp(52, 640)
+}
+pub(super) fn title(key: &str) -> Option<&'static str> {
+    let i = super::layout::KEYS.iter().position(|k| *k == key)?;
+    Some(specs()[i].0)
+}
+pub(super) fn update_totals(view: &gtk::ColumnView, l: &crate::metrics::Load) {
+    use crate::display_values::{pct, rate};
+    let names = specs();
+    let cols = view.columns();
+    for i in 0..cols.n_items() {
+        let Some(c) = cols.item(i).and_downcast::<gtk::ColumnViewColumn>() else {
+            continue;
+        };
+        let Some(key) = c.id() else { continue };
+        let Some(n) = super::layout::KEYS.iter().position(|k| *k == key.as_str()) else {
+            continue;
+        };
+        let unavailable = || t("н/д", "N/A").to_owned();
+        let value = match key.as_str() {
+            "cpu" => l.cpu.map_or_else(unavailable, |v| pct(Some(v))),
+            "rss" => l
+                .memory
+                .filter(|(_, total)| *total > 0)
+                .map_or_else(unavailable, |(used, total)| {
+                    format!("{} %", u128::from(used) * 100 / u128::from(total))
+                }),
+            "read" | "write" => l
+                .disk
+                .map_or_else(unavailable, |(a, b)| rate(if n == 8 { a } else { b })),
+            "tcp-rx" | "tcp-tx" => l.network.map_or_else(unavailable, |(a, b)| {
+                format!(
+                    "{} {}",
+                    t("все:", "all:"),
+                    rate(if n == 17 { a } else { b })
+                )
+            }),
+            "gpu" => l
+                .gpu_busy_percent
+                .map_or_else(unavailable, |v| format!("{v} %")),
+            "power" => l.power_watts.map_or_else(unavailable, |v| {
+                format!(
+                    "{}{v:.1} {}",
+                    if l.power_estimated { "≈" } else { "" },
+                    t("Вт", "W")
+                )
+            }),
+            _ => continue,
+        };
+        let text = format!("{}\n{value}", names[n].0);
+        if c.title().as_deref() != Some(&text) {
+            c.set_title(Some(&text));
+        }
+    }
+}
+pub(super) fn headers() -> gtk::SignalListItemFactory {
+    let f = gtk::SignalListItemFactory::new();
+    f.connect_setup(|_, item| {
+        let h = item.downcast_ref::<gtk::ListHeader>().unwrap();
+        let label = gtk::Label::builder().xalign(0.).build();
+        label.add_css_class("task-category-heading");
+        h.set_child(Some(&label));
+    });
+    f.connect_bind(|_, item| {
+        let h = item.downcast_ref::<gtk::ListHeader>().unwrap();
+        if let (Some(row), Some(label)) = (
+            h.item().and_downcast::<glib::BoxedAnyObject>(),
+            h.child().and_downcast::<gtk::Label>(),
+        ) {
+            let text = match row.borrow::<Row>().category {
+                "app" => t("Приложения", "Applications"),
+                "system" => t("Системные процессы", "System processes"),
+                _ => t("Фоновые процессы", "Background processes"),
+            };
+            label.set_text(text);
+        }
+    });
+    f
+}
+#[path = "cells.rs"]
+mod cells;
+pub(super) use cells::{Cells, Scale, changed};
+pub(super) fn install(view: &gtk::ColumnView) -> Cells {
+    let cells = Cells::default();
     for (idx, (title, width, text, compare, visible)) in specs().into_iter().enumerate() {
         let f = gtk::SignalListItemFactory::new();
         f.connect_setup(move |_, item| {
             let i = item.downcast_ref::<gtk::ListItem>().unwrap();
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             if idx == 0 {
-                let image = gtk::Image::new();
+                let image = gtk::Image::builder()
+                    .accessible_role(gtk::AccessibleRole::Presentation)
+                    .build();
                 image.set_pixel_size(16);
                 line.append(&image);
             }
@@ -217,59 +342,13 @@ pub(super) fn install(view: &gtk::ColumnView) {
             line.append(&l);
             i.set_child(Some(&line));
         });
-        f.connect_bind(move |_, item| {
-            let i = item.downcast_ref::<gtk::ListItem>().unwrap();
-            let (Some(box_), Some(o)) = (
-                i.child().and_downcast::<gtk::Box>(),
-                i.item().and_downcast::<glib::BoxedAnyObject>(),
-            ) else {
-                return;
-            };
-            let r = o.borrow::<Row>();
-            let l = box_.last_child().and_downcast::<gtk::Label>().unwrap();
-            let mut val = text(&r);
-            if r.members > 1 && matches!(idx, 12 | 13) && val != "—" {
-                val = format!("{} {val}", t("макс.", "max"));
-            }
-            l.set_text(&val);
-            l.set_tooltip_text(Some(&val));
-            if idx == 0
-                && let Some(im) = box_.first_child().and_downcast::<gtk::Image>()
-            {
-                if let Some(icon) = r
-                    .icon
-                    .as_deref()
-                    .and_then(|s| gio::Icon::for_string(s).ok())
-                {
-                    im.set_from_gicon(&icon);
-                } else {
-                    im.set_icon_name(Some("application-x-executable-symbolic"));
-                }
-            }
-            for cls in ["heat-1", "heat-2", "heat-3"] {
-                box_.remove_css_class(cls);
-            }
-            let value = match idx {
-                5 => r.aggregate_cpu.unwrap_or(0) as u64,
-                6 => r.aggregate_ram.unwrap_or(0) / 2048,
-                8 => r.resources.io.map_or(0, |(a, _)| a / 100_000),
-                9 => r.resources.io.map_or(0, |(_, b)| b / 100_000),
-                12 => u64::from(r.resources.gpu.unwrap_or(0)) * 3,
-                13 => r.resources.vram.unwrap_or(0) / (2 * 1024 * 1024),
-                17 => r.resources.tcp.map_or(0, |(r, _)| r / 100_000),
-                18 => r.resources.tcp.map_or(0, |(_, w)| w / 100_000),
-                _ => 0,
-            };
-            if value > 0 {
-                box_.add_css_class(if value >= 250 {
-                    "heat-3"
-                } else if value >= 50 {
-                    "heat-2"
-                } else {
-                    "heat-1"
-                });
-            }
+        let bound = cells.clone();
+        f.connect_bind(move |_, obj| {
+            let item = obj.downcast_ref::<gtk::ListItem>().unwrap();
+            bound.bind(item, idx, text);
         });
+        let bound = cells.clone();
+        f.connect_unbind(move |_, obj| bound.unbind(obj));
         let col = gtk::ColumnViewColumn::new(Some(title), Some(f));
         col.set_id(Some(super::layout::KEYS[idx]));
         col.set_expand(idx == 0);
@@ -288,4 +367,5 @@ pub(super) fn install(view: &gtk::ColumnView) {
             view.sort_by_column(Some(&col), gtk::SortType::Descending);
         }
     }
+    cells
 }

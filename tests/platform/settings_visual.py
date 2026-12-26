@@ -58,6 +58,12 @@ def check_open_page(env, ui, out, locale, tool, wait, open_page):
     key("-k","Escape")
     wait(lambda:ui.has("Test SSID"))
     key("-k","Tab")
+    # The shell wins over TOML while online. Explicitly release only this
+    # fixture's D-Bus name before testing the offline file-monitor fallback.
+    marker=Path(env["XDG_RUNTIME_DIR"])/"stop-shell-fixture"
+    owner=ui.call("org.freedesktop.DBus","/org/freedesktop/DBus","org.freedesktop.DBus","NameHasOwner",GLib.Variant("(s)",("org.mosaic.Shell1",)))
+    if owner:
+        marker.touch();wait(lambda:not marker.exists())
     # Change only the fixture config; verify the paint, not just the TOML.
     path=Path(env["XDG_CONFIG_HOME"])/"mosaic-shell"/"config.toml"
     path.parent.mkdir(exist_ok=True)
@@ -85,7 +91,17 @@ def check_open_page(env, ui, out, locale, tool, wait, open_page):
         finally:
             print("Measured", width, geometry(), flush=True)
             capture("wifi-"+str(width))
-    subprocess.run([randr,"--output","HEADLESS-1","--custom-mode","1280x720"],env=env,check=True)
+    for scale,logical in (("1.25",1536),("2",960)):
+        subprocess.run([randr,"--output","HEADLESS-1","--custom-mode","1920x1080","--scale",scale],env=env,check=True)
+        def scaled():
+            win=box(("Mosaic Settings","Настройки Mosaic"),role=23)
+            field,_=geometry()
+            # AT-SPI component extents are logical (not raster) units under Wayland.
+            return abs(win[2]-logical)<=2 and abs(field[3]-search[3])<=4
+        wait(scaled)
+        print("PASS:",locale,"output scale",scale,"logical width",logical,flush=True)
+        capture("scale-"+scale)
+    subprocess.run([randr,"--output","HEADLESS-1","--custom-mode","1280x720","--scale","1"],env=env,check=True)
 
     for route, expected in (("panel-editor", ("Move down: Mosaic menu","Переместить ниже: Меню Mosaic")),
                             ("wallpaper-editor", ("Apply to every connected display","Применить ко всем подключённым мониторам"))):
