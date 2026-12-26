@@ -374,6 +374,29 @@ pub const FIELDS: &[Field] = &[
     },
     Field {
         page: "dock",
+        key: "dock.bottom_margin",
+        name: Text("Нижний отступ", "Bottom margin"),
+        desc: Text(
+            "Расстояние от нижнего дока до края экрана в логических пикселях",
+            "Distance from the bottom dock to the screen edge in logical pixels",
+        ),
+        kind: Kind::Number(0, 24, 1),
+    },
+    Field {
+        page: "dock",
+        key: "dock.hover.hold_to_bottom_edge",
+        name: Text(
+            "Сохранять наведение до края экрана",
+            "Keep hover to screen edge",
+        ),
+        desc: Text(
+            "Требуется поддержка композитора. Полоса под значком остаётся доступной для нажатий",
+            "Requires compositor support. Clicks in the gap still reach the window below",
+        ),
+        kind: Kind::Toggle,
+    },
+    Field {
+        page: "dock",
         key: "dock.auto_hide",
         name: Text("Автоматическое скрытие", "Auto-hide"),
         desc: Text(

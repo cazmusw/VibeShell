@@ -82,6 +82,8 @@ impl Tab {
             item_context,
             list,
             selection,
+            table_widths,
+            apply_sort,
             grid,
             empty,
             content,
@@ -204,6 +206,10 @@ impl Tab {
             item_context: item_context.clone(),
             view_mode: Cell::new(ViewMode::Details),
             view_switches: group,
+            applying_view: Cell::new(false),
+            info,
+            table_widths,
+            apply_sort,
             row_mode,
             list: list.clone(),
             grid: grid.clone(),
@@ -218,6 +224,7 @@ impl Tab {
         crate::commands::install_filter(&filter_menu, Rc::downgrade(&tab));
         crate::commands::install_view(&view, Rc::downgrade(&tab));
         tab.connect(&list, &grid);
+        tab.watch_view();
         tab.sync_address();
         tab.clipboard.tabs.borrow_mut().push(Rc::downgrade(&tab));
         tab.update_filter();

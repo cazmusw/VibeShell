@@ -131,6 +131,9 @@ impl Tab {
                     tab.title.set_text(&display_location(&file));
                     tab.title.set_tooltip_text(Some(&file.parse_name()));
                     if changed {
+                        if let Some(browser) = tab.browser.upgrade() {
+                            tab.display_hidden(browser.show_hidden_files());
+                        }
                         tab.sync_address();
                     }
                     if changed || !focus.is_empty() {

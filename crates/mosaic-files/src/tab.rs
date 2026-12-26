@@ -34,6 +34,8 @@ mod mutations;
 mod navigation;
 #[path = "tab/opening.rs"]
 mod opening;
+#[path = "tab/view.rs"]
+mod view;
 #[path = "tab/widgets.rs"]
 mod widgets;
 
@@ -99,6 +101,10 @@ pub struct Tab {
     list: gtk::ColumnView,
     grid: gtk::GridView,
     view_mode: Cell<ViewMode>,
+    applying_view: Cell<bool>,
+    info: gtk::ToggleButton,
+    apply_sort: list_view::ApplySort,
+    table_widths: list_view::ApplyWidths,
     item_context: ItemContext,
     view_switches: gtk::Box,
     row_mode: gtk::ToggleButton,

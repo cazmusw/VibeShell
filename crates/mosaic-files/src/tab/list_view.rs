@@ -1,12 +1,15 @@
 #[path = "list_view/width.rs"]
 mod width;
 
-pub(super) use width::fit_table_columns;
+pub(super) use width::{ApplyWidths, fit_table_columns};
 #[path = "list_view/presentation.rs"]
 mod presentation;
 pub(crate) use presentation::ViewMode;
 
 use super::*;
+use crate::view_preferences::{Column, Sort, ViewPreferences};
+
+pub(in crate::tab) type ApplySort = Rc<dyn Fn(Sort)>;
 
 use mosaic_core::files::table_widths::bounded_table_widths;
 
@@ -166,7 +169,7 @@ pub(super) fn file_list(
     filtered: &gtk::FilterListModel,
     context: &ItemContext,
     name_width: i32,
-) -> (gtk::ColumnView, gtk::MultiSelection) {
+) -> (gtk::ColumnView, gtk::MultiSelection, ApplySort) {
     let view = gtk::ColumnView::new(None::<gtk::SelectionModel>);
     view.add_css_class("files-list");
     view.set_show_column_separators(false);
@@ -177,8 +180,9 @@ pub(super) fn file_list(
         Some(file_factory(ViewMode::Details, context)),
     );
     name.set_fixed_width(name_width);
-    name.set_sorter(Some(&file_sorter(|a, b| a.name_key.cmp(&b.name_key))));
+    name.set_sorter(Some(&file_sorter(|a, b| Column::Name.compare(a, b))));
     name.set_resizable(true);
+    name.set_id(Some(crate::view_preferences::Column::Name.id()));
     view.append_column(&name);
 
     let modified = details_column(
@@ -193,17 +197,20 @@ pub(super) fn file_list(
                 .unwrap_or_default()
         },
     );
-    modified.set_sorter(Some(&file_sorter(|a, b| a.modified.cmp(&b.modified))));
+    modified.set_sorter(Some(&file_sorter(|a, b| Column::Modified.compare(a, b))));
+    modified.set_id(Some(crate::view_preferences::Column::Modified.id()));
     view.append_column(&modified);
     let kind = details_column(tr("Тип"), TYPE_WIDTH, context, |entry| {
         entry.type_label.clone()
     });
-    kind.set_sorter(Some(&file_sorter(|a, b| a.type_label.cmp(&b.type_label))));
+    kind.set_sorter(Some(&file_sorter(|a, b| Column::Kind.compare(a, b))));
+    kind.set_id(Some(crate::view_preferences::Column::Kind.id()));
     view.append_column(&kind);
     let size = details_column(tr("Размер"), SIZE_WIDTH, context, |entry| {
         entry.size.map(glib::format_size).unwrap_or_default()
     });
-    size.set_sorter(Some(&file_sorter(|a, b| a.size.cmp(&b.size))));
+    size.set_sorter(Some(&file_sorter(|a, b| Column::Size.compare(a, b))));
+    size.set_id(Some(crate::view_preferences::Column::Size.id()));
     view.append_column(&size);
     // GTK allocates spare width only to expanding columns and reserves the
     // final column's outer edge, so keep a flexible column after the data.
@@ -244,9 +251,28 @@ pub(super) fn file_list(
     view.sort_by_column(Some(&name), gtk::SortType::Ascending);
     let sorters = gtk::MultiSorter::new();
     sorters.append(file_sorter(|a, b| b.is_directory.cmp(&a.is_directory)));
-    if let Some(active) = view.sorter() {
-        sorters.append(active);
-    }
+    // Header clicks retain secondary columns, while GTK's programmatic sort setter
+    // can discard them. Use the same ordered keys for the real model in every tab.
+    let keys = Rc::new(Cell::new(ViewPreferences::default().sort));
+    let current = keys.clone();
+    let by_view = file_sorter(move |a, b| {
+        current
+            .get()
+            .into_iter()
+            .flatten()
+            .map(|k| {
+                let order = k.column.compare(a, b);
+                if k.descending { order.reverse() } else { order }
+            })
+            .find(|v| !v.is_eq())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    sorters.append(by_view.clone());
+    let apply = Rc::new(move |sort| {
+        if keys.replace(sort) != sort {
+            by_view.changed(gtk::SorterChange::Different);
+        }
+    });
     // Stable name/URI ordering for ties, including directories with no size.
     sorters.append(file_sorter(|a, b| {
         a.name_key
@@ -257,10 +283,23 @@ pub(super) fn file_list(
     let model = gtk::SortListModel::new(Some(filtered.clone()), Some(sorters));
     let selection = gtk::MultiSelection::new(Some(model));
     view.set_model(Some(&selection));
-    (view, selection)
+    (view, selection, apply)
 }
 
-fn file_sorter(compare: fn(&FileEntry, &FileEntry) -> std::cmp::Ordering) -> gtk::CustomSorter {
+impl Column {
+    fn compare(self, a: &FileEntry, b: &FileEntry) -> std::cmp::Ordering {
+        match self {
+            Self::Name => a.name_key.cmp(&b.name_key),
+            Self::Modified => a.modified.cmp(&b.modified),
+            Self::Kind => a.type_label.cmp(&b.type_label),
+            Self::Size => a.size.cmp(&b.size),
+        }
+    }
+}
+
+fn file_sorter(
+    compare: impl Fn(&FileEntry, &FileEntry) -> std::cmp::Ordering + 'static,
+) -> gtk::CustomSorter {
     gtk::CustomSorter::new(move |a, b| {
         let a = a.downcast_ref::<glib::BoxedAnyObject>().expect("file row");
         let b = b.downcast_ref::<glib::BoxedAnyObject>().expect("file row");

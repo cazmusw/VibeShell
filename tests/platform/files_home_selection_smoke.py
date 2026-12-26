@@ -26,6 +26,7 @@ parser.add_argument("--crumb-layout", action="store_true", help="private root, l
 parser.add_argument("--layout-hidpi", action="store_true", help="run the breadcrumb regression on a 2x monitor")
 parser.add_argument("--trash-selection", action="store_true", help="real GVfs selected deletion inside the private mount namespace")
 parser.add_argument("--metadata-only", action="store_true", help="folder has no aggregate size or background cache")
+parser.add_argument("--global-view", action="store_true", help="global folder presentation, existing/new tabs and process restart")
 args = parser.parse_args()
 assert not args.layout_hidpi or (args.crumb_layout and not args.narrow_light)
 out, binary = args.out.resolve(), args.binary.resolve()
@@ -238,7 +239,7 @@ try:
         targets = [folder / "alpha.txt", trash_dir, keep]
         subprocess.run([*ns, "--", str(base / "bin/gio"), "trash", *targets], env=env, check=True, timeout=8)
         assert inventory() == {p.name for p in targets}
-    spawn([*files_command, *(["trash:///"] if args.trash_selection else [str(folder)] if args.system_search or args.metadata_only else [])], "files")
+    files = spawn([*files_command, *(["trash:///"] if args.trash_selection else [str(folder)] if args.system_search or args.metadata_only or args.global_view else [])], "files")
     wait(
         lambda: (
             (home / "Desktop").is_dir()
@@ -271,6 +272,24 @@ try:
                                  "--object-path", path, "--method", "org.a11y.atspi.Action.DoAction", "0"],
                                 env=env, text=True, capture_output=True, check=True, timeout=5)
         assert "true" in result.stdout, result.stdout
+
+    if args.global_view:
+        from files_global_view import check
+        def restart(path):
+            global files, owner
+            files.wait(timeout=8)
+            children.remove(files)
+            old_owner = owner
+            files = spawn([*files_command, str(path)], "files-restart")
+            def new_owner():
+                for dest, _ in bus("org.a11y.atspi.Registry", "/org/a11y/atspi/accessible/root",
+                                   "org.a11y.atspi.Accessible.GetChildren"):
+                    if dest != old_owner:
+                        return dest
+                return None
+            owner = wait(new_owner)
+        check(folder, env, snapshot, rect, wait, keyboard, files_command, restart, activate, tool, spawn, screen)
+        raise SystemExit(0)
 
     if args.trash_selection or args.metadata_only:
         from files_selection_regression import check

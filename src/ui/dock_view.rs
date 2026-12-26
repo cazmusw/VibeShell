@@ -30,12 +30,21 @@ impl DockView {
             self.dock.set_monitor(monitor);
         }
     }
+    pub(super) fn card_is_current(&self, generation: &Rc<()>, key: (u64, u32)) -> bool {
+        self.cards.borrow().as_ref().is_some_and(|open| {
+            Rc::ptr_eq(&open.generation, generation) && open.rows.iter().any(|row| row.key == key)
+        })
+    }
+
     pub(super) fn close_cards(&self) {
         if let Some(timer) = self.cards_timer.borrow_mut().take() {
             timer.remove();
         }
         let open = self.cards.borrow_mut().take();
         if let Some(open) = open {
+            if let Some(tick) = open.motion_tick.take() {
+                tick.remove();
+            }
             open.popup.popdown();
             if open.popup.parent().is_some() {
                 open.popup.unparent();
@@ -84,6 +93,10 @@ pub(super) struct WindowCards {
     pub(super) list: gtk::Box,
     pub(super) keyboard: Cell<bool>,
     pub(super) popup: gtk::Popover,
+    pub(super) viewport: gtk::Viewport,
+    pub(super) anchor: glib::WeakRef<gtk::Button>,
+    pub(super) generation: Rc<()>,
+    pub(super) motion_tick: Cell<Option<gtk::TickCallbackId>>,
 }
 pub(super) struct DockMenu {
     pub(super) app: String,

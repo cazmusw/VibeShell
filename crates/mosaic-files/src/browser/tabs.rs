@@ -57,6 +57,7 @@ impl Browser {
 
     pub(crate) fn add_tab(self: &Rc<Self>, directory: gio::File) -> Rc<Tab> {
         let tab = Tab::new(&directory, self.clipboard.clone(), Rc::downgrade(self));
+        tab.apply_view(None, self.view.get());
         let chip = TabChip::new(self, &tab);
         self.tabs.borrow_mut().push(tab.clone());
         self.tab_strip.append(&chip.widget);

@@ -37,11 +37,11 @@ impl Tab {
                 self.search.grab_focus();
             }
             Command::Hidden => {
-                self.hidden.set(!self.hidden.get());
-                if !self.search.text().trim().is_empty() {
-                    self.search.emit_by_name::<()>("search-changed", &[]);
+                if let Some(browser) = self.browser.upgrade() {
+                    let hidden = !self.hidden.get();
+                    self.display_hidden(hidden);
+                    browser.change_view(|p| p.hidden = hidden);
                 }
-                self.update_filter();
             }
             Command::Properties | Command::CopyPath => {
                 let selection = self.selection.selection();
@@ -328,7 +328,8 @@ impl Tab {
                     })
             })
         {
-            self.command(Command::Hidden);
+            // Revealing a specific hidden file is not a user preference.
+            self.display_hidden(true);
         }
         let mut positions = (0..self.selection.n_items()).filter(|&position| {
             self.entry_target(position)

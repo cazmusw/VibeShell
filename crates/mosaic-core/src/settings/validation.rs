@@ -61,7 +61,8 @@ pub fn validate(s: &Settings) -> io::Result<()> {
             return Err(io::Error::other("surface color must be empty or #RRGGBB"));
         }
     }
-    if s.dock.spacing > 24
+    if s.dock.bottom_margin > 24
+        || s.dock.spacing > 24
         || s.dock.padding > 24
         || s.dock.corner_radius > 32
         || !(24..=72).contains(&s.panel.height)

@@ -7,6 +7,8 @@ impl View {
         }
         let dock_windows: Vec<_> = self.dock_windows(dock, windows).collect();
         let mut reopen = None;
+        let mut removed = Vec::new();
+        let mut restore_focus = None;
         let stale_cards = dock.cards.borrow_mut().as_mut().is_some_and(|open| {
             let mut group: Vec<_> = dock_windows
                 .iter()
@@ -30,14 +32,14 @@ impl View {
                 {
                     true
                 } else {
-                    open.list.remove(&row.item);
+                    removed.push((open.list.clone(), row.item.clone()));
                     false
                 }
             });
             if let Some(idx) = lost_focus
                 && let Some(row) = open.rows.get(idx.min(open.rows.len().saturating_sub(1)))
             {
-                row.button.grab_focus();
+                restore_focus = Some(row.button.clone());
             }
             if group.is_empty() {
                 return true;
@@ -46,15 +48,32 @@ impl View {
                 reopen = Some((open.app.clone(), open.keyboard.get()));
                 return true;
             }
-            for (row, window) in open.rows.iter().zip(group) {
-                row.preview
-                    .invalidate(self.tracker.borrow().preview_identifier(row.key));
-                row.update(window);
-            }
             false
         });
         if stale_cards {
             dock.close_cards();
+        } else {
+            // Unparenting a hovered row emits GTK crossing events synchronously.
+            // Never run these callbacks while the card model is mutably borrowed.
+            for (list, item) in removed {
+                list.remove(&item);
+            }
+            if let Some(button) = restore_focus {
+                button.grab_focus();
+            }
+            if let Some(open) = dock.cards.borrow().as_ref() {
+                for row in &open.rows {
+                    if let Some(window) = dock_windows
+                        .iter()
+                        .copied()
+                        .find(|w| (w.epoch, w.id) == row.key)
+                    {
+                        row.preview
+                            .invalidate(self.tracker.borrow().preview_identifier(row.key));
+                        row.update(window);
+                    }
+                }
+            }
         }
         let stale_menu = dock.popup.borrow().as_ref().is_some_and(|open| {
             for (key, row) in &open.rows {

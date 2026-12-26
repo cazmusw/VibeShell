@@ -78,6 +78,7 @@ window.mosaic-window, window.mosaic-window:focus-within {
 .catalog-empty { color: var(--mosaic-secondary); }
 .dock-trigger, .dock-scroll { background: transparent; border: none; padding: 0; min-height: 0; }
 .dock-scroll viewport { background: transparent; }
+.dock-overflow-hint { color: var(--mosaic-text); background: var(--mosaic-surface); font-size: 15px; font-weight: bold; border-radius: 4px; padding: 0 2px; min-height: 0; min-width: 0; }
 .mosaic-popup contents { background: var(--mosaic-surface); color: var(--mosaic-text); border: 1px solid var(--mosaic-line); border-radius: 6px; padding: 4px; }
 .mosaic-popup button { background: transparent; color: var(--mosaic-text); border-radius: 4px; padding: 5px 8px; }
 .mosaic-popup button:hover { background: var(--mosaic-hover); }

@@ -45,6 +45,7 @@ impl View {
         dock
     }
     pub(super) fn wire_dock(self: &Rc<Self>, dock: &Rc<DockView>) {
+        dock.dock.connect_edge_tracker(&self.tracker);
         let weak = Rc::downgrade(self);
         let owner = Rc::downgrade(dock);
         dock.dock.callback(move |action| {

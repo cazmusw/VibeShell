@@ -331,6 +331,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     control("w")
     time.sleep(.35)
 
+    control("1")  # Transfer fixtures last selected icons globally; test the table here.
+    time.sleep(.25)
     drag([(624, 420), (597, 395), (535, 337), (470, 287), (360, 198)])
     preview("preview-files-marquee-table.png")
     pointer_command("button 272 0")
@@ -358,6 +360,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     control("w")
 
     time.sleep(.5)
+    control("1")  # Restore the table for the following row/context-menu checks.
+    time.sleep(.25)
     preview("preview-files-breadcrumbs.png")
     click(1070, 146)
     time.sleep(.25)
@@ -439,14 +443,14 @@ def run(args, env, root, children, logs, ctl, wait, windows):
     time.sleep(.35)
     control("w")
     time.sleep(.3)
-    click(550, 215)
+    click(420, 240)  # The already-open source is now Details too: second row.
     click(362, 146)
     open_folder(view_b)
     click(406, 146)
     try:
         wait(lambda: (view_b / "middle.txt").is_file())
     except TimeoutError as error:
-        raise AssertionError(f"Second tile should contain middle.txt, copied {list(view_b.iterdir())}") from error
+        raise AssertionError(f"Second row should contain middle.txt, copied {list(view_b.iterdir())}") from error
     time.sleep(.35)
     control("w")
     time.sleep(.3)
@@ -472,7 +476,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
 
     # Let the initial asynchronous URI lookup populate the toolbar.
     time.sleep(.4)
-    click(1090, 183)  # The smaller file now precedes example.txt.
+    control("1")  # Previous tab selected icons; global sort is still Size ascending.
     time.sleep(.25)
     if args.grim:
         subprocess.run([args.grim, "-o", "HEADLESS-1", str(Path(args.report).with_name("preview-files-sort.png"))],
@@ -557,6 +561,8 @@ def run(args, env, root, children, logs, ctl, wait, windows):
         assert hold.wait(timeout=4) == 0
 
     open_folder(source)
+    click(420, 183)  # Name ascending, not the global Size sort from the preceding fixtures.
+    time.sleep(.25)
     click(420, 210)
     modified_click("shift", 270)
     if args.grim:
@@ -1162,7 +1168,7 @@ def run(args, env, root, children, logs, ctl, wait, windows):
               "sorted_selection_matches_file": True, "private_directory_error_in_journal": True,
               "shift_range_ctrl_toggle_and_group_copy": True, "group_trash_confirmed": True,
               "partial_move_resumes_without_repeating": True,
-              "grid_keeps_selection_and_sort": True, "view_mode_is_per_tab": True,
+              "grid_keeps_selection_and_sort": True, "view_mode_is_global": True,
               "folder_activation_in_grid": True, "breadcrumb_parent_and_cancelled_edit": True,
               "table_context_opens_folder": True, "grid_context_file_properties": True,
               "context_path_clipboard": True, "context_keeps_selected_group": True,

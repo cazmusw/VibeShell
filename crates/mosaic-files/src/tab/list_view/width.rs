@@ -1,6 +1,12 @@
 use super::*;
+use crate::view_preferences::Column;
 
-pub(in crate::tab) fn fit_table_columns(view: &gtk::ColumnView, viewport: &gtk::Adjustment) {
+pub(in crate::tab) type ApplyWidths = Rc<dyn Fn([Option<i32>; 4], Option<Column>)>;
+pub(in crate::tab) fn fit_table_columns(
+    view: &gtk::ColumnView,
+    viewport: &gtk::Adjustment,
+    context: ItemContext,
+) -> ApplyWidths {
     let mut child = view.first_child();
     while let Some(widget) = child {
         if widget.css_name() == "header" {
@@ -23,6 +29,7 @@ pub(in crate::tab) fn fit_table_columns(view: &gtk::ColumnView, viewport: &gtk::
             .map(gtk::ColumnViewColumn::fixed_width)
             .collect::<Vec<_>>(),
     ));
+    let defaults = requested.borrow().clone();
     let minimum: Vec<_> = columns
         .iter()
         .map(|column| {
@@ -37,11 +44,18 @@ pub(in crate::tab) fn fit_table_columns(view: &gtk::ColumnView, viewport: &gtk::
         .map(gtk::ColumnViewColumn::downgrade)
         .collect();
     let applying = Rc::new(Cell::new(false));
+    let fitted = Rc::new(RefCell::new(defaults.clone()));
+    let priority = Rc::new(Cell::new(None));
     let weak_viewport = viewport.downgrade();
     let layout = {
         let requested = requested.clone();
         let applying = applying.clone();
+        let fitted = fitted.clone();
+        let priority = priority.clone();
         Rc::new(move |preferred: Option<usize>| {
+            if let Some(p) = preferred {
+                priority.set(Some(p));
+            }
             let Some(viewport) = weak_viewport.upgrade() else {
                 return;
             };
@@ -53,8 +67,9 @@ pub(in crate::tab) fn fit_table_columns(view: &gtk::ColumnView, viewport: &gtk::
                 &requested.borrow(),
                 &minimum,
                 width - TABLE_RESIZE_MARGIN,
-                preferred,
+                priority.get(),
             );
+            fitted.borrow_mut().clone_from(&widths);
             applying.set(true);
             for (column, width) in weak_columns.iter().zip(widths) {
                 if let Some(column) = column.upgrade()
@@ -70,10 +85,22 @@ pub(in crate::tab) fn fit_table_columns(view: &gtk::ColumnView, viewport: &gtk::
         let requested = requested.clone();
         let applying = applying.clone();
         let layout = layout.clone();
+        let fitted = fitted.clone();
+        let context = context.clone();
         column.connect_fixed_width_notify(move |column| {
-            if !applying.get() {
-                requested.borrow_mut()[index] = column.fixed_width();
+            let width = column.fixed_width();
+            if !applying.get() && fitted.borrow()[index] != width && width > 0 {
+                requested.borrow_mut()[index] = width;
                 layout(Some(index));
+                if let Some(tab) = context.borrow().upgrade()
+                    && !tab.applying_view.get()
+                    && let Some(browser) = tab.browser.upgrade()
+                {
+                    browser.change_view(|p| {
+                        p.widths[index] = Some(width.clamp(1, 32768));
+                        p.width_priority = Some(Column::ALL[index]);
+                    });
+                }
             }
         });
     }
@@ -90,6 +117,22 @@ pub(in crate::tab) fn fit_table_columns(view: &gtk::ColumnView, viewport: &gtk::
         }
     });
     layout(None);
+    Rc::new(move |widths, focus| {
+        let mut current = requested.borrow_mut();
+        let desired = focus.map(Column::index);
+        let mut changed = priority.replace(desired) != desired;
+        for (index, width) in widths.into_iter().enumerate() {
+            let want = width.unwrap_or(defaults[index]);
+            if current[index] != want {
+                current[index] = want;
+                changed = true;
+            }
+        }
+        drop(current);
+        if changed {
+            layout(None);
+        }
+    })
 }
 
 fn ellipsize_table_headers(widget: &gtk::Widget) {

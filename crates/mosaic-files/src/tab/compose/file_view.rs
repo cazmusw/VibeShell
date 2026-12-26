@@ -16,6 +16,8 @@ pub(super) struct FileView {
     pub(super) item_context: ItemContext,
     pub(super) list: gtk::ColumnView,
     pub(super) selection: gtk::MultiSelection,
+    pub(super) apply_sort: crate::tab::list_view::ApplySort,
+    pub(super) table_widths: crate::tab::list_view::ApplyWidths,
     pub(super) grid: gtk::GridView,
     pub(super) empty: gtk::Label,
     pub(super) content: gtk::Stack,
@@ -35,7 +37,7 @@ impl FileView {
             - SIZE_WIDTH
             - TABLE_RESIZE_MARGIN)
             .max(150);
-        let (list, selection) = file_list(&filtered, &item_context, name_width);
+        let (list, selection, apply_sort) = file_list(&filtered, &item_context, name_width);
         crate::commands::install_sort(sort, &list);
         let grid = gtk::GridView::new(
             Some(selection.clone()),
@@ -59,7 +61,7 @@ impl FileView {
         content.set_transition_type(gtk::StackTransitionType::Crossfade);
         content.set_transition_duration(140);
         let details = file_scroller(&list, gtk::PolicyType::External);
-        fit_table_columns(&list, &details.hadjustment());
+        let table_widths = fit_table_columns(&list, &details.hadjustment(), item_context.clone());
         content.add_named(&details, Some("details"));
         content.add_named(&file_scroller(&grid, gtk::PolicyType::Never), Some("icons"));
         content.add_named(&empty, Some("empty"));
@@ -71,6 +73,8 @@ impl FileView {
             list,
             selection,
             grid,
+            table_widths,
+            apply_sort,
             empty,
             content,
         }

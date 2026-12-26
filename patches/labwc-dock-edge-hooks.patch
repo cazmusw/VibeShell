@@ -1,0 +1,40 @@
+diff --git a/protocols/meson.build b/protocols/meson.build
+index 63e7c40..b89c62b 100644
+--- a/protocols/meson.build
++++ b/protocols/meson.build
+@@ -17,0 +18 @@ server_protocols = [
++	'mosaic-dock-edge-v1.xml',
+diff --git a/src/input/cursor.c b/src/input/cursor.c
+index 5a169bd..418b482 100644
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -31,0 +32 @@
++#include "mosaic-dock-edge.h"
+@@ -628,0 +630,3 @@ cursor_process_motion(uint32_t time, double *sx, double *sy)
++	if (server.input_mode != LAB_INPUT_STATE_PASSTHROUGH) {
++		mosaic_dock_edge_clear();
++	}
+@@ -639,0 +644 @@ cursor_process_motion(uint32_t time, double *sx, double *sy)
++	mosaic_dock_edge_motion(ctx.surface);
+diff --git a/src/meson.build b/src/meson.build
+index 05163cf..7cd5f65 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -12,0 +13 @@ labwc_sources = files(
++  'mosaic-dock-edge.c',
+diff --git a/src/server.c b/src/server.c
+index 077bbb9..b8fd021 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -63,0 +64 @@
++#include "mosaic-dock-edge.h"
+@@ -795,0 +797 @@ server_init(void)
++	mosaic_dock_edge_init();
+diff --git a/src/session-lock.c b/src/session-lock.c
+index 4e5eb8a..c67e996 100644
+--- a/src/session-lock.c
++++ b/src/session-lock.c
+@@ -3,0 +4 @@
++#include "mosaic-dock-edge.h"
+@@ -343,0 +345 @@ handle_new_session_lock(struct wl_listener *listener, void *data)
++	mosaic_dock_edge_clear();

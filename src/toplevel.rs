@@ -1,3 +1,6 @@
+mod edge;
+mod edge_delivery;
+mod edge_protocol;
 mod protocol;
 
 use crate::desktop::Window;
@@ -46,6 +49,7 @@ struct State {
     manager: Option<manager::ZwlrForeignToplevelManagerV1>,
     force_control: Option<(u32, force_control::MosaicToplevelControlV1)>,
     force_denied: bool,
+    edge: edge::EdgeWatch,
     entries: HashMap<u32, Entry>,
     preview: PreviewCatalog,
     tx: async_channel::Sender<Snapshot>,
@@ -105,7 +109,7 @@ pub struct Tracker {
 }
 pub type TrackerInit = (Rc<RefCell<Tracker>>, async_channel::Receiver<Snapshot>);
 impl Tracker {
-    pub fn new() -> Result<TrackerInit, Box<dyn std::error::Error>> {
+    pub fn new(edge_allow_direct: bool) -> Result<TrackerInit, Box<dyn std::error::Error>> {
         let can_open_separate_connection = std::env::var_os("WAYLAND_SOCKET").is_none();
         let connection = Connection::connect_to_env()?;
         let mut queue = connection.new_event_queue();
@@ -120,6 +124,7 @@ impl Tracker {
             manager: None,
             force_control: None,
             force_denied: false,
+            edge: edge::EdgeWatch::new(edge_allow_direct && can_open_separate_connection),
             entries: HashMap::new(),
             preview: PreviewCatalog::default(),
             tx,
@@ -156,6 +161,7 @@ impl Tracker {
                 if condition.intersects(glib::IOCondition::HUP | glib::IOCondition::ERR)
                     || tracker.dispatch().is_err()
                 {
+                    tracker.state.edge.remove();
                     tracker.state.entries.clear();
                     tracker.state.outputs.clear();
                     tracker.state.preview.windows.clear();

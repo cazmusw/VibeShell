@@ -1,3 +1,4 @@
+mod anchor;
 mod builder;
 mod diagnostics;
 mod indicator;
@@ -5,10 +6,14 @@ mod indicator;
 use indicator::Indicator;
 
 mod drops;
+mod edge_hold;
 mod input;
 mod items;
 mod layout;
 mod motion;
+mod scroll;
+pub(crate) use scroll::install_axis_scroll;
+mod preview_bridge;
 mod visibility;
 
 use crate::{
@@ -25,7 +30,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-const EDGE_MARGIN: i32 = 12;
 const SIDE_MARGIN: i32 = 4;
 
 pub struct Item {
@@ -106,6 +110,11 @@ struct Inner {
     tail: gtk::Box,
     tail_slot: ZoomIcon,
     scroll: gtk::ScrolledWindow,
+    viewport: gtk::Viewport,
+    leading_hint: gtk::Label,
+    trailing_hint: gtk::Label,
+    manual_scrolling: Cell<bool>,
+    edge_shift: Cell<f64>,
     buttons: RefCell<Vec<Button>>,
     trash_button: RefCell<Option<gtk::Button>>,
     trash_state: Cell<TrashState>,
@@ -121,6 +130,12 @@ struct Inner {
     tick: RefCell<Option<gtk::TickCallbackId>>,
     settle: Cell<u32>,
     pointer: Cell<Option<f64>>,
+    pointer_xy: Cell<Option<(f64, f64)>>,
+    edge_hold: RefCell<edge_hold::EdgeHold>,
+    anchor: RefCell<Option<anchor::Anchor>>,
+    hover_id: RefCell<Option<String>>,
+    press: RefCell<Option<(String, gtk::Button)>>,
+    preview: RefCell<Option<(glib::WeakRef<gtk::Popover>, String, i32)>>,
     hover: RefCell<HoverMotion>,
     frames: Cell<u64>,
     layout_revision: Cell<u64>,
@@ -164,13 +179,14 @@ impl Dock {
             .map(|b| b.button.clone())
     }
     pub fn release_focus(&self) {
-        self.0.window.set_keyboard_mode(KeyboardMode::None);
+        self.0.set_keyboard_focus(false);
         self.0.event(Event::Keyboard(false));
     }
     pub fn callback(&self, callback: impl Fn(Action) + 'static) {
         *self.0.callback.borrow_mut() = Some(Rc::new(callback));
     }
     pub fn set_monitor(&self, monitor: Option<&gdk::Monitor>) {
+        self.0.edge_abort();
         self.release_focus();
         self.0.window.set_visible(false);
         self.0.trigger.set_visible(false);
@@ -201,11 +217,14 @@ impl Dock {
     }
     pub fn configure(&self, config: &settings::Dock, reduced: bool, editable: bool) {
         let edge_changed = self.0.config.borrow().edge != config.edge;
+        if *self.0.config.borrow() != *config || self.0.reduced.get() != reduced {
+            self.0.edge_abort();
+        }
         *self.0.config.borrow_mut() = config.clone();
         self.0.reduced.set(reduced);
         self.0.editable.set(editable);
         if edge_changed {
-            self.0.window.set_keyboard_mode(KeyboardMode::None);
+            self.0.set_keyboard_focus(false);
             self.0.window.set_visible(false);
             self.0.trigger.set_visible(false);
             self.0.pointer.set(None);
@@ -221,6 +240,11 @@ impl Dock {
             }
             drop(model);
             self.0.set_edge(config.edge);
+        }
+        if config.edge == DockEdge::Bottom {
+            self.0
+                .window
+                .set_margin(Edge::Bottom, config.bottom_margin as i32);
         }
         if config.auto_hide {
             self.0.window.set_exclusive_zone(0);
@@ -239,6 +263,9 @@ impl Dock {
     }
     pub fn fullscreen(&self, value: bool) {
         if self.0.model.borrow().fullscreen != value {
+            if value {
+                self.0.edge_abort();
+            }
             self.0.event(Event::Fullscreen(value));
             if value {
                 self.release_focus();
@@ -254,7 +281,7 @@ impl Dock {
         }
         self.0.event(Event::Show);
         if focus {
-            self.0.window.set_keyboard_mode(KeyboardMode::Exclusive);
+            self.0.set_keyboard_focus(true);
             self.0.event(Event::Keyboard(true));
             if let Some(b) = self.0.buttons.borrow().first() {
                 b.button.grab_focus();

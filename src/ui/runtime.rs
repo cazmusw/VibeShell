@@ -5,11 +5,12 @@ pub fn run(
     commands: async_channel::Receiver<Command>,
     shared: Shared,
     bus: zbus::Connection,
+    edge_allow_direct: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if !gtk4_layer_shell::is_supported() {
         return Err("wlr-layer-shell unavailable".into());
     }
-    let (tracker, events) = Tracker::new()?;
+    let (tracker, events) = Tracker::new(edge_allow_direct)?;
     let provider = gtk::CssProvider::new();
     let appearance_css = gtk::CssProvider::new();
     provider.load_from_string(include_str!("../../assets/style.css"));

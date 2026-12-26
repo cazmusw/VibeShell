@@ -27,7 +27,10 @@ def run(args,env,ctl,wait,fixture):
         rows=[line.split('\t') for line in ctl('window-outputs').stdout.splitlines()]
         row=next((r for r in rows if r[:2]==w[:2]),None)
         return row[2:] if row else []
-    patch('dock.show_utilities=true')
+    # indicator_marks uses opaque yellow as its exact color oracle, just like
+    # cards.check_indicators; do not make that count depend on the host accent.
+    initial_theme=config()['theme']
+    patch("dock.show_utilities=true\ntheme.mode='dark'\ntheme.accent='#FFFF00'")
     wait(lambda:len(panels())==2)
     assert selected()==['HEADLESS-1']
     all_=topology();assert {o['connector'] for o in all_}=={'HEADLESS-1','HEADLESS-2'}
@@ -178,6 +181,9 @@ def run(args,env,ctl,wait,fixture):
         send('move 20 200')
         wait(lambda:marks()==1)
         send('move 20 200')
+        patch(f"theme.mode={json.dumps(initial_theme['mode'])}\n"
+              f"theme.accent={json.dumps(initial_theme.get('accent',''))}")
+        assert config()['theme']==initial_theme
         patch('dock.current_output_only=false')
 
         remote = other['connector']

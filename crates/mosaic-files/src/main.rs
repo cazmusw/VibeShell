@@ -18,6 +18,7 @@ mod photos;
 mod system_search;
 mod tab;
 mod user_folders;
+mod view_preferences;
 mod virtual_pages;
 
 use browser::{Browser, PLACES_WIDTH, settings_button};

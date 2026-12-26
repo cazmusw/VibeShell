@@ -67,7 +67,7 @@ impl Sidebar {
         place.set_child(Some(&content));
         place.update_property(&[gtk::accessible::Property::Label(name)]);
         if kind == Kind::Gallery {
-            place.set_tooltip_text(Some(tr("Открыть папку изображений в виде значков")));
+            place.set_tooltip_text(Some(tr("Открыть папку изображений")));
         } else if file.is_native() {
             place.set_tooltip_text(Some(&file.parse_name()));
         } else {
@@ -78,9 +78,6 @@ impl Sidebar {
         place.connect_clicked(move |button| {
             if let Some(tab) = sidebar.browser.upgrade().and_then(|b| b.current_tab()) {
                 sidebar.preferred.replace(button.downgrade());
-                if kind == Kind::Gallery {
-                    tab.command(Command::Icons);
-                }
                 if tab.directory().equal(&file_for_click) {
                     sidebar.select(&file_for_click);
                 }

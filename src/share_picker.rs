@@ -50,7 +50,7 @@ fn translate(message: &str) -> &str {
 
 pub fn pick(offered: Option<Vec<Source>>) -> Result<Option<String>, Box<dyn std::error::Error>> {
     gtk::init()?;
-    let (tracker, _changes) = Tracker::new()?;
+    let (tracker, _changes) = Tracker::new(false)?;
     let display = gdk::Display::default().ok_or("Wayland display is unavailable")?;
     if let Some(icons) = option_env!("MOSAIC_GTK_ICON_DIR") {
         gtk::IconTheme::for_display(&display).add_search_path(icons);

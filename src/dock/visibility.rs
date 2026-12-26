@@ -11,6 +11,9 @@ impl Inner {
         }
     }
     pub(super) fn event(self: &Rc<Self>, event: Event) {
+        if matches!(event, Event::Drag(true)) {
+            self.edge_abort();
+        }
         self.model.borrow_mut().event(event, self.now());
         self.sync();
         if matches!(event, Event::Drag(_)) {
@@ -26,8 +29,11 @@ impl Inner {
         let enabled = self.config.borrow().enabled;
         self.window
             .set_visible(enabled && visible && self.available.get());
-        self.trigger
-            .set_visible(enabled && trigger && self.available.get());
+        // The existing 2-pixel autohide trigger must not intercept clicks
+        // while a visible, genuinely hovered bottom icon owns a continuation.
+        self.trigger.set_visible(
+            enabled && trigger && self.available.get() && !(visible && self.edge_watch_active()),
+        );
         if self.timer_deadline.replace(deadline) != deadline {
             if let Some(timer) = self.timer.borrow_mut().take() {
                 timer.remove();

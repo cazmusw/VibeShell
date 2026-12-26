@@ -3,6 +3,9 @@ use mosaic_shell_tools::diagnostics;
 use std::{os::unix::process::CommandExt, process::Command};
 
 fn main() -> glib::ExitCode {
+    // libwayland may consume WAYLAND_SOCKET when GTK opens its display.
+    // Preserve the launch-time decision for the separate edge connection.
+    let edge_allow_direct = std::env::var_os("WAYLAND_SOCKET").is_none();
     if let Some(schema_dir) = option_env!("MOSAIC_GTK_SCHEMA_DIR")
         && std::env::var_os("GSETTINGS_SCHEMA_DIR").is_none()
     {
@@ -47,9 +50,13 @@ fn main() -> glib::ExitCode {
         mosaic_design::on_language_changed(sync);
     });
     app.connect_activate(move |app| {
-        if let Err(e) =
-            mosaic_shell_tools::ui::run(app, rx.clone(), shared.clone(), bus.inner().clone())
-        {
+        if let Err(e) = mosaic_shell_tools::ui::run(
+            app,
+            rx.clone(),
+            shared.clone(),
+            bus.inner().clone(),
+            edge_allow_direct,
+        ) {
             failure.set(true);
             diagnostics::event("shell", "ui_start_failed", 1);
             eprintln!("Mosaic UI startup failed: {e}");

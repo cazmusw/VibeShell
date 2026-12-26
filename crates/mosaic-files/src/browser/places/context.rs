@@ -114,9 +114,6 @@ impl Sidebar {
             Box::new(move || {
                 if let Some(browser) = weak.upgrade() {
                     let tab = browser.add_tab(target.clone());
-                    if kind == Kind::Gallery {
-                        tab.command(Command::Icons);
-                    }
                     tab.command(Command::Refresh);
                 }
             }),

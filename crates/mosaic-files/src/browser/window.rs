@@ -22,12 +22,20 @@ impl Browser {
         let notebook = chrome::notebook();
         window.set_child(Some(&notebook));
 
+        let saved_view =
+            crate::view_preferences::ViewPreferences::load(&crate::view_preferences::path());
+        if saved_view.is_err() {
+            diagnostics::event("files", "view_preferences_load_failed", 1);
+        }
         let browser = Rc::new_cyclic(|browser: &Weak<Self>| Self {
             window: window.downgrade(),
             notebook,
             tab_strip,
             tab_chips: RefCell::default(),
             tabs: RefCell::new(Vec::new()),
+            view_load_error: saved_view.as_ref().err().map(ToString::to_string),
+            view: Cell::new(saved_view.unwrap_or_default()),
+            view_save: RefCell::default(),
             clipboard: Rc::default(),
             bookmarks: RefCell::new(Bookmarks::load()),
             tab_menu: RefCell::default(),
@@ -53,6 +61,7 @@ impl Browser {
         let keep_alive = browser.clone();
         window.connect_close_request(move |_| {
             // The window owns the controller, and the controller holds the window weakly.
+            keep_alive.flush_view();
             let menu = keep_alive.tab_menu.take();
             if let Some(menu) = menu {
                 menu.popdown();

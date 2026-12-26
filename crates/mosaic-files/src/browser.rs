@@ -7,6 +7,8 @@ pub(crate) use places::sync_place_selection;
 mod tabs;
 #[path = "browser/trash.rs"]
 mod trash_controls;
+#[path = "browser/view.rs"]
+mod view;
 #[path = "browser/window.rs"]
 mod window;
 
@@ -45,6 +47,9 @@ pub(crate) struct Browser {
     tab_strip: window::chrome::TabStrip,
     tab_chips: RefCell<Vec<tabs::TabChip>>,
     tabs: RefCell<Vec<Rc<Tab>>>,
+    view: Cell<crate::view_preferences::ViewPreferences>,
+    view_load_error: Option<String>,
+    view_save: RefCell<Option<glib::SourceId>>,
     pub(crate) clipboard: Rc<Clipboard>,
     bookmarks: RefCell<Result<Bookmarks, std::io::Error>>,
     tab_menu: RefCell<Option<gtk::Popover>>,

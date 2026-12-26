@@ -94,6 +94,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 pointer.axis_source(wl_pointer::AxisSource::Wheel);
                 pointer.axis_discrete(time, axis, value, if value < 0. { -1 } else { 1 });
             }
+            // A finger-source frame can contain both axes. Preserve their original
+            // units instead of synthesising two sequential wheel clicks.
+            ["smooth", dx, dy] => {
+                let (dx, dy) = (dx.parse::<f64>()?, dy.parse::<f64>()?);
+                if !dx.is_finite() || !dy.is_finite() {
+                    return Err("non-finite scroll delta".into());
+                }
+                pointer.axis_source(wl_pointer::AxisSource::Finger);
+                if dx != 0. {
+                    pointer.axis(time, wl_pointer::Axis::HorizontalScroll, dx);
+                }
+                if dy != 0. {
+                    pointer.axis(time, wl_pointer::Axis::VerticalScroll, dy);
+                }
+            }
+            ["smooth-stop"] => {
+                pointer.axis_source(wl_pointer::AxisSource::Finger);
+                pointer.axis_stop(time, wl_pointer::Axis::HorizontalScroll);
+                pointer.axis_stop(time, wl_pointer::Axis::VerticalScroll);
+            }
             ["quit"] => break,
             _ => return Err("unknown command".into()),
         }

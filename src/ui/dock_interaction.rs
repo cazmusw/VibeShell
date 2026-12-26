@@ -1,4 +1,5 @@
 mod menu;
+mod preview_motion;
 mod previews;
 mod render;
 

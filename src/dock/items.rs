@@ -20,6 +20,9 @@ impl Inner {
                     .iter()
                     .map(|i| (i.id.as_str(), i.pinned, &i.custom_icon)));
         if !same {
+            self.edge_abort();
+            self.save_anchor();
+            self.hover_id.take();
             // Popovers must be detached while their old anchor is still alive.
             before_rebuild();
             while let Some(child) = self.items.first_child() {
@@ -55,23 +58,6 @@ impl Inner {
                         i.emit(Action::Activate(id.clone()));
                     }
                 });
-                let hover = gtk::EventControllerMotion::new();
-                let weak = Rc::downgrade(self);
-                let id = item.id.clone();
-                hover.connect_enter(move |controller, _, _| {
-                    if let Some(i) = weak.upgrade()
-                        && let Some(button) = controller.widget().and_downcast::<gtk::Button>()
-                    {
-                        i.emit(Action::Hover(id.clone(), button));
-                    }
-                });
-                let weak = Rc::downgrade(self);
-                hover.connect_leave(move |_| {
-                    if let Some(i) = weak.upgrade() {
-                        i.emit(Action::HoverLeave);
-                    }
-                });
-                button.add_controller(hover);
                 let right = gtk::GestureClick::new();
                 right.set_button(3);
                 let id = item.id.clone();

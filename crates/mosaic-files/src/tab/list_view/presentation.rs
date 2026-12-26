@@ -6,7 +6,8 @@ use gtk::{glib, prelude::*};
 
 /// All seven presentations share a sort model and one GTK multi-selection.
 /// Only the recyclable item factory and grid geometry change.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub(crate) enum ViewMode {
     Details,
     Compact,
@@ -76,6 +77,12 @@ impl Tab {
     }
 
     pub(crate) fn set_view_mode(&self, mode: ViewMode) {
+        if let Some(browser) = self.browser.upgrade() {
+            browser.change_view(|p| p.mode = mode);
+        }
+    }
+
+    pub(in crate::tab) fn display_mode(&self, mode: ViewMode) {
         if self.view_mode.replace(mode) == mode {
             return;
         }

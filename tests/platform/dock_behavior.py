@@ -260,11 +260,18 @@ def run(args, env, children, logs, ctl, wait, fixture, windows, config_file):
         x,y=first();move(x,y)
         wait(lambda: 1.1 < state()['max_scale'] <= 1.20001)
         move(20,300);wait(lambda: abs(state()['max_scale']-1)<.00001)
-        patch("dock.hover.zoom_percent=70\ndock.hover.background_percent=25")
+        # Pin a uniquely measurable fixture backdrop; the neutral application
+        # palette is independent of the old navy-color oracle.
+        previous_background = config()['dock'].get('background_color','')
+        patch("dock.hover.zoom_percent=70\ndock.hover.background_percent=25\ndock.background_color='#081537'")
         wait(lambda: not state()['animation_active'])
         baseline = state()
         if args.grim:
-            near, _ = first()
+            center, _ = first()
+            # Sample just outside the maximum painted icon half-width, so
+            # magnification cannot replace backdrop pixels with icon pixels.
+            zoom = config()['dock']['hover']['zoom_percent']
+            near = center + (baseline['icon_size'] * (100 + zoom) + 199) // 200 + 4
             far = (width + baseline['width']) // 2 - 60
             base_top = backdrop_top(baseline, near)
             far_top = backdrop_top(baseline, far)
@@ -282,7 +289,9 @@ def run(args, env, children, logs, ctl, wait, fixture, windows, config_file):
         if args.grim:
             assert backdrop_top(state(), near) == base_top
         move(20,300)
-        patch('general.reduced_motion=false\ndock.hover.background_percent=12')
+        patch("general.reduced_motion=false\ndock.hover.background_percent=12\n"
+              f"dock.background_color={json.dumps(previous_background)}")
+        assert config()['dock'].get('background_color','') == previous_background
         result['background_zoom_keeps_geometry_and_respects_reduced_motion']=True
         patch("dock.hover.zoom_percent=45\ndock.hover.radius_percent=65\ndock.hover.grow_ms=200\ndock.hover.shrink_ms=200\ndock.hover.easing='ease_out'")
         time.sleep(.2)
@@ -323,11 +332,40 @@ def run(args, env, children, logs, ctl, wait, fixture, windows, config_file):
         assert tomllib.loads(config_file.read_text())['pins']==expected
         result['adjacent_pin_trailing_drop_persisted']=True
         if args.scale == 1:
-            move(x+48,y);button(273,True);button(273,False);time.sleep(.22)
-            if args.grim:
-                subprocess.run([args.grim,'-o','HEADLESS-1',str(Path(args.report).parent/'preview-dock-menu.png')],
-                               env=env,check=True,timeout=5)
-            move(x+48,y-169);button(272,True);button(272,False)
+            # The known, non-running trailing pin menu has four visible rows:
+            # Open new, Unpin, Move left, Choose icon. Capture the actual labels
+            # above the icon, rather than relying on an old absolute offset.
+            assert args.grim, "the native pointer-menu test requires grim"
+            menu_x = x+48
+            move(menu_x,y)
+            crop_x, crop_y, crop_w = menu_x-130, y-300, 260
+            crop_h = y-state()['icon_size']//2-4-crop_y
+            def menu_pixels():
+                shot = subprocess.check_output(
+                    [args.grim,'-t','ppm','-s','1','-g',f'{crop_x},{crop_y} {crop_w}x{crop_h}','-'],
+                    env=env,timeout=5)
+                magic,size,maximum,data=shot.split(b'\n',3)
+                assert (magic,size,maximum)==(b'P6',f'{crop_w} {crop_h}'.encode(),b'255')
+                return data
+            before_menu = menu_pixels()
+            button(273,True);button(273,False)
+            def visible_label_bands():
+                after = menu_pixels()
+                rows = []
+                for row in range(crop_h):
+                    base = row*crop_w*3
+                    bright = sum(1 for i in range(base,base+crop_w*3,3)
+                                 if after[i:i+3]!=before_menu[i:i+3] and min(after[i:i+3])>=180)
+                    if bright>=3:
+                        if rows and row <= rows[-1][-1]+2:
+                            rows[-1].append(row)
+                        else:
+                            rows.append([row])
+                return rows if len(rows)==4 and all(len(band)>=5 for band in rows) else None
+            bands=wait(visible_label_bands)
+            label_y=[crop_y+(band[0]+band[-1])//2 for band in bands]
+            subprocess.run([args.grim,'-o','HEADLESS-1',str(Path(args.report).parent/'preview-dock-menu.png')],env=env,check=True,timeout=5)
+            move(menu_x,label_y[1]);button(272,True);button(272,False)
             result['unpin_from_context_menu']=True
         else:
             ctl('unpin','mosaic-b.desktop')

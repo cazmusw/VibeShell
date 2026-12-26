@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="mosaic_dock_edge_v1">
+  <copyright>Copyright © 2026 Mosaic Shell contributors. SPDX-License-Identifier: MIT</copyright>
+  <interface name="mosaic_dock_edge_v1" version="1">
+    <description summary="optional bottom dock hover continuation">
+      One continuation per seat. The compositor selects the currently focused
+      mapped bottom dock owned by this process, never an arbitrary surface or
+      output chosen by the caller. It reports no coordinates, button events,
+      or motion samples. Only entry and exit of this small gap are reported. Input routing, focus
+      and the surface input region are unchanged. No event follows finished for that generation.
+    </description>
+    <request name="arm">
+      <description summary="continue genuine hover below the currently focused icon">
+        left and right delimit the half-open projection of the currently
+        hovered icon in dock-surface logical coordinates, at most 160 logical
+        pixels wide. The cursor must currently be on that dock within the
+        projection. The compositor checks identity and limits the gap to 24.
+        A new arm by the owner terminates its previous generation. A different
+        owner cannot preempt a continuation. Use a fresh non-zero generation.
+      </description>
+      <arg name="generation" type="uint"/>
+      <arg name="left" type="int"/>
+      <arg name="right" type="int"/>
+    </request>
+    <request name="cancel">
+      <arg name="generation" type="uint"/>
+    </request>
+    <request name="destroy" type="destructor"/>
+    <event name="held">
+      <description summary="pointer crossed from this icon into its bottom gap"/>
+      <arg name="generation" type="uint"/>
+    </event>
+    <event name="finished">
+      <description summary="continuation unavailable or over; forget this generation"/>
+      <arg name="generation" type="uint"/>
+    </event>
+  </interface>
+</protocol>

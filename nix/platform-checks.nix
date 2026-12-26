@@ -34,7 +34,13 @@ let
       ../patches/labwc-force-close.patch
       ../patches/labwc-auto-fullscreen.patch
       ../patches/labwc-preview-identifier.patch
+      ../patches/labwc-dock-edge-hooks.patch
     ];
+    postPatch = (old.postPatch or "") + ''
+      cp ${../protocol/mosaic-dock-edge-v1.xml} protocols/mosaic-dock-edge-v1.xml
+      cp ${../integrations/labwc-dock-edge}/mosaic-dock-edge.c src/
+      cp ${../integrations/labwc-dock-edge}/*.h include/
+    '';
   });
   forceHeadlessLabwc = previewLabwc.overrideAttrs (_: {
     mesonFlags = [ "-Dxwayland=disabled" "-Dsystemd-session=disabled" ];

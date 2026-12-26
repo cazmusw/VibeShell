@@ -1,3 +1,5 @@
+mod edge_lens;
+pub use edge_lens::fit_viewport_lens;
 mod layout;
 mod motion;
 mod visibility;

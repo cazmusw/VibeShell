@@ -22,7 +22,7 @@ impl Inner {
                 } else if edge.vertical() {
                     SIDE_MARGIN
                 } else {
-                    EDGE_MARGIN
+                    self.config.borrow().bottom_margin as i32
                 },
             );
             self.trigger.set_anchor(anchor, choice == edge);
@@ -87,6 +87,8 @@ impl Inner {
         });
         self.scroll.set_propagate_natural_width(!side);
         self.scroll.set_propagate_natural_height(side);
+        self.layout_scroll_hints();
+        self.edge_shift.set(0.);
         for button in self.buttons.borrow().iter() {
             button.set_edge(edge);
         }

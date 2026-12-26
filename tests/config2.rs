@@ -295,3 +295,56 @@ fn panel_shortcuts_preserve_legacy_order_and_round_trip_independently() {
     .is_err());
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn dock_bottom_edge_preferences_default_validate_and_persist_independently() {
+    let legacy = "schema_version=2\nrevision=4\npins=['app.desktop']\n[dock]\nauto_hide=true";
+    let old: Settings = toml::from_str(legacy).unwrap();
+    let value = toml::Value::try_from(&old).unwrap();
+    assert_eq!(
+        value["dock"]
+            .get("bottom_margin")
+            .and_then(toml::Value::as_integer),
+        Some(12)
+    );
+    assert_eq!(
+        value["dock"]["hover"]
+            .get("hold_to_bottom_edge")
+            .and_then(toml::Value::as_bool),
+        Some(false)
+    );
+
+    for margin in [0, 6, 12, 24] {
+        let tuned = patched(&old, &format!("dock.bottom_margin={margin}")).unwrap();
+        let held = patched(&tuned, "dock.hover.hold_to_bottom_edge=true").unwrap();
+        let serialized = toml::Value::try_from(&held).unwrap();
+        assert_eq!(
+            serialized["dock"]["bottom_margin"].as_integer(),
+            Some(margin)
+        );
+        assert_eq!(
+            serialized["dock"]["hover"]["hold_to_bottom_edge"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            patched(&held, "dock.hover.hold_to_bottom_edge=false").unwrap(),
+            tuned
+        );
+        assert!(held.dock.auto_hide);
+        assert_eq!(held.pins, old.pins);
+        let d = dir();
+        let p = d.join("config.toml");
+        fs::write(&p, legacy).unwrap();
+        let saved = save(&p, &held).unwrap();
+        assert_eq!(load(&p).unwrap(), saved);
+        fs::remove_dir_all(d).unwrap();
+    }
+    for bad in [
+        "dock.bottom_margin=-1",
+        "dock.bottom_margin=25",
+        "dock.bottom_margin=1.5",
+        "dock.hover.hold_to_bottom_edge=1",
+    ] {
+        assert!(patched(&old, bad).is_err(), "{bad}");
+    }
+}

@@ -37,7 +37,7 @@
 Личные папки	Personal folders
 Домашний каталог	Home directory
 Система	System
-Открыть папку изображений в виде значков	Open the pictures folder in icon view
+Открыть папку изображений	Open the pictures folder
 Текущее расположение	Current location
 Вложенные папки	Subfolders
 Нет вложенных папок	No subfolders
@@ -75,3 +75,4 @@
 Путь не представим в UTF-8	The path cannot be represented in UTF-8
 Персонализация	Personalization
 Не удалось открыть настройки	Could not open settings
+Настройки вида действуют только до закрытия проводника	View settings apply only until Files closes

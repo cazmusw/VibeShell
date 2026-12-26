@@ -9,7 +9,7 @@ impl Dock {
         window.set_layer(Layer::Top);
         window.set_keyboard_mode(KeyboardMode::None);
         window.set_anchor(Edge::Bottom, true);
-        window.set_margin(Edge::Bottom, EDGE_MARGIN);
+        window.set_margin(Edge::Bottom, settings::Dock::default().bottom_margin as i32);
         window.auto_exclusive_zone_enable();
         let trigger = gtk::ApplicationWindow::builder().application(app).build();
         trigger.add_css_class("dock-trigger");
@@ -73,17 +73,33 @@ impl Dock {
         items.set_margin_start(24);
         items.set_margin_end(24);
         items.set_overflow(gtk::Overflow::Visible);
+        let viewport = gtk::Viewport::builder()
+            .child(&items)
+            .scroll_to_focus(false)
+            .build();
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_width(true)
             .max_content_width((monitor_size.0 - 24).max(1))
-            .child(&items)
+            .child(&viewport)
             .build();
         scroll.add_css_class("dock-scroll");
         root.add_overlay(&scroll);
         root.set_measure_overlay(&scroll, true);
         root.set_clip_overlay(&scroll, false);
+        let hint = || {
+            let label = gtk::Label::new(None);
+            label.add_css_class("dock-overflow-hint");
+            label.set_can_target(false);
+            label.set_focusable(false);
+            label.set_direction(gtk::TextDirection::Ltr);
+            label.set_visible(false);
+            root.add_overlay(&label);
+            label
+        };
+        let leading_hint = hint();
+        let trailing_hint = hint();
         window.set_child(Some(&root));
         let inner = Rc::new(Inner {
             window,
@@ -99,6 +115,11 @@ impl Dock {
             tail,
             tail_slot,
             scroll,
+            viewport,
+            leading_hint,
+            trailing_hint,
+            manual_scrolling: Cell::new(false),
+            edge_shift: Cell::new(0.),
             buttons: RefCell::new(Vec::new()),
             trash_button: RefCell::new(None),
             trash_state: Cell::new(TrashState::Unavailable),
@@ -114,6 +135,12 @@ impl Dock {
             tick: RefCell::new(None),
             settle: Cell::new(0),
             pointer: Cell::new(None),
+            pointer_xy: Cell::new(None),
+            edge_hold: RefCell::default(),
+            anchor: RefCell::default(),
+            hover_id: RefCell::default(),
+            press: RefCell::default(),
+            preview: RefCell::default(),
             hover: RefCell::default(),
             frames: Cell::new(0),
             layout_revision: Cell::new(0),
@@ -125,26 +152,31 @@ impl Dock {
         let weak = Rc::downgrade(&inner);
         motion.connect_enter(move |_, x, y| {
             if let Some(i) = weak.upgrade() {
+                i.pointer_at(Some((x, y)));
+                i.edge_cancel();
                 i.event(Event::Enter);
+                i.refresh_hit();
                 i.pointer.set(Some(i.along_axis(x, y)));
                 i.schedule_hover();
+                i.edge_update();
             }
         });
         let weak = Rc::downgrade(&inner);
         motion.connect_motion(move |_, x, y| {
             if let Some(i) = weak.upgrade() {
+                i.pointer_at(Some((x, y)));
+                i.refresh_hit();
                 let axis = Some(i.along_axis(x, y));
                 if i.pointer.replace(axis) != axis {
                     i.schedule_hover();
                 }
+                i.edge_update();
             }
         });
         let weak = Rc::downgrade(&inner);
         motion.connect_leave(move |_| {
             if let Some(i) = weak.upgrade() {
-                i.pointer.set(None);
-                i.schedule_hover();
-                i.event(Event::Leave);
+                i.edge_departure();
             }
         });
         inner.root.add_controller(motion);
@@ -167,7 +199,7 @@ impl Dock {
         keys.connect_key_pressed(move |_, key, _, _| {
             if key == gdk::Key::Escape {
                 if let Some(i) = weak.upgrade() {
-                    i.window.set_keyboard_mode(KeyboardMode::None);
+                    i.set_keyboard_focus(false);
                     i.event(Event::Keyboard(false));
                 }
                 return glib::Propagation::Stop;
@@ -178,6 +210,17 @@ impl Dock {
         let click = gtk::GestureClick::new();
         click.set_button(0);
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&inner);
+        click.connect_pressed(move |_, _, x, y| {
+            if let Some(i) = weak.upgrade() {
+                if i.scrollbar_bounds(&i.root).is_some_and(|r| {
+                    r.contains_point(&gtk::graphene::Point::new(x as f32, y as f32))
+                }) {
+                    i.manual_scroll();
+                }
+                *i.press.borrow_mut() = i.hit(x, y);
+            }
+        });
         let weak = Rc::downgrade(&inner);
         click.connect_released(move |gesture, _, x, y| {
             if let Some(i) = weak.upgrade() {
@@ -206,7 +249,12 @@ impl Dock {
         let weak = Rc::downgrade(&inner);
         inner.root.connect_unmap(move |_| {
             if let Some(i) = weak.upgrade() {
+                i.edge_cancel();
                 i.pointer.set(None);
+                i.pointer_at(None);
+                i.anchor.take();
+                i.press.take();
+                i.hover_id.take();
                 i.reset_hover();
             }
         });
@@ -216,6 +264,25 @@ impl Dock {
                 i.kick();
             }
         });
+        inner.layout_scroll_hints();
+        let edge = Rc::downgrade(&inner);
+        let pitch = Rc::downgrade(&inner);
+        let manual = Rc::downgrade(&inner);
+        install_axis_scroll(
+            &inner.root,
+            &inner.scroll,
+            move || {
+                edge.upgrade()
+                    .is_some_and(|i| !i.config.borrow().edge.vertical())
+            },
+            move || pitch.upgrade().map_or(1., |i| i.slot_pitch()),
+            move || {
+                if let Some(i) = manual.upgrade() {
+                    i.manual_scroll();
+                    i.kick();
+                }
+            },
+        );
         inner.install_pin_drop();
         inner.install_file_drop();
         Self(inner)

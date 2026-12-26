@@ -65,6 +65,9 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 "mosaic_toplevel_control_v1" if state.force_control.is_none() => {
                     state.force_control = Some((name, registry.bind(name, version.min(2), qh, ())));
                 }
+                "mosaic_dock_edge_v1" if state.edge.direct && state.edge.control.is_none() => {
+                    state.edge.control = Some((name, registry.bind(name, 1, qh, ())));
+                }
                 "ext_foreign_toplevel_list_v1" => state.preview.list_global = Some(name),
                 "ext_foreign_toplevel_image_capture_source_manager_v1" => {
                     state.preview.source_global = Some(name);
@@ -80,6 +83,14 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
                 && let Some((_, control)) = state.force_control.take()
             {
                 control.destroy();
+            }
+            if state
+                .edge
+                .control
+                .as_ref()
+                .is_some_and(|(id, _)| *id == name)
+            {
+                state.edge.remove();
             }
             if state.preview.source_global == Some(name) {
                 state.preview.source_global = None;

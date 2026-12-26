@@ -82,9 +82,10 @@ impl Inner {
             positions.reverse();
         }
         let centers: Vec<_> = positions.iter().map(|(center, _)| *center).collect();
+        let axis = axis + self.edge_shift.get();
         let size = self.actual_size.get();
         let visual = dock_model::visual_icon_size(size, visual_percent);
-        let lens = dock_model::dock_lens(
+        let mut lens = dock_model::dock_lens(
             &centers,
             axis,
             f64::from(size),
@@ -92,6 +93,47 @@ impl Inner {
             frame.amount,
             hover,
         );
+        // The viewport can end in the middle of the list, unlike the physical
+        // padding of its first/last item. Correct only the selected app, using
+        // the same painted geometry as hit testing.
+        if let Some(target) = self
+            .hover_id
+            .borrow()
+            .as_ref()
+            .and_then(|id| positions.iter().position(|(_, button)| &button.id == id))
+            && let Some(viewport) = self.viewport_axis()
+        {
+            let a = self.axis_adjustment();
+            let residual = if a.upper() - a.page_size() - a.lower() > 0.5 {
+                dock_model::fit_viewport_lens(
+                    &centers,
+                    &mut lens,
+                    target,
+                    f64::from(visual),
+                    viewport,
+                    f64::from(visual) * 2.,
+                )
+            } else {
+                0.
+            };
+            if residual.abs() > 0.5
+                && !self.manual_scrolling.get()
+                && self.anchor.borrow().is_none()
+                && self.pointer_xy.get().is_some()
+                && !self.viewport.is_scroll_to_focus()
+            {
+                let current = a.value();
+                let next = (current - residual)
+                    .clamp(a.lower(), (a.upper() - a.page_size()).max(a.lower()));
+                if (next - current).abs() > 0.5 {
+                    // Carry the lens centre in content coordinates on an internal
+                    // adjustment. Retain the identity under a stationary pointer.
+                    self.edge_shift.set(self.edge_shift.get() + current - next);
+                    a.set_value(next);
+                    changed = true;
+                }
+            }
+        }
         let (extension, tail_offset) =
             lens.first()
                 .zip(lens.last())
@@ -144,6 +186,9 @@ impl Inner {
                 return glib::ControlFlow::Break;
             };
             i.frames.set(i.frames.get() + 1);
+            i.update_scroll_hints();
+            i.restore_anchor();
+            i.refresh_hit();
             let active = if i.hover_enabled() {
                 let config = i.config.borrow();
                 let frame =
@@ -158,6 +203,7 @@ impl Inner {
             } else {
                 false
             };
+            i.edge_update();
             let settle = i.settle.get();
             if settle > 0 {
                 i.input_region();
