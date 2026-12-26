@@ -18,8 +18,11 @@ def verify(env, ui, wait, open_page, tool):
     new = old.replace("Synthetic fixture", "Preview-only fixture")
     flake.write_text(old)
     (repo / "flake.lock").write_text('{"nodes":{"root":{"inputs":{}}},"root":"root","version":7}\n')
+    host = repo / "hosts/nixos/default.nix"
+    host.parent.mkdir(parents=True)
+    host.write_text("{ ... }: {\n  imports = [\n  ];\n}\n")
     git = tool("git", "*-git-*/bin/git")
-    for args in (["init","-q"], ["add","--","flake.nix","flake.lock"],
+    for args in (["init","-q"], ["add","--","flake.nix","flake.lock","hosts/nixos/default.nix"],
                  ["-c","user.name=Fixture","-c","user.email=fixture@localhost",
                   "-c","commit.gpgSign=false","commit","-qm","isolated fixture"]):
         subprocess.run([git,"-c","core.hooksPath=/dev/null",*args],cwd=repo,env={**env,"GIT_CONFIG_NOSYSTEM":"1"},check=True)
@@ -39,7 +42,26 @@ def verify(env, ui, wait, open_page, tool):
     diff=("Diff: removed and added lines","Различия: удалённые и добавленные строки")
     apply=("Rebuild and apply…","Пересобрать и применить…")
     open_page("nixos")
-    edit(root_name,str(repo));ui.press(("Open configuration","Открыть конфигурацию"))
+    assert raw(root_name)=="/etc/nixos"
+    edit(root_name,str(repo))
+    ui.press(("Load preferences","Загрузить настройки"))
+    wait(lambda:ui.has(("Record","Записать")))
+    assert (root/"config/mosaic-settings/nixos-directory").read_text()==str(repo)
+    ui.press(("Services and apps","Службы и приложения"))
+    wait(lambda:ui.has(("Printing","Печать")))
+    ui.press(("Record","Записать"))
+    install=("Record and install","Записать и установить")
+    wait(lambda:ui.has(install))
+    ui.press(("Cancel","Отмена"))
+    wait(lambda:not ui.has(install))
+    assert "Mosaic" not in host.read_text()
+    # The existing language test intentionally uses offline file monitoring.
+    stop = root/"run/stop-shell-fixture"
+    stop.touch()
+    wait(lambda:not stop.exists())
+    print("PASS: profile folder, system controls, Record preview and cancellation",flush=True)
+    ui.press(("Advanced · Git sources","Дополнительно · исходники Git"))
+    ui.press(("Open configuration","Открыть конфигурацию"))
     ui.press(("Open selected file","Открыть выбранный файл"))
     wait(lambda:raw(source)==old)
     ui.press(("Nix literal controls","Редактор простых параметров Nix"))

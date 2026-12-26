@@ -5,6 +5,8 @@ mod literal_controls;
 mod literal_demo;
 #[path = "nix_literals.rs"]
 mod nix_literals;
+#[path = "profile.rs"]
+mod profile;
 
 #[path = "editor_locale.rs"]
 mod editor_locale;
@@ -67,6 +69,7 @@ struct Document {
     pending: Option<(String, String)>,
 }
 struct Editor {
+    profile: profile::Profile,
     root: gtk::Entry,
     host: gtk::Entry,
     files: gtk::DropDown,
@@ -125,9 +128,12 @@ impl Editor {
         let idle = !self.busy.get();
         let ws = !d.root.is_empty();
         let file = !d.path.is_empty();
-        self.root.set_sensitive(idle && !ws);
+        self.root
+            .set_sensitive(idle && !ws && !self.profile.dirty());
         self.host.set_sensitive(idle && !ws);
-        self.open.set_sensitive(idle && !ws);
+        self.profile.sync(idle && !ws);
+        self.open
+            .set_sensitive(idle && !ws && !self.profile.dirty());
         self.close.set_sensitive(idle && ws);
         // Reserve the recovery action slot so a pending journal never reflows the form.
         self.recover.set_sensitive(idle && d.pending.is_some());
@@ -453,24 +459,20 @@ impl Editor {
         });
     }
 }
-pub(super) fn panel() -> gtk::Box {
+pub(super) fn panel(center: &Rc<crate::Center>) -> gtk::Box {
     let mut locale = Translator::default();
     let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    box_.append(&locale.text("Работайте с доверенной рабочей копией Git. Редактор показывает отслеживаемые исходные файлы, а не значения работающей системы. Правка черновика не запускает пересборку.", "Choose a trusted Git checkout. This editor shows tracked source files, not readings from the running system. Editing the draft does not start a rebuild.", "mosaic-muted"));
+    box_.append(&locale.text("Выберите /etc/nixos или свою доверенную копию NIXOS-CONFIG. Нажмите «Загрузить настройки», чтобы открыть параметры системы.", "Choose /etc/nixos or a trusted NIXOS-CONFIG checkout. Select Load preferences to open system settings.", "mosaic-muted"));
     let root = gtk::Entry::new();
+    root.set_text(&profile::initial());
     let host = gtk::Entry::new();
     host.set_text("nixos");
-    for (w, ru, en) in [
-        (
-            &root,
-            "Рабочая копия Git (полный путь)",
-            "Git checkout (absolute path)",
-        ),
-        (&host, "Имя системы во flake", "Flake host name"),
-    ] {
-        locale.accessible(w, ru, en);
-        locale.append_name(&box_, ru, en, w);
-    }
+    locale.accessible(
+        &root,
+        "Рабочая копия Git (полный путь)",
+        "Git checkout (absolute path)",
+    );
+    locale.append_name(&box_, "Папка конфигурации", "Configuration folder", &root);
     let choose = locale.button("Выбрать папку…", "Choose folder…");
     let entry = root.clone();
     choose.connect_clicked(move |b| {
@@ -498,6 +500,19 @@ pub(super) fn panel() -> gtk::Box {
         .sync_create()
         .build();
     box_.append(&choose);
+    let profile = profile::Profile::new(center, &box_, &mut locale);
+    let advanced = gtk::Expander::new(None);
+    locale.bind(
+        &advanced,
+        "Дополнительно · исходники Git",
+        "Advanced · Git sources",
+        |w, s| w.set_label(Some(s)),
+    );
+    let page = box_;
+    let box_ = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    advanced.set_child(Some(&box_));
+    page.append(&advanced);
+    locale.append_name(&box_, "Имя системы во flake", "Flake host name", &host);
     let open = locale.button("Открыть конфигурацию", "Open configuration");
     box_.append(&open);
     let files = gtk::DropDown::from_strings(&[]);
@@ -560,7 +575,9 @@ pub(super) fn panel() -> gtk::Box {
         .build();
     status_scroll.set_child(Some(&status));
     box_.append(&status_scroll);
+    let box_ = page;
     let s = Rc::new(Editor {
+        profile,
         root,
         host,
         files,
@@ -585,6 +602,7 @@ pub(super) fn panel() -> gtk::Box {
         dirty: Cell::new(false),
         replacing: Cell::new(false),
     });
+    s.wire_profile();
     let weak = Rc::downgrade(&s);
     s.recover.connect_clicked(move|b|{
         let Some(s)=weak.upgrade() else{return};
@@ -693,7 +711,7 @@ pub(super) fn panel() -> gtk::Box {
                 dialog.show(Some(w));
                 return glib::Propagation::Stop;
             }
-            if !s.dirty.get() {
+            if !s.dirty.get() && !s.profile.dirty() {
                 return glib::Propagation::Proceed;
             }
             let window = w.downgrade();
@@ -707,6 +725,7 @@ pub(super) fn panel() -> gtk::Box {
                 tr("Отмена", "Cancel"),
                 tr("Сбросить и закрыть", "Discard and close"),
                 move || {
+                    s.profile.clear();
                     s.discard();
                     if let Some(w) = window.upgrade() {
                         w.close();

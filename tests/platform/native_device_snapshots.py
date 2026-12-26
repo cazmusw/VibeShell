@@ -92,6 +92,22 @@ def run():
     def read(_bus, _name, _path, _iface, method, _args, invocation):
         invocation.return_value(GLib.Variant("(s)", (SNAPSHOTS[method],)))
     bus.register_object_with_closures2(PATH, info.interfaces[0], read, None, None)
+    shell = Gio.DBusNodeInfo.new_for_xml("""<node><interface name="org.mosaic.Shell1">
+        <method name="GetConfig"><arg type="t" direction="out"/><arg type="s" direction="out"/></method>
+        </interface></node>""")
+    def current(_bus, _name, _path, _iface, method, _args, invocation):
+        invocation.return_value(GLib.Variant("(ts)", (1, "schema_version=2\nrevision=1\npins=[]\n")))
+    bus.register_object_with_closures2("/org/mosaic/Shell1", shell.interfaces[0], current, None, None)
+    owner = Gio.bus_own_name_on_connection(bus,"org.mosaic.Shell1",Gio.BusNameOwnerFlags.DO_NOT_QUEUE,None,None)
+    def release_shell():
+        marker = runtime/"stop-shell-fixture"
+        if not marker.exists():
+            return True
+        Gio.bus_unown_name(owner)
+        bus.flush_sync(None)
+        marker.unlink()
+        return False
+    GLib.timeout_add(50, release_shell)
     loop = GLib.MainLoop()
     Gio.bus_own_name_on_connection(bus, BUS, Gio.BusNameOwnerFlags.DO_NOT_QUEUE,
         lambda *_: print("ready", flush=True), lambda *_: loop.quit())

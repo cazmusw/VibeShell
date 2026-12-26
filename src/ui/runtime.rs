@@ -31,7 +31,18 @@ pub fn run(
     }
     let path = config_path();
     let (settings, error) = match settings::load(&path) {
-        Ok(s) => (s, None),
+        Ok(s) => match std::env::var_os("MOSAIC_PROFILE") {
+            None => (s, None),
+            Some(file) => {
+                match std::fs::read(file).and_then(|bytes| restore_profile(&path, &s, &bytes)) {
+                    Ok(next) => (next, None),
+                    Err(_) => (
+                        s,
+                        Some("Не удалось применить настройки NixOS. Сохранены локальные значения."),
+                    ),
+                }
+            }
+        },
         Err(_) => (
             Settings::default(),
             Some("Неверная конфигурация; используются встроенные значения"),
@@ -160,4 +171,68 @@ pub fn run(
         }
     });
     Ok(())
+}
+
+// Restore the selected generation at session startup. A running session can
+// still edit its settings immediately, without rebuilding for each click.
+fn restore_profile(
+    path: &std::path::Path,
+    current: &Settings,
+    data: &[u8],
+) -> std::io::Result<Settings> {
+    use std::io::Error;
+    if data.len() > 65536 {
+        return Err(Error::other("oversize profile"));
+    }
+    let mut profile: serde_json::Value = serde_json::from_slice(data).map_err(Error::other)?;
+    let fields = profile
+        .as_object_mut()
+        .ok_or_else(|| Error::other("invalid profile"))?;
+    let desktop = fields.remove("desktop");
+    if fields.len() != 5
+        || !["general", "panel", "dock", "theme", "pins"]
+            .iter()
+            .all(|key| fields.contains_key(*key))
+    {
+        return Err(Error::other("unknown profile schema"));
+    }
+    fields.insert("schema_version".into(), 2.into());
+    fields.insert("revision".into(), current.revision.into());
+    let mut next: Settings = serde_json::from_value(profile).map_err(Error::other)?;
+    next.dock_icons = current.dock_icons.clone();
+    settings::validate(&next)?;
+    if let Some(desktop) = desktop {
+        crate::settings::desktop_profile::restore(&desktop)?;
+    }
+    if next == *current {
+        return Ok(next);
+    }
+    settings::save(path, &next)
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+    #[test]
+    fn generation_restores_shell_and_keeps_local_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut current = settings::save(&path, &Settings::default()).unwrap();
+        let mut profile = serde_json::json!({"dock":current.dock,"general":current.general,
+            "theme":current.theme,"panel":current.panel,"pins":["example.desktop"]});
+        profile["dock"]["icon_size"] = 56.into();
+        let data = profile.to_string();
+        let saved = restore_profile(&path, &current, data.as_bytes()).unwrap();
+        assert_eq!(saved.revision, current.revision + 1);
+        assert_eq!(saved.dock.icon_size, 56);
+        current = settings::load(&path).unwrap();
+        assert_eq!(current, saved);
+        assert_eq!(
+            restore_profile(&path, &current, data.as_bytes()).unwrap(),
+            saved
+        );
+        profile["wifi"] = true.into();
+        assert!(restore_profile(&path, &current, profile.to_string().as_bytes()).is_err());
+        assert_eq!(settings::load(&path).unwrap(), saved);
+    }
 }

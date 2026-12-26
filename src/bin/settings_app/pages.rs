@@ -86,7 +86,7 @@ impl Center {
             let mut slot = slot.borrow_mut();
             let page = slot.get_or_insert_with(|| {
                 if p.id == "nixos" {
-                    super::nixos_editor::panel()
+                    super::nixos_editor::panel(self)
                 } else {
                     super::applications::panel()
                 }

@@ -58,6 +58,107 @@ class Editor(unittest.TestCase):
         self.boot="00000000-0000-4000-8000-000000000001"
         self.runner.boot_id = lambda: self.boot
 
+    def preferences(self):
+        self.path = self.m.HOST_FILE
+        (self.root/"hosts/nixos").mkdir(parents=True)
+        self.old = "{ ... }: {\n  imports = [\n    ./other.nix\n  ];\n}\n"
+        self.write(self.path, self.old)
+        self.git("add", self.path)
+        self.git("-c","user.name=Fixture","-c","user.email=test@invalid","commit","-qm","host")
+        profile = {"system":{"services.printing.enable":False},
+                   "shell":{"general":{},"dock":{},"panel":{},"theme":{},"pins":["example.desktop"]}}
+        self.new = self.old.replace(self.m.MARK, self.m.MARK+self.m.profile_block(profile))
+        return {"op":"profile-preview", "profile":profile, "root":str(self.root),
+                "revision":self.m.digest(self.old.encode())}
+
+    def test_profile_catalog_rejects_bad_types_and_values(self):
+        req=self.preferences()
+        for key, value in [("services.printing.enable",1),("boot.loader.timeout",False),
+                           ("time.timeZone","unknown"),("zramSwap.memoryPercent",101)]:
+            req["profile"]["system"]={key:value}
+            with self.assertRaisesRegex(ValueError,"Invalid system option"):
+                self.m.profile_request(req,self.runner)
+        req["profile"]["system"]={"boot.loader.timeout":3,"time.timeZone":"Europe/Amsterdam"}
+        req["profile"]["shell"]["desktop"]={"font-name":"'Example 11'"}
+        plan=self.m.profile_request(req,self.runner)
+        self.assertIn("Europe/Amsterdam",plan["diff"])
+        req["profile"]["shell"]["desktop"]["org.gnome.system.proxy"]="bad"
+        with self.assertRaisesRegex(ValueError,"Unsupported desktop"):
+            self.m.profile_request(req,self.runner)
+
+    def test_system_profile_failure_restores_host_after_mock_switch(self):
+        from unittest.mock import patch
+        req=self.preferences()
+        old,new=self.old.encode(),self.new.encode()
+        tree={self.path:(old,0o644)}
+        token=self.m.system_token(tree,new,self.runner)
+        def build(*args,**kw):
+            source=Path(args[-1].split("#")[0].removeprefix("path:"))
+            self.assertEqual((source/self.path).read_bytes(),new)
+            self.assertEqual(self.read(self.path),self.old)
+            return self.built.encode()
+        def denied(argv,**kw):
+            self.assertEqual(argv,[self.m.REBUILD,"switch","--store-path",self.built])
+            self.assertEqual(self.read(self.path),self.new)
+            raise ValueError("fixture refused")
+        self.runner.nix=build
+        self.runner.run=denied
+        self.m.SYSTEM_ROOT=str(self.root)
+        self.m.official_source=lambda:self.read(self.path).encode()
+        self.m.official_tree=lambda:tree
+        with patch.object(self.m,"INSTALL_LOCK",str(self.root/"fixture.lock")), \
+                patch.object(self.m.os,"getuid",return_value=0), \
+                patch.object(self.m.os,"geteuid",return_value=0), \
+                patch.dict(os.environ,{"PKEXEC_UID":"1000"}):
+            with self.assertRaisesRegex(ValueError,"fixture refused"):
+                self.m.install_official(old,new,token,self.runner)
+        self.assertEqual(self.read(self.path),self.old)
+
+    def test_profile_transaction(self):
+        req = self.preferences()
+        call = lambda op: self.m.profile_request(dict(req,op=op),self.runner)
+        self.assertEqual(call("profile-read")["system"], {})
+        plan = call("profile-preview")
+        self.assertIn("services.printing.enable",plan["diff"])
+        self.assertEqual(self.read(self.path), self.old)
+        req.update(confirmed=True, token=plan["token"])
+        self.assertTrue(call("profile-write")["saved"])
+        self.assertEqual(self.switches,1)
+        self.assertEqual(call("profile-read")["system"],req["profile"]["system"])
+        self.assertEqual(self.m.split_profile(self.read(self.path).encode())[0],self.old)
+        with self.assertRaisesRegex(ValueError,"changed"):
+            call("profile-write")
+
+    def test_profile_rejects_nonlocal_devices_and_unreviewed_settings(self):
+        req = self.preferences()
+        profile = req["profile"]
+        for key in ["wifi","bluetooth","password","psk"]:
+            with self.assertRaises(ValueError):
+                self.m.profile_block(dict(profile,shell={**profile["shell"],"dock":{key:True}}))
+        with self.assertRaises(ValueError):
+            self.m.profile_block(dict(profile,system={"hardware.bluetooth.enable":False}))
+        with self.assertRaises(ValueError):
+            self.m.profile_request(dict(req,op="profile-write"),self.runner,True)
+        profile["shell"]["pins"]=["a${foo}''z.desktop"]
+        block=self.m.profile_block(profile)
+        self.assertNotIn("$",block)
+        raw=self.old.replace(self.m.MARK,self.m.MARK+block).encode()
+        self.assertEqual(self.m.split_profile(raw),(self.old,profile))
+
+    def test_profile_privileged_install_is_bound_to_preview(self):
+        req=self.preferences()
+        self.m.SYSTEM_ROOT=str(self.root)
+        self.m.official_source=lambda:self.read(self.path).encode()
+        self.m.official_tree=lambda:{self.path:(self.read(self.path).encode(),0o644)}
+        self.m.install_official=lambda old,new,token,runtime: (old,new)
+        plan=self.m.profile_request(req,self.runner)
+        req.update(op="profile-write",confirmed=True,token=plan["token"])
+        self.assertEqual(self.m.profile_request(req,self.runner,True),
+                         (self.old.encode(),self.new.encode()))
+        req["profile"]["system"].clear()
+        with self.assertRaisesRegex(ValueError,"confirm"):
+            self.m.profile_request(req,self.runner,True)
+
     @staticmethod
     def lock():
         def item(name):

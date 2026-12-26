@@ -694,19 +694,7 @@ pub const PAGES: &[Page] = &[
         words: "wayland renderer gtk experimental debug",
     },
 ];
-pub fn available_schema(sch: &str, key: &str) -> Option<gtk::gio::SettingsSchema> {
-    use gtk::gio;
-    thread_local! { static SOURCES:Vec<gio::SettingsSchemaSource>={
-        let mut sources=gio::SettingsSchemaSource::default().into_iter().collect::<Vec<_>>();
-        if let Some(path)=option_env!("MOSAIC_DESKTOP_SCHEMA_DIR") && let Ok(fallback)=gio::SettingsSchemaSource::from_directory(path,sources.first(),true){sources.push(fallback);}
-        sources
-    }; }
-    SOURCES.with(|sources| {
-        sources
-            .iter()
-            .find_map(|s| s.lookup(sch, true).filter(|s| s.has_key(key)))
-    })
-}
+pub use mosaic_shell_tools::settings::desktop_profile::available_schema;
 pub struct DesktopField {
     pub page: &'static str,
     pub schema: &'static str,
