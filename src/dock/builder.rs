@@ -10,7 +10,6 @@ impl Dock {
         window.set_keyboard_mode(KeyboardMode::None);
         window.set_anchor(Edge::Bottom, true);
         window.set_margin(Edge::Bottom, settings::Dock::default().bottom_margin as i32);
-        window.auto_exclusive_zone_enable();
         let trigger = gtk::ApplicationWindow::builder().application(app).build();
         trigger.add_css_class("dock-trigger");
         trigger.init_layer_shell();

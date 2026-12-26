@@ -268,11 +268,6 @@ impl Dock {
                 .window
                 .set_margin(Edge::Bottom, config.bottom_margin as i32);
         }
-        if config.auto_hide {
-            self.0.window.set_exclusive_zone(0);
-        } else {
-            self.0.window.auto_exclusive_zone_enable();
-        }
         self.0.model.borrow_mut().configure(
             config.auto_hide,
             config.show_delay_ms,

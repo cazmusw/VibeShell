@@ -563,6 +563,9 @@ fn draw(
         };
         let mut x = (320. - extent) / 2.;
         let mut y = 127. - height - margin;
+        if k == "dock.window_gap" {
+            shape(c, &ink, (22., 8., 276., y - 8. - n * 0.78), 4., 0.45);
+        }
         if vertical {
             x = if s == "right" { 278. } else { 15. };
             y = (136. - extent) / 2.;

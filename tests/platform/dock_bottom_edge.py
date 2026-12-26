@@ -77,6 +77,16 @@ def check(s, args):
                 workarea[str(margin)] = list(map(int,sizes[-1]))
             assert workarea["0"][1] - workarea["24"][1] == 24, workarea
             assert list(workarea["0"])[0] == list(workarea["24"])[0], workarea
+            # Hover headroom must not affect maximized windows. The idle
+            # plate and lower animation track stay fixed while zoom changes.
+            gaps = {}
+            for gap, zoom in ((0, 60), (4, 60), (4, 90), (48, 90)):
+                patch(s, f"dock.magnification=true\ndock.window_gap={gap}\ndock.hover.zoom_percent={zoom}")
+                settled(s)
+                sizes = [line.split()[1:] for line in log.read_text().splitlines() if line.startswith("SIZE ")]
+                gaps[gap, zoom] = int(sizes[-1][1])
+                assert abs(gaps[gap, zoom] + gap - gaps[0, 60]) <= (s.scale != 1), gaps
+            patch(s, "dock.window_gap=4")
             maximized.terminate(); maximized.wait(3)
         patch(s,"dock.bottom_margin=12")
     patch(s, "dock.magnification=true\ndock.hover.cards_enabled=true\ndock.hover.hold_to_bottom_edge=false")

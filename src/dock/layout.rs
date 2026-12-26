@@ -157,6 +157,16 @@ impl Inner {
             if side { -1 } else { thickness },
         );
         let config = self.config.borrow();
+        // The transparent zoom headroom belongs to the layer surface only.
+        // The compositor already adds the configured screen margin.
+        if config.auto_hide {
+            self.window.set_exclusive_zone(0);
+        } else if side {
+            self.window.auto_exclusive_zone_enable();
+        } else {
+            self.window
+                .set_exclusive_zone(thickness + lower_room + config.window_gap as i32);
+        }
         let visual = dock_model::visual_icon_size(size, config.icon_visual_percent);
         for button in self.buttons.borrow().iter() {
             button.icon.set_sizes(size as i32, visual as i32);

@@ -62,6 +62,7 @@ pub fn validate(s: &Settings) -> io::Result<()> {
         }
     }
     if s.dock.bottom_margin > 24
+        || s.dock.window_gap > 48
         || s.dock.spacing > 24
         || s.dock.padding > 24
         || s.dock.corner_radius > 32

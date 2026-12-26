@@ -208,6 +208,7 @@ impl Profile {
             ends.span(width)
         };
         let cap = radius * cap_scale;
+        let join = cap.min(((end - start) * 0.5 - cap).max(0.));
         let mut xs = vec![start, start + cap, end - cap, end];
         for i in 1..(cap * 4.).ceil() as i32 {
             let distance = i as f32 * 0.25;
@@ -215,12 +216,29 @@ impl Profile {
                 xs.extend([start + distance, end - distance]);
             }
         }
+        // The circular end moves as a unit. Ease into the lens with a
+        // horizontal tangent so no tile can push a spur out of the corner.
+        let cap_sample = |x: f32| {
+            let left = start + cap;
+            let right = (end - cap).max(left);
+            let x = x.clamp(left, right);
+            let d = (x - left).min(right - x);
+            if d >= join {
+                return x;
+            }
+            let delta = d * (1. - d / join).powi(2);
+            if x - left < right - x {
+                x - delta
+            } else {
+                x + delta
+            }
+        };
         // Only the local deformation needs subpixel sampling; the other
         // straight sections need just their two endpoints.
         let crest = self.crest(height);
         let (from, to) = self.affected_range();
-        let from = from.min(crest.center - crest.radius);
-        let to = to.max(crest.center + crest.radius);
+        let from = from.min(crest.center - crest.radius) - join;
+        let to = to.max(crest.center + crest.radius) + join;
         let from = from.clamp(start, end);
         let to = to.clamp(from, end);
         xs.extend([from, to]);
@@ -236,7 +254,8 @@ impl Profile {
             xs.into_iter()
                 .map(|x| {
                     let inset = rounded_inset(ends.inset_distance(width, radius, x, x), radius);
-                    let section = self.sample(x, x, height, inset, &crest);
+                    let sample = cap_sample(x);
+                    let section = self.sample(sample, sample, height, &crest);
                     let (top, bottom) = section.input_cross(height, inset);
                     Cross { x, top, bottom }
                 })
@@ -245,15 +264,15 @@ impl Profile {
     }
 
     #[cfg(test)]
-    fn section(&self, p: f32, q: f32, height: f32, inset: f32) -> Section {
-        self.sample(p, q, height, inset, &self.crest(height))
+    fn section(&self, p: f32, q: f32, height: f32) -> Section {
+        self.sample(p, q, height, &self.crest(height))
     }
 
-    fn sample(&self, p: f32, q: f32, height: f32, inset: f32, crest: &Crest) -> Section {
+    fn sample(&self, p: f32, q: f32, height: f32, crest: &Crest) -> Section {
         let distance = ((p + q) * 0.5 - self.center).abs();
         let f = (distance / self.radius.max(1.)).min(1.);
         let kernel = (1. - f * f).powi(2);
-        let mut above = if self.tiles.is_empty() {
+        let above = if self.tiles.is_empty() {
             height * self.peak * kernel
         } else {
             crest.at((p + q) * 0.5)
@@ -266,13 +285,7 @@ impl Profile {
             let shoulder = ((tile.right - tile.left) * 0.25).clamp(8., 32.);
             let t = (1. - distance / shoulder).clamp(0., 1.);
             let weight = t * t * (3. - 2. * t);
-            // A tile near a rounded end needs compensation for the curved
-            // inset, including its deformation.
-            let corner = inset * (1. + (self.top_room + self.bottom_room) / height.max(1.));
-            if inset > 0. {
-                above = above.max((-tile.top + 1. + corner).max(0.) * weight);
-            }
-            below = below.max((tile.bottom - height + 4. + corner).max(0.) * weight);
+            below = below.max((tile.bottom - height + 4.).max(0.) * weight);
         }
         Section {
             above: above.clamp(0., self.top_room),
@@ -320,7 +333,7 @@ mod tests {
     fn magnified_tile_is_enclosed_even_with_zero_extra_background() {
         let p = profile(0.);
         for x in 152..248 {
-            let shape = p.section(x as f32, x as f32 + 1., 72., 0.);
+            let shape = p.section(x as f32, x as f32 + 1., 72.);
             assert!(
                 shape.above >= 32.,
                 "upper edge outside body at x={x}: {shape:?}"
@@ -382,11 +395,11 @@ mod tests {
     fn configured_background_only_animates_both_edges_without_far_growth() {
         let mut p = profile(0.25);
         p.tiles.clear();
-        let center = p.section(199., 201., 80., 0.);
+        let center = p.section(199., 201., 80.);
         assert_eq!(center.above, 20.);
         assert_eq!(center.below, BOTTOM_ROOM as f32);
         assert_eq!(
-            p.section(10., 11., 80., 0.),
+            p.section(10., 11., 80.),
             Section {
                 above: 0.,
                 below: 0.
@@ -395,25 +408,48 @@ mod tests {
     }
 
     #[test]
-    fn rounded_edge_uses_bounded_geometry() {
-        let mut p = profile(0.);
-        p.tiles[0] = Tile {
-            left: 0.,
-            right: 95.,
-            top: -24.,
-            bottom: 73.,
-        };
-        let section = p.section(4., 5., 72., 10.);
-        let scale = (72. + section.above + section.below) / 72.;
-        assert!(-section.above + 10. * scale <= -24.);
-        assert!(section.above <= p.top_room && section.below <= p.bottom_room);
+    fn second_icon_cannot_pinch_either_rounded_end() {
+        for mirror in [false, true] {
+            let mut p = profile(0.12);
+            p.center = 112.;
+            p.tiles = vec![
+                Tile {
+                    left: 6.,
+                    right: 71.,
+                    top: 0.,
+                    bottom: 78.,
+                },
+                Tile {
+                    left: 74.,
+                    right: 164.,
+                    top: -18.,
+                    bottom: 80.,
+                },
+            ];
+            if mirror {
+                p.center = 480. - p.center;
+                for t in &mut p.tiles {
+                    (t.left, t.right) = (480. - t.right, 480. - t.left);
+                }
+            }
+            let outline = p.outline(480., 84., Ends::default());
+            let at = |d| outline.cross_at(if mirror { 480. - d } else { d }).unwrap();
+            for i in 0..72 {
+                let d = i as f32 / 4.;
+                let (top, bottom) = at(d);
+                let (next_top, next_bottom) = at(d + 0.25);
+                assert!(top >= next_top && bottom <= next_bottom, "pinched at {d}");
+            }
+            assert!((at(18.).0 - at(18.5).0).abs() < 0.03);
+            assert!((at(18.).1 - at(18.5).1).abs() < 0.03);
+        }
     }
 
     #[test]
     fn input_cross_uses_the_same_scaled_rounded_inset_as_the_paint() {
         let p = profile(0.10);
         let inset = rounded_inset(2., 18.);
-        let shape = p.section(163., 165., 72., inset);
+        let shape = p.section(163., 165., 72.);
         let (top, bottom) = shape.painted_cross(72., inset);
         assert!((top + shape.above - inset * shape.scale(72.)).abs() < 1e-4);
         assert!((bottom - 72. - shape.below + inset * shape.scale(72.)).abs() < 1e-4);
@@ -429,7 +465,7 @@ mod tests {
         let (left, right) = p.affected_range();
         assert!(left < -40. && right >= p.center + p.radius);
         for x in -72..360 {
-            let shape = p.section(x as f32, x as f32 + 1., 72., 0.);
+            let shape = p.section(x as f32, x as f32 + 1., 72.);
             assert!(shape.above >= 0. && shape.above <= p.top_room);
             assert!(shape.below >= 0. && shape.below <= BOTTOM_ROOM as f32);
         }

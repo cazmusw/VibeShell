@@ -374,6 +374,16 @@ pub const FIELDS: &[Field] = &[
     },
     Field {
         page: "dock",
+        key: "dock.window_gap",
+        name: Text("Отступ от окон", "Window gap"),
+        desc: Text(
+            "Расстояние от развёрнутого окна до нижнего дока в покое. Увеличенные значки могут перекрывать окно.",
+            "Gap between a maximized window and the idle bottom dock. Magnified icons may overlap the window.",
+        ),
+        kind: Kind::Number(0, 48, 1),
+    },
+    Field {
+        page: "dock",
         key: "dock.bottom_margin",
         name: Text("Нижний отступ", "Bottom margin"),
         desc: Text(

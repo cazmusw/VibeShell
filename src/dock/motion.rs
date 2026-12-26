@@ -10,6 +10,8 @@ impl Inner {
         self.tail_slot.set_offset(0.);
         for b in self.buttons.borrow().iter() {
             b.icon.set_scale(1.);
+            b.indicator.area.set_offset(0.);
+            b.button.remove_css_class("magnified");
             b.slot.set_offset(0.);
             b.slot.set_overhang(0);
         }
@@ -58,6 +60,8 @@ impl Inner {
             changed |= self.tail_slot.set_offset(0.);
             for button in buttons.iter() {
                 changed |= button.icon.set_scale(1.);
+                changed |= button.indicator.area.set_offset(0.);
+                button.button.remove_css_class("magnified");
                 changed |= button.slot.set_offset(0.);
                 changed |= button.slot.set_overhang(0);
             }
@@ -179,6 +183,23 @@ impl Inner {
             // The bottom icon grows partly towards the indicator track.
             // Expanding the button by the full zoom leaves an empty tab above it.
             let growth = placement.scale - 1.;
+            // The zoomed icon already paints its rounded tile. A fixed-width
+            // button highlight would leave a rectangular tab behind it.
+            let enlarged = bottom && growth > 0.0001;
+            if button.button.has_css_class("magnified") != enlarged {
+                if enlarged {
+                    button.button.add_css_class("magnified");
+                } else {
+                    button.button.remove_css_class("magnified");
+                }
+            }
+            // Follow the painted bottom edge without changing the GTK allocation.
+            let drop = if bottom {
+                f64::from(button.icon.outward_pivot()) * growth
+            } else {
+                0.
+            };
+            changed |= button.indicator.area.set_offset(drop);
             let overhang = if bottom {
                 let outward = f64::from(button.icon.outward_pivot());
                 // The button already has a 3px padding and a 1px border.

@@ -34,6 +34,7 @@ window.mosaic-dock { background: transparent; --mosaic-dock-contrast: var(--mosa
 .dock-attention-badge { background: var(--mosaic-text); color: var(--mosaic-canvas); border: 1px solid var(--mosaic-canvas); border-radius: 6px; min-width: 13px; font-size: 11px; font-weight: bold; }
 .dock-app-divider { background-color: var(--mosaic-line); }
 .dock-item:hover, .dock-grid:hover { background: var(--mosaic-hover); }
+.mosaic-dock .dock-item.magnified { background: transparent; }
 .dock-grid { box-shadow: none; background: transparent; color: var(--mosaic-text); border: none; border-radius: 6px; font-size: 30px; min-width: 40px; padding: 8px; }
 .dock-item:focus-visible, .dock-grid:focus-visible { outline: 2px solid var(--mosaic-focus); outline-offset: -2px; }
 .dock-trash image { -gtk-icon-size: 24px; -gtk-icon-shadow: var(--mosaic-dock-shadow, none); }

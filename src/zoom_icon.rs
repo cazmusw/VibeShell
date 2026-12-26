@@ -12,6 +12,7 @@ enum Mode {
     Icon,
     Backdrop,
     Slot,
+    Indicator,
 }
 
 fn anchor(edge: DockEdge, width: f32, height: f32) -> (f32, f32) {
@@ -105,7 +106,7 @@ mod imp {
                         baseline,
                         Some(gsk::Transform::new().translate(&point)),
                     );
-                } else if self.mode.get() == Mode::Backdrop {
+                } else if matches!(self.mode.get(), Mode::Backdrop | Mode::Indicator) {
                     child.allocate(width, height, -1, None);
                 } else {
                     let size = self.visual.get();
@@ -122,6 +123,13 @@ mod imp {
                 let object = self.obj();
                 if self.mode.get() == Mode::Slot {
                     object.snapshot_child(child, snapshot);
+                    return;
+                }
+                if self.mode.get() == Mode::Indicator {
+                    snapshot.save();
+                    snapshot.translate(&graphene::Point::new(0., self.offset.get()));
+                    object.snapshot_child(child, snapshot);
+                    snapshot.restore();
                     return;
                 }
                 let w = object.width() as f32;
@@ -219,11 +227,21 @@ impl ZoomIcon {
         slot.imp().mode.set(Mode::Slot);
         slot
     }
+    pub(crate) fn indicator(child: &gtk::DrawingArea) -> Self {
+        let track = Self::wrap(child.as_ref());
+        track.imp().mode.set(Mode::Indicator);
+        track.set_can_target(false);
+        track
+    }
     pub fn set_offset(&self, offset: f64) -> bool {
         let offset = offset as f32;
         let changed = (self.imp().offset.replace(offset) - offset).abs() > 0.001;
         if changed {
-            self.queue_allocate();
+            if self.imp().mode.get() == Mode::Indicator {
+                self.queue_draw();
+            } else {
+                self.queue_allocate();
+            }
         }
         changed
     }

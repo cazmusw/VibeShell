@@ -314,6 +314,12 @@ fn dock_bottom_edge_preferences_default_validate_and_persist_independently() {
         Some(false)
     );
 
+    assert_eq!(old.dock.window_gap, 4);
+    for gap in [0, 4, 48] {
+        let tuned = patched(&old, &format!("dock.window_gap={gap}")).unwrap();
+        assert_eq!(tuned.dock.window_gap, gap);
+        assert_eq!(tuned.dock.bottom_margin, old.dock.bottom_margin);
+    }
     for margin in [0, 6, 12, 24] {
         let tuned = patched(&old, &format!("dock.bottom_margin={margin}")).unwrap();
         let held = patched(&tuned, "dock.hover.hold_to_bottom_edge=true").unwrap();
@@ -340,6 +346,8 @@ fn dock_bottom_edge_preferences_default_validate_and_persist_independently() {
         fs::remove_dir_all(d).unwrap();
     }
     for bad in [
+        "dock.window_gap=-1",
+        "dock.window_gap=49",
         "dock.bottom_margin=-1",
         "dock.bottom_margin=25",
         "dock.bottom_margin=1.5",

@@ -1,7 +1,8 @@
 use super::*;
 
 pub(super) struct Indicator {
-    pub(super) area: gtk::DrawingArea,
+    pub(super) area: ZoomIcon,
+    drawing: gtk::DrawingArea,
     state: Rc<Cell<WindowIndicator>>,
 }
 
@@ -53,19 +54,23 @@ impl Indicator {
                 }
             }
         });
-        Self { area, state }
+        Self {
+            area: ZoomIcon::indicator(&area),
+            drawing: area,
+            state,
+        }
     }
 
     pub(super) fn set_vertical(&self, vertical: bool) {
         let (width, height) = if vertical { (8, 32) } else { (32, 8) };
-        self.area.set_content_width(width);
-        self.area.set_content_height(height);
+        self.drawing.set_content_width(width);
+        self.drawing.set_content_height(height);
     }
 
     pub(super) fn update(&self, windows: usize, pending: bool) {
         let next = WindowIndicator::new(windows, pending);
         if self.state.replace(next) != next {
-            self.area.queue_draw();
+            self.drawing.queue_draw();
         }
     }
 }
