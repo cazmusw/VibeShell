@@ -7,6 +7,7 @@ mod prefs;
 mod rows;
 mod shell;
 mod table;
+mod transfer;
 pub use customize::settings;
 pub use shell::App;
 thread_local! {

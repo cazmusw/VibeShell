@@ -406,6 +406,7 @@ impl Center {
                 self.route_link("diagnostics");
             }
             "rendering" => {
+                self.service_restart("mosaic-shell.service");
                 self.route_link("wallpaper-performance");
                 self.route_link("diagnostics");
                 let r = widgets::card(t("Графическая сессия", "Graphics session"), "");

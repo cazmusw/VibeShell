@@ -228,7 +228,7 @@ fn open(window: &gtk::ApplicationWindow, file: gio::File, directory: bool) {
             }
             return;
         }
-        let context = gtk::prelude::WidgetExt::display(&window).app_launch_context();
+        let context = crate::ui::gpu::context(&gtk::prelude::WidgetExt::display(&window));
         let result = if directory {
             let program = std::env::current_exe()
                 .ok()

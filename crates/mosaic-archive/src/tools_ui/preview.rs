@@ -87,35 +87,6 @@ fn prepare(a: &Path, m: &Path, pass: Option<&str>, c: &AtomicBool) -> io::Result
     )))
 }
 pub(super) fn form(p: &Page, a: PathBuf, m: PathBuf, depth: usize, nested: Nested, action: &str) {
-    if action == "edit" {
-        let run = button(&p.buttons, t("Открыть текст", "Open text"));
-        let q = p.clone();
-        run.connect_clicked(move |_| {
-            let (a, m) = (a.clone(), m.clone());
-            let parent = q.window.clone();
-            q.run(
-                move |c| {
-                    let e = w::selected(&a, &m, None, c)?;
-                    w::EditSession::start_at(
-                        &a,
-                        &e,
-                        None,
-                        c,
-                        Some(
-                            &std::env::var_os("XDG_STATE_HOME")
-                                .map(PathBuf::from)
-                                .filter(|p| p.is_absolute())
-                                .unwrap_or_else(|| glib::home_dir().join(".local/state"))
-                                .join("mosaic-archive/edit-recovery"),
-                        ),
-                    )
-                },
-                move |edit| edit::open(&parent, edit),
-            );
-        });
-        run.emit_clicked();
-        return;
-    }
     let view = button(&p.buttons, t("Просмотреть", "Preview"));
     let q = p.clone();
     let aa = a.clone();

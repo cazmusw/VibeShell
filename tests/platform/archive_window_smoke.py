@@ -242,20 +242,7 @@ try:
     assert 20<=bounds[3]<=26, bounds
     assert row('..'), 'parent navigation row missing'
     assert not close_buttons(), 'single tab should be hidden'
-    # Exercise the preference with the actual settings form; no direct preference write.
     settings_title=local('Settings','Настройки')
-    for show in (True,False):
-        invoke('settings');wait(lambda:modal(settings_title))
-        control=wait(lambda:next((e for e in find(local('Show single tab','Показывать единственную вкладку'))
-                                  if e[7]==7 and 'org.a11y.atspi.Action' in e[5]),None))
-        assert bool(control[9][0] & (1<<4))!=show
-        focus_control(control)
-        keys('-k','space')
-        wait(lambda:any(bool(e[9][0] & (1<<4))==show for e in find(control[6],7)))
-        ok=wait(lambda:next((e for e in find(local('OK','ОК'),43)),None))
-        action_on(ok)
-        wait(lambda:closed(settings_title));wait(lambda:len(close_buttons())==int(show))
-        assert json.loads(archive_cfg.read_text())['show_single_tab']==show
     # Change theme through the actual dialog, check persistence and restore the
     # fixture's requested theme. Reopen is the check of the saved selection.
     theme_title=local('Themes…','Темы…')
@@ -349,6 +336,17 @@ try:
     invoke('forward');wait(lambda:place(str(root),backup.name))
     invoke('back');wait(lambda:place(root_address,'Root notes.txt'))
     # Accessible keyboard filter must expose the actual typed text and selected result.
+    from urllib.parse import unquote, urlparse
+    def copied():
+        result=call([base/'wl-paste','--no-newline','--type','text/uri-list'])
+        if result.returncode: return None
+        return [Path(unquote(urlparse(uri).path)) for uri in result.stdout.splitlines()]
+    invoke('select-all')
+    invoke('copy')
+    batch=wait(lambda:paths if (paths:=copied()) and len(paths)>1 else None)
+    src=next(p for p in batch if p.name=='src')
+    assert (src/'util.rs').read_text()=='Synthetic archive GUI fixture: src/util.rs'
+    assert any(p.name=='Root notes.txt' for p in batch)
     keys('-M','ctrl','-k','f','-m','ctrl','-s','120','main.rs','-s','260')
     wait(lambda:text_of(search)=='main.rs' and row('main.rs'))
     assert not row('Root notes.txt')
@@ -360,32 +358,27 @@ try:
         check(root=root,env=env,pointer=pointer,receiver=receiver,sandbox=sandbox,launch=launch,wait=wait,tree=tree,atspi=atspi,owner=owner,invoke=invoke,enabled=enabled,base=base,call=call)
         assert backup.read_bytes()==original
         sys.exit(0)
-    # Existing app: active archive changes; closing a specific tab must not close another.
+    invoke('copy')
+    wait(lambda:len(copied() or [])==1)
+    files=wait(copied)
+    assert len(files)==1 and files[0].name=='main.rs'
+    assert files[0].read_text()=='Synthetic archive GUI fixture: src/main.rs'
+    assert not files[0].with_name('util.rs').exists()
+    # Opening another archive leaves the original window intact.
     other=root/'Another.zip'
     with zipfile.ZipFile(other,'w') as z:z.writestr('other.txt','synthetic')
     v=call([*sandbox,bin,'--',other]);assert v.returncode==0
-    wait(lambda:place(str(other)+'!/','other.txt') and enabled('prev-tab'))
-    wait(lambda:len(close_buttons())==2)
-    assert find('Another.zip — Mosaic Archive Manager',23)
-    invoke('prev-tab');wait(lambda:address()==root_address)
-    # Use the per-tab close control of the inactive tab (not the global Close action).
-    es=nodes();by={e[0][1]:e for e in es}
-    def owns_title(e,name):
-        p=e[2][1]
-        return any(v[6]==name and child_of(v,p,by) for v in es)
-    target_close=next((e for e in close_buttons(es) if owns_title(e,other.name)),None)
-    assert target_close,'no independent close action attached to the inactive archive'
-    action_on(target_close)
-    wait(lambda:not close_buttons() and enabled('reopen') and address()==root_address)
-    invoke('reopen');wait(lambda:place(str(other)+'!/','other.txt') and len(close_buttons())==2)
-    invoke('close');wait(lambda:address()==root_address and not close_buttons())
+    wait(lambda:find('Another.zip — Mosaic Archive Manager',23))
+    assert row('other.txt') and not close_buttons()
+    keys('-M','ctrl','-k','w','-m','ctrl')
+    wait(lambda:not find('Another.zip — Mosaic Archive Manager',23) and address()==root_address)
     status=action('/org/mosaic/Archive','Describe','archive-jobs')
     assert status.returncode==0 and 'version' in status.stdout and str(backup) not in status.stdout
     sample=call([base/'grim','-o','HEADLESS-1',root/'window.png'])
     assert sample.returncode==0 and (root/'window.png').stat().st_size>5000
     bad=call([*sandbox,bin,'--unsupported']);assert bad.returncode!=0
     # Trigger both Files integrations on explicit targets. Inspect the actual modal result,
-    # not cached text from the underlying archive tab, then dismiss the modal first.
+    # not cached text from the underlying archive window, then dismiss the modal first.
     target=root/'CLI target.zip'
     with zipfile.ZipFile(target,'w') as z:z.writestr('unique-cli.txt','marker')
     stage('before CLI info')
@@ -405,7 +398,7 @@ try:
     wait(lambda:modal(convert) and path_has(convert,backup))
     assert not path_has(convert,target), 'conversion must display explicit source, not a previous modal'
     stage('convert displayed')
-    keys('-M','alt','-k','F4','-m','alt')
+    action_on(wait(lambda:next(iter(find(local('Close','Закрыть'),43)),None)))
     wait(lambda:closed(convert));stage('convert closed')
     # Optional slower engine workflow on the EN fixture only.
     if os.environ.get('MOSAIC_TEST_ARCHIVE_ENGINE')=='1':
@@ -461,7 +454,7 @@ try:
     if config.exists():
         p=json.loads(config.read_text());assert not p['session'] and not p['recent']
         assert p['theme']==theme, 'archive theme preference incorrectly changed'
-    print('Functional checks complete: real codec + private Wayland + AT-SPI. Exact CRC, parent safety, FS/ZIP history, filter, specific tabs, CLI modal targets, no persisted paths or content change:',locale,theme,scale,root,flush=True)
+    print('Functional checks complete: real codec + private Wayland + AT-SPI. Exact CRC, parent safety, FS/ZIP history, filter, separate windows, CLI modal targets, no persisted paths or content change:',locale,theme,scale,root,flush=True)
 finally:
     for p in reversed(procs):
         if p.poll() is None:

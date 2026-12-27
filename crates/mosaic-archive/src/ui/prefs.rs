@@ -37,7 +37,6 @@ impl Theme {
 pub struct Prefs {
     pub theme: Theme,
     pub language: Option<bool>,
-    pub show_single_tab: bool,
     pub toolbar_icon_size: i32,
     pub icons: bool,
     pub small: bool,
@@ -60,7 +59,6 @@ impl Default for Prefs {
         Self {
             theme: Theme::ClassicLight,
             language: None,
-            show_single_tab: false,
             toolbar_icon_size: 36,
             icons: false,
             small: false,
@@ -162,7 +160,6 @@ mod tests {
         );
         assert!(!p.tree && !p.details && p.mode == 0);
         assert_eq!(p.theme, Theme::ClassicLight);
-        assert!(!p.show_single_tab);
         assert_eq!(p.toolbar_icon_size, 36);
         let old: Prefs = serde_json::from_str(r#"{"tree":true}"#).unwrap();
         assert!(old.tree);

@@ -78,7 +78,7 @@ fn add(flow: &gtk::FlowBox, w: &impl IsA<gtk::Widget>) {
     flow.insert(w, -1);
 }
 fn uri(anchor: &impl IsA<gtk::Widget>, url: String, status: &gtk::Label) {
-    let context = anchor.display().app_launch_context();
+    let context = crate::ui::gpu::context(&anchor.display());
     let status = status.downgrade();
     glib::spawn_future_local(async move {
         if let Err(e) = gio::AppInfo::launch_default_for_uri_future(&url, Some(&context)).await

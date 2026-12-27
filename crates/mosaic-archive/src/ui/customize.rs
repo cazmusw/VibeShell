@@ -327,13 +327,6 @@ pub fn settings(w: &Rc<Window>, page: u32) {
         let d = draft.clone();
         check(
             &session,
-            tr("Показывать единственную вкладку", "Show single tab"),
-            initial.show_single_tab,
-            move |v| d.borrow_mut().show_single_tab = v,
-        );
-        let d = draft.clone();
-        check(
-            &session,
             tr("Восстанавливать открытые архивы", "Restore open archives"),
             initial.restore,
             move |v| d.borrow_mut().restore = v,
@@ -546,7 +539,6 @@ pub fn settings(w: &Rc<Window>, page: u32) {
             let mut next = old.clone();
             next.theme = edit.theme;
             next.language = edit.language;
-            next.show_single_tab = edit.show_single_tab;
             next.toolbar_icon_size = edit.toolbar_icon_size;
             next.icons = edit.icons;
             next.small = edit.small;
@@ -587,7 +579,6 @@ pub fn settings(w: &Rc<Window>, page: u32) {
             super::apply_theme(theme);
             app.accels();
             for w in app.windows.borrow().iter() {
-                w.update_tab_visibility();
                 w.mode.set_selected(mode);
                 w.toolbar();
                 w.render();

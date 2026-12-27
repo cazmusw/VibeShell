@@ -1,5 +1,4 @@
 //! Native tools for explicit member previews and bounded archive diagnostics.
-mod edit;
 mod forms;
 mod preview;
 use crate::{backend, workflows as w};
@@ -180,7 +179,6 @@ pub fn show(
         "info" => t("Информация об архиве", "Archive information"),
         "preview" => t("Просмотр файла", "File preview"),
         "nested" => t("Вложенный архив", "Nested archive"),
-        "edit" => t("Редактирование текста", "Edit text"),
         "find" | "search" => t("Поиск в архиве", "Find in archive"),
         "copy-member" => t("Копирование в архив", "Copy to archive"),
         "checksum" => t("Контрольная сумма", "Checksum"),
@@ -223,7 +221,7 @@ pub fn show(
     body.append(&top);
     let pass = gtk::PasswordEntry::new();
     pass.set_show_peek_icon(true);
-    if !matches!(action, "benchmark" | "batch" | "repair" | "edit") {
+    if !matches!(action, "benchmark" | "batch" | "repair") {
         let sec = gtk::Expander::new(Some(t(
             "Пароль для чтения (при необходимости)",
             "Password for reading (if needed)",
@@ -302,7 +300,7 @@ pub fn show(
         "repair" => crate::scheduler::Kind::Repair,
         "batch" => crate::scheduler::Kind::Create,
         "find" | "search" => crate::scheduler::Kind::Search,
-        "edit" | "comment" => crate::scheduler::Kind::Update,
+        "comment" => crate::scheduler::Kind::Update,
         _ => crate::scheduler::Kind::Test,
     };
     let p = Page {
@@ -336,7 +334,7 @@ pub fn show(
     let a = archive.to_path_buf();
     let m = member.map(Path::to_path_buf);
     match action {
-        "preview" | "nested" | "edit" => {
+        "preview" | "nested" => {
             if let Some(m) = m {
                 preview::form(&p, a, m, depth, Rc::new(open_nested), action)
             } else {

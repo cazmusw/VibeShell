@@ -5,7 +5,7 @@ impl View {
         self.close_dialog();
         self.release_dock_focus();
         self.trash.refresh();
-        let context = gdk::Display::default().map(|display| display.app_launch_context());
+        let context = gdk::Display::default().map(|display| crate::ui::gpu::context(&display));
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             if gio::AppInfo::launch_default_for_uri_future(crate::trash::URI, context.as_ref())

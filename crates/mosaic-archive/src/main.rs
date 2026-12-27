@@ -142,7 +142,7 @@ fn main() -> glib::ExitCode {
             return glib::ExitCode::FAILURE;
         };
         let app = app_state();
-        let w = app.window(new);
+        let w = app.window(new || matches!(cmd, "info" | "convert"));
         let d = &app.dialogs;
         match cmd {
             "open" => {

@@ -23,6 +23,7 @@ impl View {
         // Only the sibling packaged with the shell, never a fallback window or arbitrary PATH program.
         let exe = std::env::current_exe()?.with_file_name("mosaic-settings");
         let mut cmd = std::process::Command::new(exe);
+        gpu::restore(&mut cmd);
         cmd.args(["--page", crate::device_settings::canonical(page)]);
         if !connector.is_empty() {
             cmd.args(["--output", connector]);

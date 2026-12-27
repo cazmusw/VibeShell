@@ -18,25 +18,6 @@ use std::{
 };
 pub fn wire(w: &Rc<Window>) {
     let weak = Rc::downgrade(w);
-    w.notebook.connect_switch_page(move |_, _, i| {
-        if let Some(w) = weak.upgrade() {
-            w.active.set(Some(i));
-            let this = Rc::downgrade(&w);
-            glib::idle_add_local_once(move || {
-                if let Some(w) = this.upgrade() {
-                    w.show_tab()
-                }
-            });
-        }
-    });
-    let weak = Rc::downgrade(w);
-    w.notebook.connect_page_reordered(move |n, _, _| {
-        if let Some(w) = weak.upgrade() {
-            w.active.set(n.current_page());
-            w.app().session();
-        }
-    });
-    let weak = Rc::downgrade(w);
     w.search.connect_search_changed(move |s| {
         if let Some(w) = weak.upgrade()
             && !w.updating.get()
@@ -536,13 +517,16 @@ fn context(w: &Rc<Window>, x: i32, y: i32) {
     } else {
         &[
             "preview",
-            "edit",
+            "open-default",
             "copy-member",
             "drag-copy",
             "extract",
             "rename",
             "remove",
             "copy",
+            "copy-paths",
+            "select-all",
+            "invert-selection",
             "info",
         ]
     };
@@ -636,11 +620,10 @@ impl Window {
                         );
                     }
                     t.index.replace(Some(data));
-                    if let Some(s) = t.source.borrow().as_ref() {
-                        w.set_tab_title(&t, &s.label);
-                        if s.temp.is_none() {
-                            w.keep_recent(&s.file);
-                        }
+                    if let Some(s) = t.source.borrow().as_ref()
+                        && s.temp.is_none()
+                    {
+                        w.keep_recent(&s.file);
                     }
                 }
                 Err(e) => {
@@ -724,10 +707,8 @@ impl Window {
         }
         t.expanded.borrow_mut().clear();
         let src = Source::plain(route.file.clone());
-        let label = src.label.clone();
         t.source.replace(Some(src));
         t.index.replace(None);
-        self.set_tab_title(t, &label);
         self.updating.set(true);
         self.search.set_text("");
         self.updating.set(false);
@@ -741,17 +722,16 @@ impl Window {
             return false;
         }
         // A temporary nested archive retains ownership of its materialized file.
-        // Leaving it for a filesystem location opens a separate ordinary tab.
+        // Leaving it for a filesystem location opens a separate ordinary window.
         if t.source
             .borrow()
             .as_ref()
             .is_some_and(|s| s.temp.is_some() && s.file != route.file)
         {
-            self.open(Source::plain(route.file.clone()));
-            if let Some(new_tab) = self.current() {
-                new_tab.nav.borrow_mut().go_to(route);
-                self.render();
-            }
+            let window = self.app().window(true);
+            window.open(Source::plain(route.file.clone()));
+            window.document.nav.borrow_mut().go_to(route);
+            window.render();
         } else {
             t.nav.borrow_mut().go_to(route.clone());
             self.show_route(&t, &route);
@@ -802,7 +782,7 @@ impl Window {
                 .parent_tab
                 .as_ref()
                 .and_then(std::rc::Weak::upgrade)
-                .is_some_and(|p| self.notebook.page_num(&p.marker).is_some());
+                .is_some();
         }
         src.file.parent().is_some()
     }
@@ -823,16 +803,19 @@ impl Window {
             let parent = src.parent_tab.as_ref().and_then(std::rc::Weak::upgrade);
             let route = src.parent_route.clone();
             drop(source);
-            if let Some(p) = parent.and_then(|t| self.notebook.page_num(&t.marker)) {
-                self.notebook.set_current_page(Some(p));
-                self.active.set(Some(p));
+            let win = parent.and_then(|doc| {
+                self.app()
+                    .windows
+                    .borrow()
+                    .iter()
+                    .find(|win| Rc::ptr_eq(&win.document, &doc))
+                    .cloned()
+            });
+            if let Some(win) = win {
                 if let Some(route) = route {
-                    if !self.navigate_to(route) {
-                        self.show_tab();
-                    }
-                } else {
-                    self.show_tab();
+                    win.navigate_to(route);
                 }
+                win.win.present();
             }
         } else if let Some(path) = src.file.parent().map(Path::to_path_buf) {
             drop(source);
@@ -958,7 +941,7 @@ impl Window {
         if r.folder {
             self.go(clean(&r.path));
         } else {
-            actions::tool(self, "preview", Some(PathBuf::from(&r.path)));
+            actions::transfer(self, Some(std::sync::Arc::new(r.clone())));
         }
     }
     pub fn render(self: &Rc<Self>) {

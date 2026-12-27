@@ -64,7 +64,7 @@ impl View {
             self.fail("Приложение не найдено");
             return;
         };
-        let context = gdk::Display::default().map(|d| d.app_launch_context());
+        let context = gdk::Display::default().map(|d| crate::ui::gpu::context(&d));
         match entry.info.launch(&[], context.as_ref()) {
             Ok(()) => {
                 self.close_dialog();

@@ -160,6 +160,7 @@ impl Table {
         sort.set_incremental(true);
         let sel = gtk::MultiSelection::new(Some(sort.clone()));
         let view = gtk::ColumnView::new(Some(sel.clone()));
+        view.set_enable_rubberband(true);
         view.set_reorderable(true);
         view.add_css_class("archive-file-table");
         view.set_show_column_separators(true);
@@ -193,6 +194,7 @@ impl Table {
         }
         sort.set_sorter(Some(&combined));
         let grid = gtk::GridView::new(Some(sel.clone()), Some(factory("name", 44, true)));
+        grid.set_enable_rubberband(true);
         grid.set_min_columns(1);
         grid.set_max_columns(30);
         let stack = gtk::Stack::new();

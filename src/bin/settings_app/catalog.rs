@@ -691,7 +691,7 @@ pub const PAGES: &[Page] = &[
             "Активный бэкенд графики и параметры сеанса",
             "Graphics backend and session settings",
         ),
-        words: "wayland renderer gtk experimental debug",
+        words: "wayland renderer gtk experimental debug gpu graphics amd radeon nvidia intel видеокарта графика",
     },
 ];
 pub use mosaic_shell_tools::settings::desktop_profile::available_schema;

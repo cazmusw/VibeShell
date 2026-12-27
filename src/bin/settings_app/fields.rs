@@ -73,6 +73,21 @@ const LANGUAGES: Options = &[
 ];
 pub const FIELDS: &[Field] = &[
     Field {
+        page: "rendering",
+        key: "general.shell_gpu",
+        name: Text("Видеокарта оболочки при запуске", "Shell GPU at startup"),
+        desc: Text(
+            "Запишите выбор и перезапустите оболочку. Если видеокарта недоступна, выбор останется за системой.",
+            "Save and restart the shell. If the GPU is unavailable, the system chooses automatically.",
+        ),
+        kind: Kind::Choice(&[
+            ("auto", Text("Автоматически", "Automatic")),
+            ("amd", Text("AMD Radeon", "AMD Radeon")),
+            ("nvidia", Text("NVIDIA", "NVIDIA")),
+            ("intel", Text("Intel", "Intel")),
+        ]),
+    },
+    Field {
         page: "language",
         key: "general.language",
         name: Text("Язык интерфейса Mosaic", "Mosaic display language"),

@@ -220,10 +220,12 @@ mod profile_tests {
         let mut current = settings::save(&path, &Settings::default()).unwrap();
         let mut profile = serde_json::json!({"dock":current.dock,"general":current.general,
             "theme":current.theme,"panel":current.panel,"pins":["example.desktop"]});
+        profile["general"]["shell_gpu"] = "amd".into();
         profile["dock"]["icon_size"] = 56.into();
         let data = profile.to_string();
         let saved = restore_profile(&path, &current, data.as_bytes()).unwrap();
         assert_eq!(saved.revision, current.revision + 1);
+        assert_eq!(saved.general.shell_gpu, settings::ShellGpu::Amd);
         assert_eq!(saved.dock.icon_size, 56);
         current = settings::load(&path).unwrap();
         assert_eq!(current, saved);

@@ -34,6 +34,7 @@ mod dialog_state;
 mod dialogs;
 mod dock_interaction;
 mod dock_view;
+pub mod gpu;
 mod icon_assets;
 mod launcher;
 mod outputs;

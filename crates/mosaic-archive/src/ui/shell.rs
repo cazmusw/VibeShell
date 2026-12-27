@@ -21,8 +21,8 @@ pub struct App {
     pub windows: RefCell<Vec<Rc<Window>>>,
     pub restored: Cell<bool>,
 }
+#[derive(Default)]
 pub struct Tab {
-    pub marker: gtk::Box,
     pub source: RefCell<Option<Source>>,
     pub index: RefCell<Option<Arc<Index>>>,
     pub nav: RefCell<Nav>,
@@ -36,7 +36,7 @@ pub struct Tab {
 pub struct Window {
     pub app: Weak<App>,
     pub win: gtk::ApplicationWindow,
-    pub notebook: gtk::Notebook,
+    pub document: Rc<Tab>,
     pub toolbar: gtk::Box,
     pub menu: gtk::PopoverMenuBar,
     pub address: gtk::Entry,
@@ -54,9 +54,6 @@ pub struct Window {
     pub status: gtk::Label,
     pub status_parts: [gtk::Label; 5],
     pub message: gtk::Label,
-    pub tabs: RefCell<Vec<Rc<Tab>>>,
-    pub closed: RefCell<Vec<PathBuf>>,
-    pub active: Cell<Option<u32>>,
     pub updating: Cell<bool>,
     pub generation: Cell<u64>,
     pub narrow: Cell<bool>,
@@ -121,7 +118,7 @@ impl App {
         }
         let w = Window::new(self);
         self.windows.borrow_mut().push(w.clone());
-        w.new_tab(None);
+        w.render();
         w.win.present();
         w
     }
@@ -139,18 +136,13 @@ impl App {
             .windows
             .borrow()
             .iter()
-            .flat_map(|w| {
-                w.tabs
+            .filter_map(|w| {
+                w.document
+                    .source
                     .borrow()
-                    .iter()
-                    .filter_map(|t| {
-                        t.source
-                            .borrow()
-                            .as_ref()
-                            .filter(|s| s.temp.is_none())
-                            .map(|s| s.file.clone())
-                    })
-                    .collect::<Vec<_>>()
+                    .as_ref()
+                    .filter(|s| s.temp.is_none())
+                    .map(|s| s.file.clone())
             })
             .take(40)
             .collect();
@@ -183,16 +175,7 @@ impl Window {
         self.win.upcast_ref()
     }
     pub fn current(&self) -> Option<Rc<Tab>> {
-        self.active
-            .get()
-            .and_then(|idx| self.notebook.nth_page(Some(idx)))
-            .and_then(|marker| {
-                self.tabs
-                    .borrow()
-                    .iter()
-                    .find(|t| t.marker == marker)
-                    .cloned()
-            })
+        Some(self.document.clone())
     }
     pub fn toolbar(&self) {
         wipe(&self.toolbar);
@@ -308,12 +291,6 @@ impl Window {
             .propagate_natural_height(true)
             .build();
         root.append(&sc);
-        let notebook = gtk::Notebook::builder()
-            .show_border(false)
-            .scrollable(true)
-            .build();
-        notebook.set_action_widget(&action_button("new-tab", false), gtk::PackType::End);
-        notebook.set_show_tabs(p.show_single_tab);
         let nav = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         nav.add_css_class("archive-nav");
         for k in ["back", "forward", "up", "select-drive"] {
@@ -357,7 +334,6 @@ impl Window {
         sb.append(&search);
         sb.append(&action_button("advanced", false));
         location.append(&sb);
-        root.append(&notebook);
         let message = gtk::Label::builder()
             .xalign(0.)
             .wrap(true)
@@ -473,7 +449,7 @@ impl Window {
         let w = Rc::new(Self {
             app: Rc::downgrade(app),
             win,
-            notebook,
+            document: Rc::new(Tab::default()),
             toolbar,
             menu,
             address,
@@ -491,9 +467,6 @@ impl Window {
             status_parts,
             jobs,
             message,
-            tabs: Default::default(),
-            closed: Default::default(),
-            active: Cell::new(None),
             updating: Cell::new(false),
             generation: Cell::new(0),
             narrow: Cell::new(false),
@@ -538,6 +511,10 @@ impl Window {
         let weak = Rc::downgrade(&w);
         w.win.connect_close_request(move |_| {
             if let Some(w) = weak.upgrade() {
+                w.document
+                    .cancel
+                    .borrow()
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
                 w.app().session();
                 let app = w.app();
                 app.windows.borrow_mut().retain(|v| !Rc::ptr_eq(v, &w));
@@ -546,130 +523,15 @@ impl Window {
         });
         w
     }
-    pub fn new_tab(self: &Rc<Self>, src: Option<Source>) -> Rc<Tab> {
-        let mark = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let t = Rc::new(Tab {
-            marker: mark,
-            source: RefCell::new(src),
-            index: Default::default(),
-            nav: Default::default(),
-            query: Default::default(),
-            loading: Cell::new(false),
-            error: Default::default(),
-            cancel: Default::default(),
-            revision: Cell::new(0),
-            expanded: Default::default(),
-        });
-        let title = t
-            .source
-            .borrow()
-            .as_ref()
-            .map(|s| s.label.clone())
-            .unwrap_or_else(|| tr("Новая вкладка", "New tab").into());
-        let tag = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-        let image = gtk::Image::from_icon_name("mosaic-files-archive");
-        image.set_pixel_size(16);
-        let name = label(&title);
-        name.set_max_width_chars(23);
-        name.set_tooltip_text(Some(&title));
-        let close = gtk::Button::from_icon_name("window-close-symbolic");
-        close.add_css_class("archive-tab-close");
-        close.set_tooltip_text(Some(tr("Закрыть вкладку", "Close tab")));
-        close.update_property(&[gtk::accessible::Property::Label(tr(
-            "Закрыть вкладку",
-            "Close tab",
-        ))]);
-        let weak = Rc::downgrade(self);
-        let tab = Rc::downgrade(&t);
-        close.connect_clicked(move |_| {
-            if let (Some(w), Some(t)) = (weak.upgrade(), tab.upgrade()) {
-                w.close_specific(&t, true);
-            }
-        });
-        tag.append(&image);
-        tag.append(&name);
-        tag.append(&close);
-        self.tabs.borrow_mut().push(t.clone());
-        let idx = self.notebook.append_page(&t.marker, Some(&tag));
-        self.update_tab_visibility();
-        self.notebook.set_tab_reorderable(&t.marker, true);
-        self.notebook.set_current_page(Some(idx));
-        self.active.set(Some(idx));
-        self.render();
-        if t.source.borrow().is_some() {
-            self.load(&t);
-        }
-        t
-    }
     pub fn open(self: &Rc<Self>, s: Source) {
         if let Some(t) = self.current()
             && t.source.borrow().is_none()
         {
-            let title = s.label.clone();
             t.source.replace(Some(s));
-            self.set_tab_title(&t, &title);
             self.load(&t);
             return;
         }
-        self.new_tab(Some(s));
-    }
-    pub fn update_tab_visibility(&self) {
-        self.notebook.set_show_tabs(
-            self.notebook.n_pages() > 1 || self.app().prefs.borrow().show_single_tab,
-        );
-    }
-    pub fn set_tab_title(&self, t: &Tab, title: &str) {
-        if let Some(tag) = self
-            .notebook
-            .tab_label(&t.marker)
-            .and_downcast::<gtk::Box>()
-        {
-            tag.set_tooltip_text(Some(title));
-            if let Some(name) = tag
-                .first_child()
-                .and_then(|v| v.next_sibling())
-                .and_downcast::<gtk::Label>()
-            {
-                name.set_text(title);
-                name.set_tooltip_text(Some(title));
-            }
-            if let Some(image) = tag.first_child().and_downcast::<gtk::Image>() {
-                image.set_icon_name(Some(
-                    if t.index.borrow().as_ref().is_some_and(|i| i.directory) {
-                        "mosaic-files-folder"
-                    } else {
-                        "mosaic-files-archive"
-                    },
-                ));
-            }
-        }
-    }
-    pub fn close_tab(self: &Rc<Self>, record: bool) {
-        if let Some(t) = self.current() {
-            self.close_specific(&t, record);
-        }
-    }
-    fn close_specific(self: &Rc<Self>, t: &Rc<Tab>, record: bool) {
-        if record && let Some(s) = t.source.borrow().as_ref().filter(|s| s.temp.is_none()) {
-            let mut closed = self.closed.borrow_mut();
-            closed.push(s.file.clone());
-            if closed.len() > 20 {
-                closed.remove(0);
-            }
-        }
-        self.tabs.borrow_mut().retain(|v| !Rc::ptr_eq(v, t));
-        t.cancel
-            .borrow()
-            .store(true, std::sync::atomic::Ordering::Release);
-        self.notebook.remove_page(self.notebook.page_num(&t.marker));
-        self.active.set(self.notebook.current_page());
-        self.update_tab_visibility();
-        if self.notebook.n_pages() == 0 {
-            self.new_tab(None);
-        } else {
-            self.render();
-        }
-        self.app().session();
+        self.app().window(true).open(s);
     }
     pub fn notice(&self, s: &str) {
         self.message.set_text(s);

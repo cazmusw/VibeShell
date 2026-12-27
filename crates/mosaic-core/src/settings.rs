@@ -170,11 +170,21 @@ pub enum Language {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
 pub struct General {
+    pub shell_gpu: ShellGpu,
     pub language: Language,
     pub reduced_motion: bool,
     pub do_not_disturb: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub borderless_fullscreen_apps: Vec<String>,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ShellGpu {
+    #[default]
+    Auto,
+    Amd,
+    Nvidia,
+    Intel,
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]

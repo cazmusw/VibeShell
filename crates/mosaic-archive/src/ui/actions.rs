@@ -1,3 +1,4 @@
+pub(super) use super::transfer::transfer;
 use super::{
     commands, customize,
     data::{Index, Item, Source, clean},
@@ -92,7 +93,7 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                     "Select one unencrypted regular member of known size up to 32 MiB",
                 ),
             ),
-            "preview" | "edit" | "copy-member" => (
+            "preview" | "open-default" | "copy-member" => (
                 archive && single,
                 tr("Выберите один файл архива", "Select one archived file"),
             ),
@@ -124,7 +125,7 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                     "Open an archive to view information",
                 ),
             ),
-            "unlock" | "refresh" | "copy-address" | "detach" => {
+            "unlock" | "refresh" | "copy-address" => {
                 (named, tr("Нет открытого расположения", "No location open"))
             }
             "bookmark" => (
@@ -134,7 +135,7 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                     "Temporary archives cannot be bookmarked",
                 ),
             ),
-            "copy" => (!rows.is_empty(), tr("Нет выделения", "Nothing selected")),
+            "copy" | "copy-paths" => (!rows.is_empty(), tr("Нет выделения", "Nothing selected")),
             "root" => (
                 !t.nav.borrow().at.is_empty(),
                 tr("Уже в корне", "Already at root"),
@@ -145,14 +146,6 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
             ),
             "back" => (can_back, tr("Нет предыдущего пути", "No previous path")),
             "forward" => (can_fwd, tr("Нет следующего пути", "No next path")),
-            "reopen" => (
-                !w.closed.borrow().is_empty(),
-                tr("Нет закрытых вкладок", "No closed tabs"),
-            ),
-            "next-tab" | "prev-tab" => (
-                w.notebook.n_pages() > 1,
-                tr("Открыта одна вкладка", "One tab open"),
-            ),
             _ => (true, ""),
         };
         if let Some(a) = w.win.lookup_action(c.0).and_downcast::<gio::SimpleAction>() {
@@ -224,7 +217,9 @@ pub fn tool(w: &Rc<Window>, key: &str, member: Option<PathBuf>) {
     );
 }
 fn selected_ids(w: &Window) -> Vec<u64> {
-    let sel = w.table.selected();
+    ids_for(w, &w.table.selected())
+}
+pub(super) fn ids_for(w: &Window, sel: &[Arc<Item>]) -> Vec<u64> {
     let Some(ix) = w.current().and_then(|t| t.index.borrow().clone()) else {
         return vec![];
     };
@@ -234,7 +229,7 @@ fn selected_ids(w: &Window) -> Vec<u64> {
         .filter(|e| e.folder)
         .map(|e| format!("{}/", clean(&e.path)))
         .collect::<Vec<_>>();
-    for i in &sel {
+    for i in sel {
         ids.extend(i.id)
     }
     if !folders.is_empty() {
@@ -410,27 +405,7 @@ pub fn run(w: &Rc<Window>, id: &str) {
                 customize::password(w, t);
             }
         }
-        "new-tab" => {
-            w.new_tab(None);
-        }
-        "close" => w.close_tab(true),
-        "reopen" => {
-            let p = w.closed.borrow_mut().pop();
-            if let Some(p) = p {
-                w.open(Source::plain(p));
-            }
-        }
-        "detach" => {
-            if let Some(t) = tab
-                && let Some(s) = t.source.take()
-            {
-                let dest = app.window(true);
-                dest.open(s);
-                w.close_tab(false);
-            }
-        }
-        "next-tab" => w.notebook.next_page(),
-        "prev-tab" => w.notebook.prev_page(),
+        "close" => w.win.close(),
         "exit" => w.win.close(),
         "create" => d.create(w.base(), vec![]),
         "wizard" => d.wizard(w.base(), vec![]),
@@ -455,7 +430,8 @@ pub fn run(w: &Rc<Window>, id: &str) {
         "batch-extract" => picks(w, false, |w, pp| {
             w.app().dialogs.extract(w.base(), pp, vec![])
         }),
-        "preview" | "edit" | "copy-member" => tool(
+        "open-default" => transfer(w, w.table.selected().first().cloned()),
+        "preview" | "copy-member" => tool(
             w,
             id,
             w.table.selected().first().map(|r| r.path.clone().into()),
@@ -503,7 +479,8 @@ pub fn run(w: &Rc<Window>, id: &str) {
         "select-drive" => w.select_drive(),
         "select-all" => w.table.select_all_members(),
         "invert-selection" => w.table.invert_selection(),
-        "copy" => {
+        "copy" => transfer(w, None),
+        "copy-paths" => {
             let text = w
                 .table
                 .selected()
