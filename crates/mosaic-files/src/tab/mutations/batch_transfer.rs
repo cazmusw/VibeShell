@@ -1,30 +1,5 @@
 use super::*;
 
-async fn conflict_choice(tab: &Weak<Tab>, source: &Path, group: bool) -> Option<i32> {
-    let window = tab.upgrade()?.parent_window()?;
-    let name = source.file_name().map(glib::filename_display_name);
-    let detail = name.map_or_else(
-        || tr("Можно вставить объект под новым именем.").to_owned(),
-        |name| format!("«{name}» {}", tr("можно вставить под новым именем.")),
-    );
-    let buttons: &[&str] = if group {
-        &[tr("Отмена"), tr("Сохранить оба"), tr("Пропустить")]
-    } else {
-        &[tr("Отмена"), tr("Сохранить оба")]
-    };
-    gtk::AlertDialog::builder()
-        .message(tr("Объект с таким именем уже существует"))
-        .detail(detail)
-        .buttons(buttons)
-        .cancel_button(0)
-        .default_button(0)
-        .modal(true)
-        .build()
-        .choose_future(Some(&window))
-        .await
-        .ok()
-}
-
 fn finish_paste(clipboard: &Clipboard, tab: &Weak<Tab>) {
     clipboard.busy.set(false);
     if let Some(tab) = tab.upgrade() {
@@ -32,19 +7,6 @@ fn finish_paste(clipboard: &Clipboard, tab: &Weak<Tab>) {
         tab.update_status();
     }
     clipboard.sync();
-}
-
-async fn transfer_job(
-    source: PathBuf,
-    directory: PathBuf,
-    kind: Kind,
-    keep_both: bool,
-) -> Result<PathBuf, TransferError> {
-    gio::spawn_blocking(move || transfer::transfer(&source, &directory, kind, keep_both))
-        .await
-        .unwrap_or_else(|_| {
-            Err(std::io::Error::other(tr("Фоновая операция завершилась ошибкой")).into())
-        })
 }
 
 impl Tab {
@@ -88,35 +50,15 @@ impl Tab {
             };
             let total = batch.sources.len();
             let kind = batch.kind;
-            let mut completed = HashSet::new();
-            let mut errors = 0;
-            let mut first_error = None;
-            for source in &batch.sources {
-                let mut result = transfer_job(source.clone(), directory.clone(), kind, false).await;
-                if matches!(result, Err(TransferError::Conflict)) {
-                    match conflict_choice(&tab, source, total > 1).await {
-                        Some(1) => {
-                            result =
-                                transfer_job(source.clone(), directory.clone(), kind, true).await;
-                        }
-                        Some(2) => continue,
-                        _ => break,
-                    }
-                }
-                match result {
-                    Ok(_) => {
-                        completed.insert(source.clone());
-                    }
-                    Err(error) => {
-                        errors += 1;
-                        first_error.get_or_insert(error);
-                    }
-                }
-            }
-            let affected: HashSet<_> = completed.iter().filter_map(|path| path.parent()).collect();
-            let inserted = completed.len();
+            let sources = batch.sources.clone();
+            let Some(parent) = parent else {
+                finish_paste(&clipboard, &tab);
+                return;
+            };
+            let report = transfer::dialog::run(&parent, batch.clone(), directory.clone()).await;
+            let inserted = report.completed.len();
             if let Some(offer) = offer
-                && let Err(error) = offer.finish(batch, &completed)
+                && let Err(error) = offer.finish(batch, &report.completed)
                 && let Some(tab) = tab.upgrade()
             {
                 tab.file_error(
@@ -126,47 +68,48 @@ impl Tab {
                 );
             }
             finish_paste(&clipboard, &tab);
-            if inserted > 0 {
+            if report.changed {
                 for open in clipboard.tabs() {
-                    let current = open.directory().path();
                     if !open.loading()
-                        && current.as_deref().is_some_and(|current| {
-                            current == directory
-                                || (kind == Kind::Move && affected.contains(current))
+                        && open.directory().path().is_some_and(|p| {
+                            p.starts_with(&directory)
+                                || (kind == Kind::Move
+                                    && sources
+                                        .iter()
+                                        .any(|s| p.starts_with(s) || s.parent() == Some(&p)))
                         })
                     {
                         open.navigate(Navigation::Reload);
                     }
                 }
             }
-            if let Some(error) = first_error {
+            if let Some(error) = report.first_error {
                 let code = match &error {
-                    TransferError::Conflict => -(gio::IOErrorEnum::Exists.into_glib()),
-                    TransferError::Io(error) => -error.raw_os_error().unwrap_or(1),
-                    TransferError::Gio(error) => error
-                        .kind::<gio::IOErrorEnum>()
-                        .map_or(-1, IntoGlib::into_glib),
+                    TransferError::Io(e) => -e.raw_os_error().unwrap_or(1),
+                    _ => -1,
                 };
                 mosaic_platform::diagnostics::event("files", "paste_failed", code);
                 if let Some(tab) = tab.upgrade() {
                     tab.show_error(
                         &format!(
-                            "{}: {inserted}. {}: {errors}.",
+                            "{}: {inserted}. {}: {}.",
                             tr("Вставлено"),
-                            tr("Ошибок")
+                            tr("Ошибок"),
+                            report.errors
                         ),
                         &error,
                     );
                 }
-            } else if total > 1
-                && inserted < total
+            } else if inserted < total
                 && let Some(tab) = tab.upgrade()
             {
-                tab.notice.set_text(&format!(
-                    "{}: {inserted} {} {total}.",
-                    tr("Вставлено"),
-                    tr("из")
-                ));
+                let state = if report.cancelled {
+                    tr("Операция отменена")
+                } else {
+                    tr("Вставлено")
+                };
+                tab.notice
+                    .set_text(&format!("{state}: {inserted} {} {total}.", tr("из")));
                 tab.notice.set_visible(true);
             }
         });
