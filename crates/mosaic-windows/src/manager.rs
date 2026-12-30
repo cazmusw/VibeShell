@@ -96,6 +96,7 @@ pub fn open(ui: Ui) -> Result<(), String> {
     let mut actions = vec![
         ("launch", "Запустить", "Launch"),
         ("props", "Свойства", "Properties"),
+        ("logs", "Журнал операций", "Operation log"),
         (
             "update",
             "Обновить оригинальным установщиком…",
@@ -119,6 +120,13 @@ pub fn open(ui: Ui) -> Result<(), String> {
             "Discover installed programs",
         ),
     ];
+    if row["status"] == "uninstall-returned" {
+        actions.push((
+            "cleanup",
+            "Просмотреть остатки…",
+            "Review verified leftovers…",
+        ));
+    }
     if !row["previous"].is_null() {
         actions.push((
             "rollback",
@@ -149,6 +157,42 @@ pub fn open(ui: Ui) -> Result<(), String> {
     match action.as_str() {
         "launch" => service::run(&["--launch-id", &id], ui)?,
         "props" => ui.show(&details(ui, row), false),
+        "logs" => {
+            let events = service::get(&["--logs-id", &id])?;
+            let lines = events
+                .as_array()
+                .ok_or("Invalid log")?
+                .iter()
+                .map(|e| format!("{} · {}", e["at"], e["event"].as_str().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join("\n");
+            ui.show(
+                if lines.is_empty() {
+                    ui.t("Журнал пуст", "No recorded operations")
+                } else {
+                    &lines
+                },
+                false,
+            );
+        }
+        "cleanup" => {
+            let plan = service::get(&["--leftovers-id", &id])?;
+            if ui.ask(&format!(
+                "{}\n{} · {} B",
+                ui.t(
+                    "Переместить только этот проверенный остаток в резервную копию?",
+                    "Move only this verified leftover to backup?"
+                ),
+                plan["file"],
+                plan["size"]
+            ))? {
+                let res = service::get(&["--confirm", "--cleanup-id", &id])?;
+                ui.show(
+                    &format!("{}: {}", ui.t("Резервная копия", "Backup"), res["backup"]),
+                    false,
+                )
+            }
+        }
         "update" => {
             if let Some(file) = ui.file()? {
                 installer::file(ui, &file, Some(attr(row, "prefix")), true)?
@@ -179,13 +223,35 @@ pub fn open(ui: Ui) -> Result<(), String> {
                 ),
                 p["command"]
             ))? {
-                service::run(&["--confirm", "--uninstall-id", &id], ui)?
+                service::run(
+                    &[
+                        "--confirm",
+                        "--uninstall-id",
+                        &id,
+                        "--approved-plan",
+                        p["approval"].as_str().ok_or("Missing approval")?,
+                    ],
+                    ui,
+                )?
             }
         }
         "repair" => {
-            if ui.ask(ui.t("Запустить восстановление MSI?", "Run MSI repair?"))?
-            {
-                service::run(&["--confirm", "--repair-id", &id], ui)?
+            let p = service::get(&["--repair-preview", &id])?;
+            if ui.ask(&format!(
+                "{}\n{}",
+                ui.t("Запустить восстановление MSI?", "Run MSI repair?"),
+                p["command"]
+            ))? {
+                service::run(
+                    &[
+                        "--confirm",
+                        "--repair-id",
+                        &id,
+                        "--approved-plan",
+                        p["approval"].as_str().ok_or("Missing approval")?,
+                    ],
+                    ui,
+                )?;
             }
         }
         "retire" => {
