@@ -216,14 +216,14 @@ mod tests {
     }
 
     #[test]
-    fn reports_the_result_limit_but_not_early_consumer_stop() {
+    fn visits_matches_beyond_the_first_two_hundred_without_truncating() {
         let root = Directory::new();
-        for index in 0..=LIMIT {
+        for index in 0..517 {
             fs::write(root.0.join(index.to_string()), b"").unwrap();
         }
         let cancel = AtomicBool::new(false);
         let mut accepted = 0;
-        assert!(search_names(
+        assert!(!search_names(
             &root.0,
             None,
             false,
@@ -234,7 +234,7 @@ mod tests {
                 true
             },
         ));
-        assert_eq!(accepted, LIMIT);
+        assert_eq!(accepted, 517);
         assert!(!search_names(
             &root.0,
             None,
@@ -268,13 +268,13 @@ mod tests {
         let root = Directory::new();
         let home = root.0.join("home");
         fs::create_dir(&home).unwrap();
-        for n in 0..=LIMIT {
+        for n in 0..=200 {
             fs::write(home.join(format!("hit-{n}")), b"").unwrap();
         }
         let outside_home = root.0.join("hit-outside");
         fs::write(&outside_home, b"").unwrap();
         let mut results = Vec::new();
-        assert!(search_names(
+        assert!(!search_names(
             &root.0,
             Some(&home),
             false,
