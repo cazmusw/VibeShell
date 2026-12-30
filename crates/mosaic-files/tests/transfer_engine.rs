@@ -1,0 +1,90 @@
+#![cfg(feature = "transfer-engine")]
+use mosaic_files::file_transfer::*;
+use std::{fs, path::{Path,PathBuf},os::unix::fs::symlink,time::{Duration,SystemTime}};
+
+struct Rig { _root:tempfile::TempDir, x:PathBuf, out:PathBuf }
+impl Rig{
+ fn new()->Self{let root=tempfile::tempdir().unwrap();let x=root.path().join("вход.txt");let out=root.path().join("диск 2");fs::create_dir(&out).unwrap();fs::write(&x,b"fresh").unwrap();Self{_root:root,x,out}}
+ fn target(&self)->PathBuf{self.out.join(self.x.file_name().unwrap())}
+ fn seed(&self){fs::write(self.target(),b"old").unwrap();}
+ fn go(&self,kind:Kind,p:ConflictPolicy)->Result<Outcome,TransferError>{transfer(&self.x,&self.out,kind,p)}
+}
+#[test]
+fn replace_retains_source_on_copy_consumes_it_on_move(){
+ for k in [Kind::Copy,Kind::Move]{let r=Rig::new();r.seed();assert_eq!(r.go(k,ConflictPolicy::Replace).unwrap(),Outcome::Published(r.target()));assert_eq!(fs::read(r.target()).unwrap(),b"fresh");assert_eq!(r.x.exists(),k==Kind::Copy);assert_eq!(fs::read_dir(r.out).unwrap().count(),1);}
+}
+#[test]
+fn policies_filter_and_rename_without_touching_unrelated_data(){
+ let r=Rig::new();r.seed();assert!(matches!(r.go(Kind::Move,ConflictPolicy::Ask),Err(TransferError::Conflict)));
+ assert_eq!(r.go(Kind::Move,ConflictPolicy::Skip).unwrap(),Outcome::Skipped);
+ assert!(matches!(r.go(Kind::Move,ConflictPolicy::Cancel),Err(TransferError::Cancelled)));
+ assert!(r.go(Kind::Move,ConflictPolicy::Rename("../escape".into())).is_err());
+ assert_eq!(r.go(Kind::Copy,ConflictPolicy::Rename("мой 2.txt".into())).unwrap(),Outcome::Published(r.out.join("мой 2.txt")));
+ assert!(matches!(r.go(Kind::Copy,ConflictPolicy::Rename("мой 2.txt".into())),Err(TransferError::Conflict)));
+ assert_eq!(fs::read(r.target()).unwrap(),b"old");assert_eq!(fs::read(&r.x).unwrap(),b"fresh");
+ assert!(matches!(r.go(Kind::Copy,ConflictPolicy::KeepBoth),Ok(Outcome::Published(_))));
+ assert_eq!(fs::read(r.out.join("вход — копия.txt")).unwrap(),b"fresh");
+}
+#[test]
+fn compares_size_and_mtime_including_equal_values(){
+ let r=Rig::new();r.seed();
+ assert!(matches!(r.go(Kind::Copy,ConflictPolicy::ReplaceIfSizeDiffers),Ok(Outcome::Published(_))));
+ assert_eq!(r.go(Kind::Move,ConflictPolicy::ReplaceIfSizeDiffers).unwrap(),Outcome::Skipped);
+ let t=SystemTime::UNIX_EPOCH+Duration::from_secs(3600);
+ for p in [&r.x,&r.target()]{fs::File::open(p).unwrap().set_times(fs::FileTimes::new().set_modified(t)).unwrap();}
+ assert_eq!(r.go(Kind::Move,ConflictPolicy::ReplaceIfNewer).unwrap(),Outcome::Skipped);
+ fs::File::open(&r.x).unwrap().set_times(fs::FileTimes::new().set_modified(t+Duration::from_secs(2))).unwrap();
+ assert!(matches!(r.go(Kind::Move,ConflictPolicy::ReplaceIfNewer),Ok(Outcome::Published(_))));
+}
+struct Events<F>(F);
+impl<F:FnMut(&Conflict)->ConflictPolicy> Observer for Events<F>{fn decide(&mut self,c:&Conflict)->ConflictPolicy{(self.0)(c)}}
+#[test]
+fn destination_changed_while_asking_is_not_overwritten(){
+ let r=Rig::new();r.seed();let mut o=Events(|c:&Conflict|{fs::write(&c.target,b"new unrelated content").unwrap();ConflictPolicy::Replace});
+ assert!(matches!(transfer_with(&r.x,&r.out,Kind::Move,&mut o),Err(TransferError::Changed(_))));
+ assert_eq!(fs::read(&r.x).unwrap(),b"fresh");assert_eq!(fs::read(r.target()).unwrap(),b"new unrelated content");
+}
+#[test]
+fn moving_a_directory_merges_nested_conflicts_and_leaves_skipped_sources(){
+ let r=Rig::new();let tree=r._root.path().join("tree");let output=r.out.join("tree");
+ for dir in [&tree,&output]{fs::create_dir_all(dir.join("sub")).unwrap();}
+ for n in ["replace","skip","drop"]{fs::write(tree.join("sub").join(n),b"source").unwrap();}
+ for n in ["replace","skip","unrelated"]{fs::write(output.join("sub").join(n),b"old").unwrap();}
+ let mut o=Events(|c:&Conflict|if c.incoming.ty==ObjectType::Directory{ConflictPolicy::MergeDirectories}else if c.source.ends_with("skip"){ConflictPolicy::Skip}else{ConflictPolicy::Replace});
+ assert_eq!(transfer_with(&tree,&r.out,Kind::Move,&mut o).unwrap(),Outcome::Skipped);
+ assert_eq!(fs::read(tree.join("sub/skip")).unwrap(),b"source"); assert!(!tree.join("sub/replace").exists());
+ for n in ["replace","drop"]{assert_eq!(fs::read(output.join("sub").join(n)).unwrap(),b"source");}
+ for n in ["skip","unrelated"]{assert_eq!(fs::read(output.join("sub").join(n)).unwrap(),b"old");}
+}
+#[test]
+fn hardlinks_type_mismatches_and_dangling_links_do_not_damage_other_objects(){
+ let r=Rig::new();fs::hard_link(&r.x,r.target()).unwrap();assert!(r.go(Kind::Move,ConflictPolicy::Replace).is_err());assert!(r.x.exists()&&r.target().exists());fs::remove_file(r.target()).unwrap();
+ fs::create_dir(r.target()).unwrap();assert!(r.go(Kind::Copy,ConflictPolicy::Replace).is_err());fs::remove_dir(r.target()).unwrap();
+ let missing=r._root.path().join("absent");symlink(&missing,r.target()).unwrap();
+ assert!(r.go(Kind::Copy,ConflictPolicy::Replace).is_ok());assert!(!missing.exists());assert_eq!(fs::read(r.target()).unwrap(),b"fresh");
+ fs::remove_file(&r.x).unwrap();symlink("missing relative",&r.x).unwrap();
+ assert!(r.go(Kind::Copy,ConflictPolicy::Replace).is_ok());assert_eq!(fs::read_link(r.target()).unwrap(),Path::new("missing relative"));
+}
+struct Fault {after:bool,mode:std::io::ErrorKind}
+impl Observer for Fault{
+ fn decide(&mut self,_:&Conflict)->ConflictPolicy{ConflictPolicy::Replace}
+ fn bytes(&mut self,_:u64){self.after=true;}
+ fn checkpoint(&mut self)->Result<(),TransferError>{if self.after{if self.mode==std::io::ErrorKind::Interrupted{Err(TransferError::Cancelled)}else{Err(std::io::Error::from(self.mode).into())}}else{Ok(())}}
+}
+#[test]
+fn cancellation_enospc_and_write_error_while_staging_leave_destination_and_cut_source_intact(){
+ for mode in [std::io::ErrorKind::Interrupted,std::io::ErrorKind::StorageFull,std::io::ErrorKind::PermissionDenied]{
+ let r=Rig::new();r.seed();fs::write(&r.x,vec![42u8;500_000]).unwrap();
+ assert!(transfer_with(&r.x,&r.out,Kind::Move,&mut Fault{after:false,mode}).is_err());
+ assert_eq!(fs::read(r.target()).unwrap(),b"old");assert_eq!(fs::metadata(r.x).unwrap().len(),500_000);assert_eq!(fs::read_dir(r.out).unwrap().count(),1);}
+}
+#[test]
+fn real_exdev_moves_staged_verified_tree_without_source_loss(){
+ use std::os::unix::fs::MetadataExt;
+ let r=Rig::new();
+ let Ok(other)=tempfile::tempdir_in("/dev/shm") else {return;};
+ if fs::metadata(r._root.path()).unwrap().dev()==fs::metadata(other.path()).unwrap().dev(){return;}
+ let tree=r._root.path().join("tree");fs::create_dir(&tree).unwrap();fs::write(tree.join("проба"),b"x").unwrap();symlink("missing",tree.join("link")).unwrap();
+ let t=other.path().join("tree");assert_eq!(transfer(&tree,other.path(),Kind::Move,ConflictPolicy::Ask).unwrap(),Outcome::Published(t.clone()));
+ assert!(!tree.exists());assert_eq!(fs::read(t.join("проба")).unwrap(),b"x");assert_eq!(fs::read_link(t.join("link")).unwrap(),Path::new("missing"));
+}

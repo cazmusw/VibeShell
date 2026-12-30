@@ -15,7 +15,8 @@ required-features = ["desktop"]
 
 [features]
 default = []
-file-ui = ["dep:futures-lite", "dep:gtk", "dep:mosaic-platform", "dep:rustix", "dep:tempfile"]
+transfer-engine = ["dep:rustix", "dep:tempfile"]
+file-ui = ["transfer-engine", "dep:futures-lite", "dep:gtk", "dep:mosaic-platform", "dep:rustix", "dep:tempfile"]
 desktop = ["dep:mosaic-design", "file-ui", "dep:async-channel", "dep:image", "dep:mosaic-core", "dep:serde", "dep:serde_json", "dep:toml", "dep:walkdir", "dep:zip"]
 
 [dependencies]
