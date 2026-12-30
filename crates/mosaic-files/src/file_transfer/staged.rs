@@ -263,8 +263,9 @@ pub(super) fn install(
     expected: Option<&Snapshot>,
     retire_mode: (Kind, &Snapshot),
     obs: &mut dyn Observer,
-) -> Result<()> {
+) -> Result<bool> {
     let (kind, source_parent) = retire_mode;
+    let mut warnings = false;
     let dir = target.parent().unwrap();
     let boundary = if kind == Kind::Move && incoming.ty == ObjectType::Directory {
         Some(mount_id(source.parent().unwrap())?)
@@ -309,6 +310,12 @@ pub(super) fn install(
         if snap.ty == ObjectType::Directory {
             set_attributes(&File::open(at(&tmp, rel))?, snap)?;
         }
+        let staged = at(&tmp, rel);
+        warnings |= metadata::check(&at(source, rel), &staged, kind, true)?;
+        // Persist changes made after the initial content/data fsync.
+        if snap.ty != ObjectType::Link {
+            File::open(&staged)?.sync_all()?;
+        }
         snap.verify(&at(source, rel))?;
     }
     let prepared = manifest
@@ -329,7 +336,7 @@ pub(super) fn install(
         parent_handle.sync_all()?;
     }
     if kind == Kind::Copy {
-        return Ok(());
+        return Ok(warnings);
     }
     retire(
         source,
@@ -339,7 +346,8 @@ pub(super) fn install(
         &manifest,
         &prepared,
         obs,
-    )
+    )?;
+    Ok(false)
 }
 
 // Hold an O_PATH parent descriptor throughout retirement. Moving the public name
@@ -460,6 +468,10 @@ fn verify_and_retire(
         {
             return Err(TransferError::Changed(at(source, rel)));
         }
+        metadata::check(&src, &dst, Kind::Move, false).map_err(|err| match err {
+            TransferError::Metadata(_) => TransferError::Metadata(at(source, rel)),
+            other => other,
+        })?;
         let same = match now.ty {
             ObjectType::File => equal_payload(&src, &dst, now.size, obs)?,
             ObjectType::Link => fs::read_link(&src)? == fs::read_link(&dst)?,

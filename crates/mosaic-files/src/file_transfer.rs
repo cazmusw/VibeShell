@@ -1,6 +1,7 @@
 //! Shared local transfer engine. No GTK calls or clipboard access on the worker.
 #[cfg(feature = "file-ui")]
 pub mod dialog;
+mod metadata;
 mod staged;
 
 use rustix::fs::{CWD, RenameFlags, renameat_with};
@@ -57,11 +58,13 @@ pub enum ConflictPolicy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Published(PathBuf),
+    PublishedWithMetadataWarning(PathBuf),
     Skipped,
 }
 
 #[derive(Debug)]
 pub enum TransferError {
+    Metadata(PathBuf),
     Conflict,
     Changed(PathBuf),
     Cancelled,
@@ -76,6 +79,12 @@ impl From<io::Error> for TransferError {
 impl fmt::Display for TransferError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Metadata(p) => write!(
+                out,
+                "{}: {}",
+                tr("Не удалось сохранить права, владельца или атрибуты. Источник не удалён"),
+                p.display()
+            ),
             Self::Conflict => out.write_str(tr("Имя уже используется")),
             Self::Changed(p) => write!(
                 out,
@@ -182,6 +191,7 @@ pub trait Observer {
     fn begin_entry(&mut self, _path: &Path) {}
     fn bytes(&mut self, _count: u64) {}
     fn published(&mut self, _path: &Path) {}
+    fn metadata_warning(&mut self) {}
 }
 struct Fixed(ConflictPolicy);
 impl Observer for Fixed {
@@ -280,6 +290,7 @@ pub fn transfer_with(
     };
     let mut pending = vec![Work::Entry(source.clone(), target.clone(), 0, base)];
     let mut skipped = false;
+    let mut warnings = false;
     while let Some(work) = pending.pop() {
         obs.checkpoint()?;
         match work {
@@ -410,7 +421,7 @@ pub fn transfer_with(
                         Err(e) => return Err(e.into()),
                     }
                 }
-                staged::install(
+                if staged::install(
                     &src,
                     &dst,
                     &incoming,
@@ -418,12 +429,17 @@ pub fn transfer_with(
                     existing.as_ref(),
                     (kind, &parents.source),
                     obs,
-                )?;
+                )? {
+                    warnings = true;
+                    obs.metadata_warning();
+                }
             }
         }
     }
     Ok(if skipped {
         Outcome::Skipped
+    } else if warnings {
+        Outcome::PublishedWithMetadataWarning(target)
     } else {
         Outcome::Published(target)
     })

@@ -20,6 +20,7 @@ pub struct Report {
     pub first_error: Option<TransferError>,
     pub changed: bool,
     pub cancelled: bool,
+    pub metadata_warning: bool,
 }
 impl Report {
     fn fail(&mut self, e: TransferError) {
@@ -53,6 +54,7 @@ struct Worker {
     tx: mpsc::Sender<Message>,
     rules: HashMap<(ObjectType, ObjectType), ConflictPolicy>,
     changed: bool,
+    warning: bool,
 }
 impl Observer for Worker {
     fn decide(&mut self, c: &Conflict) -> ConflictPolicy {
@@ -109,6 +111,9 @@ impl Observer for Worker {
         let mut s = self.ctl.state.lock().unwrap();
         s.bytes = s.bytes.saturating_add(n);
     }
+    fn metadata_warning(&mut self) {
+        self.warning = true;
+    }
     fn published(&mut self, _: &Path) {
         self.changed = true;
     }
@@ -140,7 +145,7 @@ fn perform(batch: Batch, dest: &Path, w: &mut Worker) -> Report {
             s.bytes
         };
         match transfer_with(p, dest, batch.kind, w) {
-            Ok(Outcome::Published(_)) => {
+            Ok(Outcome::Published(_) | Outcome::PublishedWithMetadataWarning(_)) => {
                 report.completed.insert(p.clone());
                 let mut s = w.ctl.state.lock().unwrap();
                 s.bytes = s.bytes.max(start.saturating_add(sizes[i]));
@@ -154,6 +159,7 @@ fn perform(batch: Batch, dest: &Path, w: &mut Worker) -> Report {
         }
     }
     report.changed = w.changed;
+    report.metadata_warning = w.warning;
     report
 }
 fn kind(ty: ObjectType) -> (&'static str, &'static str) {
@@ -351,6 +357,7 @@ pub async fn run(parent: &gtk::Window, batch: Batch, destination: PathBuf) -> Re
         tx,
         rules: HashMap::new(),
         changed: false,
+        warning: false,
     };
     if let Err(e) = std::thread::Builder::new()
         .name("mosaic-transfer".into())
@@ -479,5 +486,10 @@ pub async fn run(parent: &gtk::Window, batch: Batch, destination: PathBuf) -> Re
     };
     parent.disconnect(parent_watch);
     win.close();
+    if report.metadata_warning {
+        gtk::AlertDialog::builder().message(tr("Содержимое скопировано"))
+            .detail(tr("Владелец, режим или дополнительные атрибуты копии отличаются от источника. Источник сохранён."))
+            .buttons([tr("Закрыть")]).default_button(0).cancel_button(0).build().show(Some(parent));
+    }
     report
 }

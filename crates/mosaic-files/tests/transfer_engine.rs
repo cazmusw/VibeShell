@@ -253,6 +253,13 @@ fn real_exdev_moves_staged_verified_tree_without_source_loss() {
     let tree = r._root.path().join("tree");
     fs::create_dir(&tree).unwrap();
     fs::write(tree.join("проба"), b"x").unwrap();
+    rustix::fs::lsetxattr(
+        tree.join("проба"),
+        "user.mosaic-exdev",
+        b"fixture",
+        rustix::fs::XattrFlags::empty(),
+    )
+    .unwrap();
     symlink("missing", tree.join("link")).unwrap();
     let t = other.path().join("tree");
     assert_eq!(
@@ -261,6 +268,9 @@ fn real_exdev_moves_staged_verified_tree_without_source_loss() {
     );
     assert!(!tree.exists());
     assert_eq!(fs::read(t.join("проба")).unwrap(), b"x");
+    let mut buffer = [0; 16];
+    let n = rustix::fs::lgetxattr(t.join("проба"), "user.mosaic-exdev", &mut buffer[..]).unwrap();
+    assert_eq!(&buffer[..n], b"fixture");
     assert_eq!(fs::read_link(t.join("link")).unwrap(), Path::new("missing"));
 }
 
@@ -431,4 +441,111 @@ fn cancel_after_source_capture_restores_without_overwriting_a_new_arrival() {
     assert_eq!(fs::read(recovery).unwrap(), b"fresh");
     assert_eq!(fs::read(&r.x).unwrap(), b"new arrival");
     assert_eq!(fs::read(r.target()).unwrap(), b"fresh");
+}
+
+#[test]
+fn xattrs_on_a_cut_source_reach_the_actual_published_copy() {
+    use rustix::fs::{XattrFlags, lgetxattr, lsetxattr};
+    let r = Rig::new();
+    r.seed();
+    let key = "user.mosaic-transfer-fixture";
+    lsetxattr(&r.x, key, b"owned synthetic metadata", XattrFlags::empty()).unwrap();
+    assert_eq!(
+        r.go(Kind::Move, ConflictPolicy::Replace).unwrap(),
+        Outcome::Published(r.target())
+    );
+    let mut buf = [0u8; 64];
+    let n = lgetxattr(r.target(), key, &mut buf[..]).unwrap();
+    assert_eq!(&buf[..n], b"owned synthetic metadata");
+}
+#[test]
+fn a_cut_preserves_source_and_old_target_when_special_mode_is_not_represented() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Rig::new();
+    r.seed();
+    fs::set_permissions(&r.x, fs::Permissions::from_mode(0o1640)).unwrap();
+    let result = r.go(Kind::Move, ConflictPolicy::Replace);
+    assert!(result.is_err());
+    assert_eq!(fs::read(&r.x).unwrap(), b"fresh");
+    assert_eq!(fs::read(r.target()).unwrap(), b"old");
+}
+
+#[test]
+fn explicit_copy_warning_for_an_unrepresentable_file_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let r = Rig::new();
+    r.seed();
+    fs::set_permissions(&r.x, fs::Permissions::from_mode(0o1640)).unwrap();
+    assert_eq!(
+        r.go(Kind::Copy, ConflictPolicy::Replace).unwrap(),
+        Outcome::PublishedWithMetadataWarning(r.target())
+    );
+    assert_eq!(fs::read(&r.x).unwrap(), b"fresh");
+    assert_eq!(fs::read(r.target()).unwrap(), b"fresh");
+}
+
+#[test]
+fn supported_posix_acl_copy_or_cross_filesystem_refusal_preserves_both_originals() {
+    use rustix::fs::{XattrFlags, lgetxattr, lsetxattr};
+    let root = std::env::var_os("MOSAIC_TEST_ACL_ROOT")
+        .map_or_else(tempfile::tempdir, tempfile::tempdir_in)
+        .unwrap();
+    let src = root.path().join("acl-fixture");
+    fs::write(&src, b"original").unwrap();
+    let mut acl = 2u32.to_le_bytes().to_vec();
+    for (tag, perm, id) in [
+        (1u16, 6u16, u32::MAX),
+        (2, 0, rustix::process::getuid().as_raw()),
+        (4, 0, u32::MAX),
+        (16, 0, u32::MAX),
+        (32, 0, u32::MAX),
+    ] {
+        acl.extend(tag.to_le_bytes());
+        acl.extend(perm.to_le_bytes());
+        acl.extend(id.to_le_bytes());
+    }
+    let key = "system.posix_acl_access";
+    match lsetxattr(&src, key, &acl, XattrFlags::empty()) {
+        Err(rustix::io::Errno::NOTSUP) => return,
+        other => other.unwrap(),
+    }
+    let same = root.path().join("same");
+    fs::create_dir(&same).unwrap();
+    assert_eq!(
+        transfer(&src, &same, Kind::Copy, ConflictPolicy::Ask).unwrap(),
+        Outcome::Published(same.join("acl-fixture"))
+    );
+    let mut buf = vec![0; acl.len()];
+    let n = lgetxattr(same.join("acl-fixture"), key, &mut buf[..]).unwrap();
+    assert_eq!(&buf[..n], &acl);
+    let Ok(other) = tempfile::tempdir_in("/dev/shm") else {
+        return;
+    };
+    let target = other.path().join("acl-fixture");
+    fs::write(&target, b"keep destination").unwrap();
+    let probe = other.path().join("capability-probe");
+    fs::write(&probe, b"").unwrap();
+    match lsetxattr(&probe, key, &acl, XattrFlags::empty()) {
+        Err(rustix::io::Errno::NOTSUP) => {
+            for kind in [Kind::Move, Kind::Copy] {
+                assert!(matches!(
+                    transfer(&src, other.path(), kind, ConflictPolicy::Replace),
+                    Err(TransferError::Metadata(_))
+                ));
+                assert_eq!(fs::read(&src).unwrap(), b"original");
+                assert_eq!(fs::read(&target).unwrap(), b"keep destination");
+                assert_eq!(lgetxattr(&src, key, &mut buf[..]).unwrap(), acl.len());
+                assert_eq!(buf, acl);
+            }
+        }
+        Ok(()) => {
+            assert!(matches!(
+                transfer(&src, other.path(), Kind::Move, ConflictPolicy::Replace),
+                Ok(Outcome::Published(_))
+            ));
+            assert_eq!(lgetxattr(&target, key, &mut buf[..]).unwrap(), acl.len());
+            assert_eq!(buf, acl);
+        }
+        Err(e) => panic!("unexpected scratch ACL error: {e}"),
+    }
 }

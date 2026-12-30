@@ -28,3 +28,8 @@
 Применить	Apply
 Предыдущий объект сохранён для восстановления	Previous item kept for recovery
 Перемещение вложенной точки монтирования не поддерживается	Moving a nested mount point is not supported
+Список атрибутов слишком велик	The attribute list is too large
+Значение атрибута слишком велико	The attribute value is too large
+Не удалось сохранить права, владельца или атрибуты. Источник не удалён	Permissions, ownership or attributes could not be preserved. The source was not removed
+Содержимое скопировано	Contents copied
+Владелец, режим или дополнительные атрибуты копии отличаются от источника. Источник сохранён.	The copy's ownership, mode or supplementary attributes differ. The source is unchanged.
