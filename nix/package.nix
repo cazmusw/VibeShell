@@ -13,6 +13,7 @@ in pkgs.rustPlatform.buildRustPackage {
   nativeBuildInputs = [ pkgs.rustfmt pkgs.clippy pkgs.pkg-config ];
   nativeCheckInputs = [ pkgs.python3 pkgs.util-linux pkgs.gitMinimal ];
   buildInputs = [ pkgs.gtk4 pkgs.gtk4-layer-shell ];
+  MOSAIC_SEARCH_WORKER = "${import ./search.nix { inherit pkgs; }}/bin/mosaic-search";
   MOSAIC_NIXOS_EDITOR = "${nixosEditor}/bin/mosaic-nixos-editor";
   MOSAIC_SETTINGS_APPS = "${import ./settings-apps.nix { inherit pkgs; editor = nixosEditor; }}/bin/mosaic-settings-apps";
   MOSAIC_PACTL = "${pkgs.pulseaudio}/bin/pactl";
