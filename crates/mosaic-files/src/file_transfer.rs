@@ -65,6 +65,7 @@ pub enum TransferError {
     Conflict,
     Changed(PathBuf),
     Cancelled,
+    Recovery(PathBuf, io::Error),
     Io(io::Error),
 }
 impl From<io::Error> for TransferError {
@@ -83,6 +84,12 @@ impl fmt::Display for TransferError {
                 p.display()
             ),
             Self::Cancelled => out.write_str(tr("Операция отменена")),
+            Self::Recovery(p, e) => write!(
+                out,
+                "{}: {} ({e})",
+                tr("Предыдущий объект сохранён для восстановления"),
+                p.display()
+            ),
             Self::Io(e) => e.fmt(out),
         }
     }
@@ -140,6 +147,12 @@ impl Snapshot {
     }
     fn same_id(&self, other: &Self) -> bool {
         (self.dev, self.ino, self.ty) == (other.dev, other.ino, other.ty)
+    }
+    fn unchanged_after_rename(&self, other: &Self) -> bool {
+        self.same_id(other)
+            && self.modified == other.modified
+            && self.mode == other.mode
+            && self.size == other.size
     }
     fn verify(&self, path: &Path) -> Result<()> {
         if Self::read(path)? != *self {
@@ -266,8 +279,8 @@ pub fn transfer_with(
     while let Some(work) = pending.pop() {
         obs.checkpoint()?;
         match work {
-            Work::Finish(src, identity, skips_before) => {
-                if kind == Kind::Move && skips_before == 0 {
+            Work::Finish(src, identity) => {
+                if kind == Kind::Move {
                     identity.verify_id(&src)?;
                     match fs::remove_dir(&src) {
                         Ok(()) => {}
@@ -330,7 +343,7 @@ pub fn transfer_with(
                                 return Err(TransferError::Conflict);
                             }
                             let children = fs::read_dir(&src)?.collect::<io::Result<Vec<_>>>()?;
-                            pending.push(Work::Finish(src, incoming, 0));
+                            pending.push(Work::Finish(src, incoming));
                             for child in children.into_iter().rev() {
                                 pending.push(Work::Entry(
                                     child.path(),
@@ -403,5 +416,5 @@ pub fn transfer_with(
 }
 enum Work {
     Entry(PathBuf, PathBuf, usize),
-    Finish(PathBuf, Snapshot, usize),
+    Finish(PathBuf, Snapshot),
 }

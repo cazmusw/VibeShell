@@ -42,6 +42,7 @@ fn scan(source: &Path, exclude: Option<&Snapshot>, obs: &mut dyn Observer) -> Re
     Ok(list)
 }
 
+#[cfg(feature = "file-ui")]
 pub(super) fn measure(source: &Path, obs: &mut dyn Observer) -> Result<(u64, u64)> {
     let manifest = scan(source, None, obs)?;
     let bytes = manifest
@@ -123,6 +124,7 @@ fn set_attributes(file: &File, snap: &Snapshot) -> io::Result<()> {
 struct Stage {
     path: PathBuf,
     id: Snapshot,
+    preserve: bool,
 }
 impl Stage {
     fn new(dir: &Path) -> Result<Self> {
@@ -132,12 +134,16 @@ impl Stage {
             .tempdir_in(dir)?
             .keep();
         let id = Snapshot::read(&path)?;
-        Ok(Self { path, id })
+        Ok(Self {
+            path,
+            id,
+            preserve: false,
+        })
     }
 }
 impl Drop for Stage {
     fn drop(&mut self) {
-        if self.id.verify_id(&self.path).is_err() {
+        if self.preserve || self.id.verify_id(&self.path).is_err() {
             return;
         }
         if fs::remove_dir_all(&self.path).is_ok() {
@@ -155,6 +161,69 @@ impl Drop for Stage {
         }
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+/// Keep a raced-in object or the old file on disk if another writer makes a
+/// rollback impossible. Never unlink the unexpected object to clear the path.
+fn replace(
+    stage: &mut Stage,
+    tmp: &Path,
+    target: &Path,
+    old: &Snapshot,
+    new: &Snapshot,
+    parent: &File,
+) -> Result<()> {
+    let exchange = |a: &Path, b: &Path| {
+        renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE).map_err(io::Error::from)
+    };
+    match exchange(tmp, target) {
+        Ok(()) => {
+            stage.preserve = true;
+            let stored = Snapshot::read(tmp);
+            let unchanged = stored.is_ok_and(|s| old.unchanged_after_rename(&s));
+            let success = if unchanged {
+                parent.sync_all()
+            } else {
+                Err(io::Error::other(tr("Объект изменился во время операции")))
+            };
+            if let Err(failure) = success {
+                if Snapshot::read(target).is_ok_and(|s| new.unchanged_after_rename(&s))
+                    && exchange(tmp, target).is_ok()
+                {
+                    stage.preserve = false;
+                    return Err(failure.into());
+                }
+                return Err(TransferError::Recovery(tmp.to_owned(), failure));
+            }
+        }
+        // Some real removable filesystems implement no-replace but not exchange.
+        // Leave the previous object in its private recovery directory until the
+        // new entry has been both installed without clobber and synchronized.
+        Err(err) if matches!(err.raw_os_error(), Some(22 | 38 | 95)) => {
+            let previous = stage.path.join("previous");
+            noreplace(target, &previous)?;
+            stage.preserve = true;
+            let result = (|| -> io::Result<()> {
+                if !Snapshot::read(&previous).is_ok_and(|s| old.unchanged_after_rename(&s)) {
+                    return Err(io::Error::other(tr("Объект изменился во время операции")));
+                }
+                noreplace(tmp, target)?;
+                parent.sync_all()
+            })();
+            if let Err(failure) = result {
+                // If publication already happened, retain BOTH versions until a user
+                // can recover the old one; do not overwrite a third writer's entry.
+                if noreplace(&previous, target).is_ok() {
+                    stage.preserve = false;
+                    return Err(failure.into());
+                }
+                return Err(TransferError::Recovery(previous, failure));
+            }
+        }
+        Err(err) => return Err(err.into()),
+    }
+    stage.preserve = false;
+    Ok(())
 }
 
 pub(super) fn install(
@@ -177,7 +246,7 @@ pub(super) fn install(
     if required > fs.f_bavail.saturating_mul(fs.f_frsize) {
         return Err(io::Error::from(io::ErrorKind::StorageFull).into());
     }
-    let stage = Stage::new(dir)?;
+    let mut stage = Stage::new(dir)?;
     let tmp = stage.path.join("payload");
     let mut links = HashMap::<(u64, u64), PathBuf>::new();
     for (rel, snap) in &manifest {
@@ -216,13 +285,14 @@ pub(super) fn install(
     incoming.verify(source)?;
     parent.verify_id(dir)?;
     verify_target(target, expected)?;
-    if expected.is_some() {
-        fs::rename(&tmp, target)?;
+    if let Some(old) = expected {
+        replace(&mut stage, &tmp, target, old, &prepared[0], &parent_handle)?;
+        obs.published(target);
     } else {
         noreplace(&tmp, target)?;
+        obs.published(target);
+        parent_handle.sync_all()?;
     }
-    obs.published(target);
-    parent_handle.sync_all()?;
     if kind == Kind::Copy {
         return Ok(());
     }

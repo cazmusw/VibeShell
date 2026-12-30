@@ -263,3 +263,64 @@ fn real_exdev_moves_staged_verified_tree_without_source_loss() {
     assert_eq!(fs::read(t.join("проба")).unwrap(), b"x");
     assert_eq!(fs::read_link(t.join("link")).unwrap(), Path::new("missing"));
 }
+
+#[test]
+fn sparse_source_larger_than_real_available_space_fails_before_publication() {
+    let r = Rig::new();
+    r.seed();
+    let space = rustix::fs::statvfs(&r.out).unwrap();
+    let free = space.f_bavail.saturating_mul(space.f_frsize);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&r.x)
+        .unwrap()
+        .set_len(free + 1024 * 1024)
+        .unwrap();
+    let result = r.go(Kind::Move, ConflictPolicy::Replace);
+    assert!(
+        matches!(result,Err(TransferError::Io(e)) if e.kind()==std::io::ErrorKind::StorageFull)
+    );
+    assert_eq!(fs::read(r.target()).unwrap(), b"old");
+    assert_eq!(fs::metadata(r.x).unwrap().len(), free + 1024 * 1024);
+    assert_eq!(fs::read_dir(r.out).unwrap().count(), 1);
+}
+#[test]
+fn read_only_parent_and_unreadable_source_leave_old_destination_intact() {
+    use std::os::unix::fs::PermissionsExt;
+    if rustix::process::getuid().is_root() {
+        return;
+    }
+    let r = Rig::new();
+    r.seed();
+    for (p, deny, restore) in [(&r.out, 0o500, 0o700), (&r.x, 0, 0o600)] {
+        fs::set_permissions(p, fs::Permissions::from_mode(deny)).unwrap();
+        let res = r.go(Kind::Move, ConflictPolicy::Replace);
+        fs::set_permissions(p, fs::Permissions::from_mode(restore)).unwrap();
+        assert!(
+            matches!(res,Err(TransferError::Io(e)) if e.kind()==std::io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(fs::read(r.target()).unwrap(), b"old");
+        assert_eq!(fs::read(&r.x).unwrap(), b"fresh");
+    }
+}
+#[test]
+fn a_new_source_after_publication_is_not_consumed_as_part_of_a_cut() {
+    struct ReplaceSource(PathBuf);
+    impl Observer for ReplaceSource {
+        fn decide(&mut self, _: &Conflict) -> ConflictPolicy {
+            ConflictPolicy::Replace
+        }
+        fn published(&mut self, _: &Path) {
+            fs::rename(&self.0, self.0.with_extension("confirmed-original")).unwrap();
+            fs::write(&self.0, b"not the transferred source").unwrap();
+        }
+    }
+    let r = Rig::new();
+    r.seed();
+    assert!(matches!(
+        transfer_with(&r.x, &r.out, Kind::Move, &mut ReplaceSource(r.x.clone())),
+        Err(TransferError::Changed(_))
+    ));
+    assert_eq!(fs::read(&r.x).unwrap(), b"not the transferred source");
+    assert_eq!(fs::read(r.target()).unwrap(), b"fresh");
+}

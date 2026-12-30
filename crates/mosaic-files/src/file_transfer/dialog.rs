@@ -1,5 +1,6 @@
 //! One operation session for Files and Desktop: GTK stays on its main context,
 //! metadata, enumeration, copy and *all* conflict decisions run through one worker.
+use super::ObjectType;
 use super::*;
 use gtk::{glib, prelude::*};
 use std::{
