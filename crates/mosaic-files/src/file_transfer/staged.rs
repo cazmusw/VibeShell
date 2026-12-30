@@ -18,13 +18,42 @@ fn at(root: &Path, rel: &Path) -> PathBuf {
     }
 }
 
-fn scan(source: &Path, exclude: Option<&Snapshot>, obs: &mut dyn Observer) -> Result<Manifest> {
+fn mount_id(path: &Path) -> Result<u64> {
+    use rustix::fs::{AtFlags, StatxFlags, statx};
+    let flags = StatxFlags::MNT_ID;
+    let stat = statx(
+        CWD,
+        path,
+        AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
+        flags,
+    )
+    .map_err(io::Error::from)?;
+    if stat.stx_mask & flags.bits() == 0 {
+        return Err(io::Error::from(io::ErrorKind::Unsupported).into());
+    }
+    Ok(stat.stx_mnt_id)
+}
+
+fn scan(
+    source: &Path,
+    exclude: Option<&Snapshot>,
+    boundary: Option<u64>,
+    obs: &mut dyn Observer,
+) -> Result<Manifest> {
     let mut list = Vec::new();
     let mut seen = HashSet::new();
     let mut todo = vec![PathBuf::new()];
     while let Some(rel) = todo.pop() {
         obs.checkpoint()?;
         let path = at(source, &rel);
+        if let Some(mnt) = boundary
+            && mount_id(&path)? != mnt
+        {
+            return Err(io::Error::other(tr(
+                "Перемещение вложенной точки монтирования не поддерживается",
+            ))
+            .into());
+        }
         let snap = Snapshot::read(&path)?;
         if snap.ty == ObjectType::Directory {
             if exclude.is_some_and(|x| x.same_id(&snap)) || !seen.insert((snap.dev, snap.ino)) {
@@ -44,7 +73,7 @@ fn scan(source: &Path, exclude: Option<&Snapshot>, obs: &mut dyn Observer) -> Re
 
 #[cfg(feature = "file-ui")]
 pub(super) fn measure(source: &Path, obs: &mut dyn Observer) -> Result<(u64, u64)> {
-    let manifest = scan(source, None, obs)?;
+    let manifest = scan(source, None, None, obs)?;
     let bytes = manifest
         .iter()
         .filter(|(_, s)| s.ty == ObjectType::File)
@@ -232,11 +261,17 @@ pub(super) fn install(
     incoming: &Snapshot,
     parent: &Snapshot,
     expected: Option<&Snapshot>,
-    kind: Kind,
+    retire_mode: (Kind, &Snapshot),
     obs: &mut dyn Observer,
 ) -> Result<()> {
+    let (kind, source_parent) = retire_mode;
     let dir = target.parent().unwrap();
-    let manifest = scan(source, Some(parent), obs)?;
+    let boundary = if kind == Kind::Move && incoming.ty == ObjectType::Directory {
+        Some(mount_id(source.parent().unwrap())?)
+    } else {
+        None
+    };
+    let manifest = scan(source, Some(parent), boundary, obs)?;
     let mut unique = HashSet::new();
     let required = manifest
         .iter()
@@ -296,31 +331,183 @@ pub(super) fn install(
     if kind == Kind::Copy {
         return Ok(());
     }
-    // No directory-wide remove: remove only the exact copied entries. Cancellation,
-    // a disconnected mount, a new sibling or a changed source leaves what remains.
-    for ((rel, snap), copied) in manifest.iter().zip(&prepared).rev() {
+    retire(
+        source,
+        target,
+        source_parent,
+        parent,
+        &manifest,
+        &prepared,
+        obs,
+    )
+}
+
+// Hold an O_PATH parent descriptor throughout retirement. Moving the public name
+// into an exclusively owned, same-filesystem directory captures the object actually
+// present at the syscall, not the one a prior stat happened to observe.
+fn retire(
+    source: &Path,
+    target: &Path,
+    source_parent: &Snapshot,
+    target_parent: &Snapshot,
+    manifest: &Manifest,
+    prepared: &[Snapshot],
+    obs: &mut dyn Observer,
+) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    obs.checkpoint()?;
+    let parent = source.parent().unwrap();
+    let fd = File::from(
+        open(
+            parent,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)?,
+    );
+    let pinned = Snapshot::new(&fd.metadata()?);
+    if !source_parent.same_id(&pinned) {
+        return Err(TransferError::Changed(parent.to_owned()));
+    }
+    let anchored = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
+    let name = anchored.join(source.file_name().unwrap());
+    let mut holding = Stage::new(&anchored)?;
+    let held = holding.path.join("original");
+    source_parent.verify_id(parent)?;
+    target_parent.verify_id(target.parent().unwrap())?;
+    noreplace(&name, &held)?;
+    holding.preserve = true;
+    let result = verify_and_retire(&held, source, target, manifest, prepared, obs);
+    if let Err(failure) = result {
+        if noreplace(&held, &name).is_err() {
+            // The public name is occupied; never replace the new occupant. Report
+            // the actual directory the held descriptor points to, even after rename.
+            let real_parent = fs::read_link(&anchored).unwrap_or_else(|_| parent.to_owned());
+            return Err(TransferError::Recovery(
+                real_parent
+                    .join(holding.path.file_name().unwrap())
+                    .join("original"),
+                io::Error::other(failure.to_string()),
+            ));
+        }
+        holding.preserve = false;
+        return Err(failure);
+    }
+    holding.preserve = false;
+    Ok(())
+}
+
+fn equal_payload(a: &Path, b: &Path, expected: u64, obs: &mut dyn Observer) -> Result<bool> {
+    let mut left = read_file(a)?;
+    let mut right = read_file(b)?;
+    let before = Snapshot::new(&left.metadata()?);
+    let other = Snapshot::new(&right.metadata()?);
+    if before.ty != ObjectType::File
+        || other.ty != ObjectType::File
+        || before.size != expected
+        || other.size != expected
+    {
+        return Ok(false);
+    }
+    let mut l = vec![0u8; BUFFER];
+    let mut r = vec![0u8; BUFFER];
+    let mut remaining = expected;
+    while remaining > 0 {
         obs.checkpoint()?;
-        parent.verify_id(dir)?;
-        let src = at(source, rel);
+        let n = remaining.min(BUFFER as u64) as usize;
+        left.read_exact(&mut l[..n])?;
+        right.read_exact(&mut r[..n])?;
+        if l[..n] != r[..n] {
+            return Ok(false);
+        }
+        remaining -= n as u64;
+    }
+    Ok(before == Snapshot::new(&left.metadata()?) && other == Snapshot::new(&right.metadata()?))
+}
+
+fn verify_and_retire(
+    held: &Path,
+    source: &Path,
+    target: &Path,
+    manifest: &Manifest,
+    prepared: &[Snapshot],
+    obs: &mut dyn Observer,
+) -> Result<()> {
+    let boundary = if manifest[0].1.ty == ObjectType::Directory {
+        Some(mount_id(held.parent().unwrap())?)
+    } else {
+        None
+    };
+    let captured = scan(held, None, boundary, obs)?
+        .into_iter()
+        .collect::<HashMap<_, _>>();
+    if captured.len() != manifest.len() {
+        return Err(TransferError::Changed(source.to_owned()));
+    }
+    // Never use inode/length/mtime as a content proof. A writer can legitimately
+    // preserve mtime. Compare the captured bytes and link targets before retirement.
+    let mut verified_dest = Vec::with_capacity(manifest.len());
+    for ((rel, wanted), published) in manifest.iter().zip(prepared) {
+        obs.checkpoint()?;
+        let src = at(held, rel);
         let dst = at(target, rel);
-        let current = Snapshot::read(&dst)?;
-        if !current.same_id(copied)
-            || current.size != copied.size
-            || current.modified != copied.modified
+        let Some(now) = captured.get(rel) else {
+            return Err(TransferError::Changed(at(source, rel)));
+        };
+        let destination_stamp = Snapshot::read(&dst)?;
+        if !wanted.unchanged_after_rename(now)
+            || !published.unchanged_after_rename(&destination_stamp)
         {
+            return Err(TransferError::Changed(at(source, rel)));
+        }
+        let same = match now.ty {
+            ObjectType::File => equal_payload(&src, &dst, now.size, obs)?,
+            ObjectType::Link => fs::read_link(&src)? == fs::read_link(&dst)?,
+            ObjectType::Directory => true,
+            ObjectType::Other => false,
+        };
+        if !same {
+            return Err(TransferError::Changed(at(source, rel)));
+        }
+        if *now != Snapshot::read(&src)? || destination_stamp != Snapshot::read(&dst)? {
+            return Err(TransferError::Changed(at(source, rel)));
+        }
+        verified_dest.push(destination_stamp);
+    }
+    let mut link_ctimes = HashMap::new();
+    for ((rel, _), published) in manifest.iter().zip(&verified_dest).rev() {
+        obs.checkpoint()?;
+        let src = at(held, rel);
+        let dst = at(target, rel);
+        let snap = &captured[rel];
+        if *published != Snapshot::read(&dst)? {
             return Err(TransferError::Changed(dst));
         }
         if snap.ty == ObjectType::Directory {
             snap.verify_id(&src)?;
-            fs::remove_dir(src)?;
+            fs::remove_dir(&src)?; // refuses newly created children, never recursive
         } else {
-            // Removing another link to this inode can update its ctime. Revalidate
-            // identity, size and mtime in addition to the pre-publication full stamp.
-            let now = Snapshot::read(&src)?;
-            if !snap.same_id(&now) || snap.size != now.size || snap.modified != now.modified {
-                return Err(TransferError::Changed(src));
+            let file = File::from(
+                open(
+                    &src,
+                    OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(io::Error::from)?,
+            );
+            let current = Snapshot::new(&file.metadata()?);
+            if !snap.unchanged_after_rename(&current)
+                || current.ctime
+                    != *link_ctimes
+                        .get(&(snap.dev, snap.ino))
+                        .unwrap_or(&snap.ctime)
+            {
+                return Err(TransferError::Changed(at(source, rel)));
             }
-            fs::remove_file(src)?;
+            fs::remove_file(&src)?; // private name, never a later occupant of the public one
+            if file.metadata()?.nlink() > 0 {
+                link_ctimes.insert((snap.dev, snap.ino), Snapshot::new(&file.metadata()?).ctime);
+            }
         }
     }
     Ok(())

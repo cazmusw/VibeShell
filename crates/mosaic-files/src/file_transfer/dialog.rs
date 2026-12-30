@@ -315,7 +315,14 @@ async fn choose(parent: &gtk::Window, c: &Conflict) -> Choice {
             );
         }
     });
+    let weak = dlg.downgrade();
+    let closed = parent.connect_destroy(move |_| {
+        if let Some(dlg) = weak.upgrade() {
+            dlg.response(gtk::ResponseType::Cancel);
+        }
+    });
     let accepted = dlg.run_future().await == gtk::ResponseType::Accept;
+    parent.disconnect(closed);
     dlg.close();
     if !accepted {
         return (ConflictPolicy::Cancel, false);

@@ -274,22 +274,29 @@ pub fn transfer_with(
     } else {
         raw
     };
-    let mut pending = vec![Work::Entry(source.clone(), target.clone(), 0)];
+    let base = ParentIds {
+        source: Snapshot::read(&parent)?,
+        target: Snapshot::read(&dir)?,
+    };
+    let mut pending = vec![Work::Entry(source.clone(), target.clone(), 0, base)];
     let mut skipped = false;
     while let Some(work) = pending.pop() {
         obs.checkpoint()?;
         match work {
-            Work::Finish(src, identity) => {
+            Work::Finish(src, identity, parents) => {
+                parents.source.verify_id(src.parent().unwrap())?;
                 if kind == Kind::Move {
                     identity.verify_id(&src)?;
                     match fs::remove_dir(&src) {
-                        Ok(()) => {}
+                        Ok(()) => obs.published(&src),
                         Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => skipped = true,
                         Err(e) => return Err(e.into()),
                     }
                 }
             }
-            Work::Entry(src, mut dst, depth) => {
+            Work::Entry(src, mut dst, depth, parents) => {
+                parents.source.verify_id(src.parent().unwrap())?;
+                parents.target.verify_id(dst.parent().unwrap())?;
                 if depth > 256 {
                     return Err(io::Error::other(tr("Слишком большая глубина каталогов")).into());
                 }
@@ -310,6 +317,7 @@ pub fn transfer_with(
                     let choice = obs.decide(&info);
                     obs.checkpoint()?;
                     incoming.verify(&src)?;
+                    parents.source.verify_id(src.parent().unwrap())?;
                     dest_dir.verify_id(&dest_parent)?;
                     verify_target(&dst, Some(&old))?;
                     match choice {
@@ -343,12 +351,17 @@ pub fn transfer_with(
                                 return Err(TransferError::Conflict);
                             }
                             let children = fs::read_dir(&src)?.collect::<io::Result<Vec<_>>>()?;
-                            pending.push(Work::Finish(src, incoming));
+                            let children_parents = ParentIds {
+                                source: incoming.clone(),
+                                target: old,
+                            };
+                            pending.push(Work::Finish(src, incoming, parents));
                             for child in children.into_iter().rev() {
                                 pending.push(Work::Entry(
                                     child.path(),
                                     dst.join(child.file_name()),
                                     depth + 1,
+                                    children_parents.clone(),
                                 ));
                             }
                             continue;
@@ -384,6 +397,7 @@ pub fn transfer_with(
                 obs.begin_entry(&src);
                 obs.checkpoint()?;
                 incoming.verify(&src)?;
+                parents.source.verify_id(src.parent().unwrap())?;
                 dest_dir.verify_id(&dest_parent)?;
                 verify_target(&dst, existing.as_ref())?;
                 if kind == Kind::Move && existing.is_none() {
@@ -402,7 +416,7 @@ pub fn transfer_with(
                     &incoming,
                     &dest_dir,
                     existing.as_ref(),
-                    kind,
+                    (kind, &parents.source),
                     obs,
                 )?;
             }
@@ -414,7 +428,12 @@ pub fn transfer_with(
         Outcome::Published(target)
     })
 }
+#[derive(Clone)]
+struct ParentIds {
+    source: Snapshot,
+    target: Snapshot,
+}
 enum Work {
-    Entry(PathBuf, PathBuf, usize),
-    Finish(PathBuf, Snapshot),
+    Entry(PathBuf, PathBuf, usize, ParentIds),
+    Finish(PathBuf, Snapshot, ParentIds),
 }

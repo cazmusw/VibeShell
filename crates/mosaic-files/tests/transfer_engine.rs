@@ -324,3 +324,111 @@ fn a_new_source_after_publication_is_not_consumed_as_part_of_a_cut() {
     assert_eq!(fs::read(&r.x).unwrap(), b"not the transferred source");
     assert_eq!(fs::read(r.target()).unwrap(), b"fresh");
 }
+
+#[test]
+fn same_length_source_edit_with_restored_mtime_after_publish_is_not_retired() {
+    struct Edit {
+        path: PathBuf,
+    }
+    impl Observer for Edit {
+        fn decide(&mut self, _: &Conflict) -> ConflictPolicy {
+            ConflictPolicy::Replace
+        }
+        fn published(&mut self, _: &Path) {
+            let t = fs::metadata(&self.path).unwrap().modified().unwrap();
+            fs::write(&self.path, b"OTHER").unwrap();
+            fs::File::open(&self.path)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(t))
+                .unwrap();
+        }
+    }
+    let r = Rig::new();
+    r.seed();
+    let res = transfer_with(&r.x, &r.out, Kind::Move, &mut Edit { path: r.x.clone() });
+    assert!(matches!(res, Err(TransferError::Changed(_))));
+    assert_eq!(fs::read(&r.x).unwrap(), b"OTHER");
+    assert_eq!(fs::read(r.target()).unwrap(), b"fresh");
+}
+
+#[test]
+fn a_replaced_approved_merge_parent_is_never_used_for_the_next_child() {
+    struct Swap {
+        dir: PathBuf,
+    }
+    impl Observer for Swap {
+        fn decide(&mut self, c: &Conflict) -> ConflictPolicy {
+            if c.incoming.ty == ObjectType::Directory {
+                ConflictPolicy::MergeDirectories
+            } else {
+                ConflictPolicy::Replace
+            }
+        }
+        fn published(&mut self, _: &Path) {
+            if !self.dir.with_extension("before").exists() {
+                fs::rename(&self.dir, self.dir.with_extension("before")).unwrap();
+                fs::create_dir(&self.dir).unwrap();
+                fs::write(self.dir.join("unrelated"), b"keep").unwrap();
+            }
+        }
+    }
+    let r = Rig::new();
+    let tree = r._root.path().join("tree");
+    let target = r.out.join("tree");
+    fs::create_dir(&tree).unwrap();
+    fs::create_dir(&target).unwrap();
+    for n in ["one", "two"] {
+        fs::write(tree.join(n), b"source").unwrap();
+    }
+    let res = transfer_with(
+        &tree,
+        &r.out,
+        Kind::Move,
+        &mut Swap {
+            dir: target.clone(),
+        },
+    );
+    assert!(matches!(res, Err(TransferError::Changed(_))));
+    assert_eq!(fs::read_dir(target).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(tree).unwrap().count(), 1);
+}
+
+#[test]
+fn cancel_after_source_capture_restores_without_overwriting_a_new_arrival() {
+    struct DuringRetire {
+        path: PathBuf,
+        published: bool,
+    }
+    impl Observer for DuringRetire {
+        fn decide(&mut self, _: &Conflict) -> ConflictPolicy {
+            ConflictPolicy::Replace
+        }
+        fn published(&mut self, _: &Path) {
+            self.published = true;
+        }
+        fn checkpoint(&mut self) -> Result<(), TransferError> {
+            if self.published && !self.path.exists() {
+                fs::write(&self.path, b"new arrival").unwrap();
+                return Err(TransferError::Cancelled);
+            }
+            Ok(())
+        }
+    }
+    let r = Rig::new();
+    r.seed();
+    let res = transfer_with(
+        &r.x,
+        &r.out,
+        Kind::Move,
+        &mut DuringRetire {
+            path: r.x.clone(),
+            published: false,
+        },
+    );
+    let Err(TransferError::Recovery(recovery, _)) = res else {
+        panic!("expected explicit recovery")
+    };
+    assert_eq!(fs::read(recovery).unwrap(), b"fresh");
+    assert_eq!(fs::read(&r.x).unwrap(), b"new arrival");
+    assert_eq!(fs::read(r.target()).unwrap(), b"fresh");
+}
