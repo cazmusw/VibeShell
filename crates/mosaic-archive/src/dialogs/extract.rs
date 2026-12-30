@@ -580,7 +580,7 @@ impl Dialogs {
         let (win, root) = dialog(
             parent,
             if repair {
-                t("Восстановить копию ZIP", "Repair a ZIP copy")
+                t("Восстановить копию архива", "Repair archive copy")
             } else {
                 t("Проверить целостность", "Test archive integrity")
             },
@@ -590,8 +590,19 @@ impl Dialogs {
         if repair {
             let src = &archives[0];
             target.set_text(
-                &src.with_file_name(format!("{}.repaired.zip", base_name(src)))
-                    .to_string_lossy(),
+                &src.with_file_name(format!(
+                    "{}.repaired.{}",
+                    base_name(src),
+                    if src
+                        .extension()
+                        .is_some_and(|e| e.eq_ignore_ascii_case("rar"))
+                    {
+                        "rar"
+                    } else {
+                        "zip"
+                    }
+                ))
+                .to_string_lossy(),
             );
             field(
                 &root,
@@ -601,7 +612,7 @@ impl Dialogs {
                 ),
                 &target,
             );
-            root.append(&note(t("Структурное восстановление применяется только к ZIP через доступный совместимый инструмент. Результат проверяется. Утраченные данные не реконструируются.", "ZIP structure repair requires an available compatible tool; the result is checked. Lost bytes cannot be reconstructed.")));
+            root.append(&note(t("ZIP: Info-ZIP; одиночный RAR: отдельно подключённый RARLAB CLI. При восстановлении создаётся и проверяется отдельная копия. Полнота не гарантируется.", "ZIP: Info-ZIP; single RAR: separately configured RARLAB CLI. A distinct output is tested before publication. Completeness is not guaranteed.")));
         } else {
             field(
                 &root,
@@ -613,8 +624,8 @@ impl Dialogs {
             &root,
             &win,
             t(
-                "Проверка читает данные архива; восстановление ZIP создаёт отдельную копию.",
-                "Integrity testing reads the archive; ZIP repair creates a separate copy.",
+                "Проверка читает данные архива; восстановление создаёт отдельную копию.",
+                "Integrity testing reads the archive; repair creates a separate copy.",
             ),
         );
         let s = self.clone();
@@ -644,7 +655,7 @@ impl Dialogs {
                         Arc::new(move |c| {
                             c.archive_path(&src);
                             if repair {
-                                crate::workflows::repair_zip(&src, &dst, &c.cancel)
+                                crate::workflows::repair_archive(&src, &dst, &c.cancel)
                                     .map(|report| c.report(&report))
                             } else {
                                 let sec = secret

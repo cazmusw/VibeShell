@@ -307,7 +307,7 @@ pub(super) fn operation(p: &Page, a: PathBuf, action: &str) {
  let pass=secret(&q.password);let new_secret=secret(&pass_new);let action=action.clone();let buff=q.text.clone();q.run(move|c|match action.as_str(){
  "benchmark"=>w::benchmark(c),"test"=>w::integrity(&a,pw(&pass),c).map(|r|format!("{}: {} · {} · {} ms\n{}",t("Проверено файлов","Files verified"),r.checked,r.format,r.elapsed_ms,t("Данные полностью прочитаны. Проверены контрольные суммы, если они предусмотрены форматом.","Data fully read; checksums verified where supported by the format."))),
  "compare"=>w::compare(&a,&dst,pw(&pass),c).map(|r|format!("{}: {} · {}: {} · +{} · −{}\n{}",t("Без изменений","Unchanged"),r.equal,t("Изменено","Changed"),r.changed,r.added,r.removed,r.examples.join("\n"))),
- "repair"=>w::repair_zip(&a,&dst,c),"convert"=>w::convert(&a,&dst,&options,pw(&pass),pw(&new_secret),c).map(|n|format!("{}: {}\n{}",t("Файлов проверено","Files verified"),n,dst.display())),_=>Err(io::Error::other("Unsupported tool"))},move|s|report(&buff,&s));});
+ "repair"=>w::repair_archive(&a,&dst,c),"convert"=>w::convert(&a,&dst,&options,pw(&pass),pw(&new_secret),c).map(|n|format!("{}: {}\n{}",t("Файлов проверено","Files verified"),n,dst.display())),_=>Err(io::Error::other("Unsupported tool"))},move|s|report(&buff,&s));});
 }
 
 pub(super) fn copy_member(p: &Page, a: PathBuf, m: Option<PathBuf>) {

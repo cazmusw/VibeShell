@@ -99,9 +99,21 @@ def rar(w,d,upstream):
             assert n==count and actual==expected
             run(w,parts,{"op":"test"});print(f"{inputs[0]}: {count} regular members, {len(parts)} volume(s); SHA-256 verified")
 
+def bounded_index(worker,root):
+    source=root/"paged-test.zip"
+    with zipfile.ZipFile(source,"w") as archive:
+        for i in range(600):archive.writestr(f"folder/file-{i:04}.txt",b"data")
+    db=root/"private-index.sqlite";db.touch(mode=0o600)
+    frames,_=run(worker,[source],{"op":"index"},db)
+    assert any(k=="A" and json.loads(v)["count"]==600 for k,v in frames)
+    rows,_=run(worker,[db],{"op":"index_page","cursor":256,"limit":256,"query":""})
+    assert [json.loads(v)["id"] for k,v in rows if k=="E"]==list(range(256,512))
+    assert next(json.loads(v)["next"] for k,v in rows if k=="A")==512
+    print("Private guarded index/page verified")
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser();parser.add_argument("worker",type=Path);parser.add_argument("--upstream",type=Path)
     args=parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="mosaic-archive-cases-") as temp:
-        directory=Path(temp);roundtrips(args.worker.resolve(),directory);classic(args.worker.resolve(),directory)
+        directory=Path(temp);roundtrips(args.worker.resolve(),directory);classic(args.worker.resolve(),directory);bounded_index(args.worker.resolve(),directory)
         if args.upstream:rar(args.worker.resolve(),directory,args.upstream)

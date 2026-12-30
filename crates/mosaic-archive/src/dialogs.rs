@@ -1,5 +1,6 @@
 //! Native operation forms; unsupported codec controls are absent rather than simulated.
 mod archive;
+mod comments;
 mod extract;
 mod manages;
 mod selection;

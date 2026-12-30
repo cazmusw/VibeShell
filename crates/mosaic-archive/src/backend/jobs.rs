@@ -429,6 +429,41 @@ pub(crate) fn update_if_unchanged(
     Ok(())
 }
 
+/// RARLAB repairs into a new private copy; never overwrite a recovered copy or the source.
+pub fn repair_rar(source: &Path, destination: &Path, cancel: &AtomicBool) -> io::Result<u64> {
+    if !rar_writer_enabled() {
+        return Err(error("Optional RARLAB backend is not configured"));
+    }
+    if source_parts(source)?.len() != 1 {
+        return Err(error("Repair supports single-file RAR only"));
+    }
+    if destination.try_exists()? {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    let before = stamp(source)?;
+    if test(source, None, cancel).is_ok() {
+        return Err(error("Archive already passes its integrity test"));
+    }
+    ensure_active(cancel)?;
+    let tmp = stage(&parent(destination)?)?;
+    let mut files = 0;
+    protocol::call(
+        &[source.into()],
+        Some(tmp.path()),
+        json!({"op":"rar_repair","inputs":1}),
+        cancel,
+        None,
+        |t, b| progress_tag(t, b, &mut |n| files = n),
+    )?;
+    if files == 0 || stamp(source)? != before {
+        return Err(error("No verified files or source changed"));
+    }
+    tmp.as_file().sync_all()?;
+    ensure_active(cancel)?;
+    tmp.persist_noclobber(destination).map_err(|e| e.error)?;
+    Ok(files)
+}
+
 /// A complete desired input set. This function does not modify either side.
 pub fn sync_plan(path: &Path, sources: &[PathBuf], cancel: &AtomicBool) -> io::Result<SyncPlan> {
     let mut inputs = vec![path.to_owned()];

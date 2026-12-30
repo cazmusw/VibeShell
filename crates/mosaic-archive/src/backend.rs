@@ -11,8 +11,8 @@ mod paged;
 pub use paged::{HeaderPage, PAGE_ROWS, PagedCatalog};
 #[path = "backend/protocol.rs"]
 mod protocol;
-pub use jobs::{create, inspect, sync_plan, test, update, visit, visit_with_limits};
-pub(crate) use jobs::{stamp, update_if_unchanged};
+pub(crate) use jobs::{Stamp, stamp, update_if_unchanged};
+pub use jobs::{create, inspect, repair_rar, sync_plan, test, update, visit, visit_with_limits};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,6 +42,7 @@ pub struct MemberSelection {
 pub struct CreateOptions {
     pub selection: MemberSelection,
     pub recovery_percent: Option<u8>,
+    pub memory_mib: Option<u32>,
     pub format: Format,
     pub level: Option<u8>,
     pub method: Option<String>,

@@ -118,6 +118,17 @@ pub(super) fn call(
         }
         cmd.arg("--threads").arg(n.to_string());
     }
+    if limits.is_none()
+        && let Some(n) = request
+            .get("options")
+            .and_then(|o| o.get("memory_mib"))
+            .and_then(Value::as_u64)
+    {
+        if !(64..=16384).contains(&n) {
+            return Err(invalid("Invalid memory budget"));
+        }
+        cmd.arg("--memory-mib").arg(n.to_string());
+    }
     for p in inputs {
         if fs::symlink_metadata(p)?.is_symlink() {
             return Err(invalid("Symbolic link inputs are not followed"));

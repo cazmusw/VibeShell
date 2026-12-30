@@ -89,6 +89,14 @@ impl Dialogs {
         let comment_page = page(&tabs, t("Комментарий", "Comment"));
         let time_page = page(&tabs, t("Время", "Time"));
         let selection = super::selection::SelectionForm::new(&files, &time_page);
+        let memory = gtk::SpinButton::with_range(64., 16384., 64.);
+        memory.set_value(f64::from(preferences.memory_mib));
+        field(
+            &advanced_page,
+            t("Предел памяти процесса, МиБ", "Worker memory limit, MiB"),
+            &memory,
+        );
+        advanced_page.append(&note(t("Символические ссылки при добавлении не разыменовываются; небезопасные входные данные прекращают создание.", "Symbolic links are never followed when adding files; unsupported input stops creation.")));
         let recovery = gtk::SpinButton::with_range(0., 10., 1.);
         field(
             &advanced_page,
@@ -387,17 +395,7 @@ impl Dialogs {
                 volume.set_value((n / 1024) as f64);
             }
         }
-        let comment = gtk::Entry::new();
-        comment.set_max_length(1024);
-        field(
-            &comment_page,
-            t("Комментарий архива", "Archive comment"),
-            &comment,
-        );
-        comment_page.append(&note(t(
-            "Комментарий поддерживается только движком ZIP.",
-            "Comments are available only with ZIP support.",
-        )));
+        let comment = super::comments::form(&comment_page, &win);
         let bind = {
             let f = format.clone();
             let d = method.clone();
@@ -437,7 +435,7 @@ impl Dialogs {
             let nm = names.clone();
             let so = solid.clone();
             let th = thread.clone();
-            let cm = comment.clone();
+            let cm = comment_page.clone();
             let verify = verify.clone();
             let rr = recovery.clone();
             let b = bind.clone();
@@ -779,6 +777,7 @@ impl Dialogs {
                 }
 
                 let recovery_percent = (recovery.is_sensitive() && recovery.value_as_int() > 0).then(|| recovery.value_as_int() as u8);
+                let memory_mib=Some(memory.value_as_int() as u32);
                 let selection = selection.get()?;
                 let preset = gather();
                 preset.validate()?;
@@ -837,7 +836,7 @@ impl Dialogs {
                     let data = preset.clone();
                     let selection = selection.clone();
                     let label = display_name(&dst);
-                    let comment = if comment.is_sensitive() { comment.text().to_string() } else { String::new() };
+                    let comment = if comment_page.is_sensitive() {super::comments::value(&comment)?} else {String::new()};
                     let test_after = verify.is_active() && verify.is_sensitive();
                     s.submit(
                         Kind::Create,
@@ -864,6 +863,7 @@ impl Dialogs {
                             let opts = backend::CreateOptions {
                                 selection: selection.clone(),
                                 recovery_percent,
+                                memory_mib,
                                 format,
                                 method: method.clone(),
                                 level,

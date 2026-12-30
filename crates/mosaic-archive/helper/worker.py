@@ -63,6 +63,10 @@ def run(job,root="/inputs",dest="/output/archive"):
         if len(paths)!=1 or pw:raise native.Failure("invalid-input")
         import paged
         paged.page(paths[0],job.get("cursor"),job.get("query"),job.get("limit"),emit)
+    elif op=="rar_repair":
+        if count!=1 or pw:raise native.Failure("unsupported-option")
+        import rar_writer
+        rar_writer.repair(paths[0],dest,emit)
     elif op=="create":
         opts=job["options"];comment=opts.get("comment")
         if comment is not None:

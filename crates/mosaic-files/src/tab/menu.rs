@@ -334,17 +334,20 @@ impl Tab {
                     .selected_files()
                     .iter()
                     .all(|f| f.path().is_some_and(|p| archives::suggested(&p)));
-            let is_zip = item
-                .as_ref()
-                .and_then(|(f, _)| f.path())
-                .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")));
+            let can_repair = item.as_ref().and_then(|(f, _)| f.path()).is_some_and(|p| {
+                p.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("zip")
+                        || (option_env!("MOSAIC_ARCHIVE_RAR") == Some("1")
+                            && e.eq_ignore_ascii_case("rar"))
+                })
+            });
             for (label, route) in archives::CREATE
                 .iter()
                 .filter(|(_, r)| {
                     *r != "--create-rar" || option_env!("MOSAIC_ARCHIVE_RAR") == Some("1")
                 })
                 .chain(archives::EXISTING.iter().filter(|(_, r)| {
-                    (single_archive && (*r != "--repair" || is_zip))
+                    (single_archive && (*r != "--repair" || can_repair))
                         || (one_file && r.is_empty())
                         || (multi_archives
                             && matches!(*r, "--test" | "--extract-folder" | "--extract"))

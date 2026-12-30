@@ -115,11 +115,14 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
             "repair" => (
                 named
                     && ix.is_none_or(|i| {
-                        !i.directory && i.format.to_ascii_lowercase().starts_with("zip")
+                        !i.directory
+                            && (i.format.to_ascii_lowercase().starts_with("zip")
+                                || (mosaic_archive::backend::rar_writer_enabled()
+                                    && i.format.to_ascii_lowercase().starts_with("rar")))
                     }),
                 tr(
-                    "Восстановление поддерживает только ZIP",
-                    "Repair supports ZIP archives only",
+                    "Нужен ZIP или одиночный RAR с отдельно подключённым RARLAB CLI",
+                    "Requires a ZIP, or a single RAR with the optional RARLAB CLI",
                 ),
             ),
             "info" => (

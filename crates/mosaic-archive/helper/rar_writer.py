@@ -44,6 +44,40 @@ def run(verb, opts, target, cwd):
         raise native.Failure("rar-operation-failed")
 
 
+class Manifest:
+    def __init__(self, expected, directories):
+        self.files = dict(expected)
+        self.required_dirs = set(directories)
+        self.allowed_dirs = set(directories)
+        for key in (*expected, *directories):
+            for parent in Path(key).parents:
+                if str(parent) != ".":
+                    self.allowed_dirs.add(str(parent))
+        self.current = None
+
+    def frame(self, tag, value):
+        if tag == "E":
+            name = value["path"].rstrip("/")
+            if value["kind"] == "file" and name in self.files:
+                self.current = hashlib.sha256(), self.files.pop(name)
+            elif value["kind"] == "directory" and name in self.allowed_dirs:
+                self.allowed_dirs.remove(name)
+                self.required_dirs.discard(name)
+                self.current = None
+            else:
+                raise native.Failure("incomplete-data")
+        elif tag == "D" and self.current is not None:
+            self.current[0].update(value)
+        elif tag == "F" and self.current is not None:
+            if self.current[0].digest() != self.current[1]:
+                raise native.Failure("incomplete-data")
+            self.current = None
+
+    def finish(self):
+        if self.current is not None or self.files or self.required_dirs:
+            raise native.Failure("incomplete-data")
+
+
 def create(paths, names, destination, opts, password, emit):
     if not available():
         raise native.Failure("rar-unavailable")
@@ -79,28 +113,37 @@ def create(paths, names, destination, opts, password, emit):
         run("t", [], target, root)
         # Independently validate the path and bytes from RARLAB. Do not copy output
         # on omissions, duplicate/special members or a decoder mismatch.
-        remaining = dict(expected)
-        current = None
-        def verify(tag, value):
-            nonlocal current
-            if tag == "E":
-                name = value["path"].rstrip("/")
-                if value["kind"] == "file" and name in remaining:
-                    current = (hashlib.sha256(), remaining.pop(name))
-                elif value["kind"] == "directory":
-                    directories.discard(name)
-                    current = None
-                else:
-                    raise native.Failure("incomplete-data")
-            elif tag == "D" and current is not None:
-                current[0].update(value)
-            elif tag == "F" and current is not None:
-                if current[0].digest() != current[1]:
-                    raise native.Failure("incomplete-data")
-                current = None
-        reader.walk(str(target), None, None, True, verify)
-        if remaining or directories:
-            raise native.Failure("incomplete-data")
+        manifest = Manifest(expected, directories)
+        reader.walk(str(target), None, None, True, manifest.frame)
+        manifest.finish()
         with target.open("rb") as src, open(destination, "wb") as out:
             shutil.copyfileobj(src, out, length=reader.CHUNK)
         progress.flush()
+
+
+def repair(source, dest, emit):
+    if not available():
+        raise native.Failure("rar-unavailable")
+    with open(source,"rb") as f:
+        if not f.read(8).startswith(b"Rar!\x1a\x07"):
+            raise native.Failure("unsupported-format")
+    with tempfile.TemporaryDirectory(prefix="rar-repair-", dir="/tmp") as work:
+        root=Path(work)
+        origin=root/"source.rar"
+        # Inputs are read-only pins, never execute a member or expose a user destination to RAR.
+        origin.symlink_to(source)
+        run("r",[],origin,root)
+        candidates=[p for p in (root/"fixed.source.rar",root/"rebuilt.source.rar") if p.is_file() and not p.is_symlink()]
+        if len(candidates)!=1:
+            raise native.Failure("rar-operation-failed")
+        result=candidates[0]
+        run("t",[],result,root)
+        files=0
+        def verify(tag,value):
+            nonlocal files
+            if tag=="E" and value["kind"]=="file":files+=1
+        reader.walk(str(result),None,None,True,verify)
+        if not files:raise native.Failure("incomplete-data")
+        with result.open("rb") as r,open(dest,"wb") as w:
+            shutil.copyfileobj(r,w,length=reader.CHUNK)
+        emit("P",files)
