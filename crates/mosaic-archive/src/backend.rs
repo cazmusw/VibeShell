@@ -7,6 +7,8 @@ use std::{
 };
 #[path = "backend/jobs.rs"]
 mod jobs;
+mod paged;
+pub use paged::{HeaderPage, PAGE_ROWS, PagedCatalog};
 #[path = "backend/protocol.rs"]
 mod protocol;
 pub use jobs::{create, inspect, sync_plan, test, update, visit, visit_with_limits};

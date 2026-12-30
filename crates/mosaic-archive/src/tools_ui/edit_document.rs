@@ -126,9 +126,9 @@ fn watch(page: &Page, s: Arc<w::EditSession>, save: &gtk::Button) {
     let epoch = Rc::new(Cell::new(0_u64));
     let q = page.clone();
     let b = save.clone();
-    monitor.connect_changed(move |_, f, other, _| {
+    let signal = monitor.connect_changed(move |_, f, other, _| {
         if f.path().as_deref() != Some(s.file.as_path())
-            && !other.is_some_and(|o| o.path().as_deref() == Some(s.file.as_path()))
+            && other.is_none_or(|o| o.path().as_deref() != Some(s.file.as_path()))
         {
             return;
         }
@@ -145,7 +145,11 @@ fn watch(page: &Page, s: Arc<w::EditSession>, save: &gtk::Button) {
             }
         });
     });
+    let signal = RefCell::new(Some(signal));
     page.window.connect_close_request(move |_| {
+        if let Some(id) = signal.borrow_mut().take() {
+            monitor.disconnect(id);
+        }
         monitor.cancel();
         glib::Propagation::Proceed
     });
@@ -159,7 +163,7 @@ pub(super) fn form(page: &Page, archive: PathBuf, member: PathBuf) {
     let p = page.clone();
     open.connect_clicked(move |b| {
         let a=archive.clone();let m=member.clone();let pass=secret(&p.password);
-        let root=glib::user_state_dir().join("mosaic-archive/working-copies");
+        let root=std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p|p.is_absolute()).unwrap_or_else(||glib::home_dir().join(".local/state")).join("mosaic-archive/working-copies");
         let p2=p.clone();let save=save.clone();let b=b.clone();
         p.run(move |c| {
             let e=w::selected(&a,&m,pw(&pass),c)?;

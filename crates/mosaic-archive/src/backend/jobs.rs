@@ -7,7 +7,7 @@ use std::{
     sync::atomic::Ordering,
 };
 use tempfile::NamedTempFile;
-fn valid_entry(b: &[u8]) -> io::Result<Entry> {
+pub(super) fn valid_entry(b: &[u8]) -> io::Result<Entry> {
     let e: Entry = serde_json::from_slice(b)?;
     if e.path.len() > 8192
         || e.path.is_empty()

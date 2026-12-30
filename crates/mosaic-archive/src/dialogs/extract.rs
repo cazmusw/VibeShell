@@ -56,7 +56,65 @@ fn base_name(p: &Path) -> String {
 }
 struct Ask {
     msg: String,
-    reply: mpsc::SyncSender<Option<usize>>,
+    reply: mpsc::SyncSender<Option<(Conflict, bool)>>,
+}
+async fn conflict_dialog(parent: &gtk::Window, name: &str) -> Option<(Conflict, bool)> {
+    let (win, root) = dialog(parent, t("Конфликт имён", "Name conflict"));
+    root.append(&note(&format!(
+        "{}: {}",
+        t(
+            "В папке назначения уже есть файл",
+            "Destination already contains this file"
+        ),
+        name
+    )));
+    let all = gtk::CheckButton::with_label(t(
+        "Применить к оставшимся конфликтам этого архива",
+        "Apply to remaining conflicts in this archive",
+    ));
+    root.append(&all);
+    let buttons = boxrow();
+    root.append(&buttons);
+    let (tx, rx) = async_channel::bounded(1);
+    for (label, policy) in [
+        (t("Отмена", "Cancel"), None),
+        (t("Пропустить", "Skip"), Some(Conflict::Skip)),
+        (
+            t("Переименовать входящий", "Rename incoming"),
+            Some(Conflict::RenameIncoming),
+        ),
+        (t("Заменить", "Replace"), Some(Conflict::Replace)),
+    ] {
+        let b = action(label);
+        buttons.append(&b);
+        if policy.is_none() {
+            win.set_default_widget(Some(&b));
+        }
+        let tx = tx.clone();
+        let all = all.clone();
+        b.connect_clicked(move |_| {
+            let _ = tx.try_send(policy.map(|p| (p, all.is_active())));
+        });
+    }
+    let esc = gtk::EventControllerKey::new();
+    let dismiss = tx.clone();
+    esc.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            let _ = dismiss.try_send(None);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    win.add_controller(esc);
+    win.connect_close_request(move |_| {
+        let _ = tx.try_send(None);
+        glib::Propagation::Proceed
+    });
+    win.present();
+    let result = rx.recv().await.ok().flatten();
+    win.close();
+    result
 }
 // Directory branches are enumerated only when expanded, off the GTK thread.
 fn directory_branch(path: PathBuf, destination: &gtk::Entry) -> gtk::Box {
@@ -349,26 +407,7 @@ impl Dialogs {
                             continue;
                         };
 
-                        let dlg = gtk::AlertDialog::builder()
-                            .modal(true)
-                            .message(t("Обнаружен конфликт имён", "Name conflict"))
-                            .detail(format!("{}\n{}", ask.msg, t("Повторить извлечение с выбранным правилом для всех конфликтов этого архива?", "Retry extraction using this rule for all conflicts in this archive?")))
-                            .buttons([
-                                t("Отмена", "Cancel"),
-                                t("Пропустить", "Skip"),
-                                t("Переименовать входящие", "Rename incoming"),
-                                t("Заменить файлы", "Replace files"),
-                            ])
-                            .cancel_button(0)
-                            .default_button(0)
-                            .build();
-
-                        let result = dlg
-                            .choose_future(Some(&w))
-                            .await
-                            .ok()
-                            .map(|n| n as usize)
-                            .filter(|n| *n > 0);
+                        let result = conflict_dialog(&w, &ask.msg).await;
                         let _ = ask.reply.send(result);
                     }
                 });
@@ -411,7 +450,7 @@ impl Dialogs {
                             c.archive_path(&src);
                             let key = secret.lock().map_err(|_| io::Error::other("Password unavailable"))?.take();
 
-                            let mut opt = ExtractOptions {
+                            let opt = ExtractOptions {
                                 folder: folder.clone(),
                                 selected: selected.clone(),
                                 flatten: fl,
@@ -437,38 +476,12 @@ impl Dialogs {
                                 if let Some((cat, _)) = &observation { c.compression_sizes(Some(cat.archive_size), cat.total_size); }
                                 else { c.compression_sizes(None, None); }
                                 let mut checked = std::time::Instant::now();
-                                let result = security::extract_detailed(
-                                    &src,
-                                    &path,
-                                    o,
-                                    key.as_ref().map(|p| p.as_str()),
-                                    &c.cancel,
-                                    &mut |p| {
-                                        if checked.elapsed() >= Duration::from_secs(1) {
-                                            if stamp.is_some_and(|expected| source_stamp(&src).as_ref() != Some(expected)) {
-                                                total = None;
-                                                c.compression_sizes(None,None);
-                                            }
-                                            checked = std::time::Instant::now();
-                                        }
-                                        c.progress_detail(p.bytes, total, p.processed, p.current.as_deref(), p.current_bytes, p.current_total)
-                                    },
-                                ).map(drop);
-                                if stamp.is_some_and(|expected| source_stamp(&src).as_ref() != Some(expected)) {
-                                    c.compression_sizes(None,None);
-                                }
-                                result
-                            };
-
-                            let r = match extract(&opt) {
-                                Err(e)
-                                    if idx == 0
-                                        && !separate
-                                        && e.kind() == io::ErrorKind::AlreadyExists =>
-                                {
+                                let mut remaining=None;
+                                let mut resolve=|relative:&Path| -> io::Result<Conflict> {
+                                    if let Some(policy)=remaining {return Ok(policy);}
                                     let (reply, rx) = mpsc::sync_channel(1);
                                     tx.send_blocking(Ask {
-                                        msg: e.to_string().chars().take(500).collect(),
+                                        msg: relative.display().to_string(),
                                         reply,
                                     })
                                     .map_err(|_| io::Error::other("Conflict prompt unavailable"))?;
@@ -489,21 +502,35 @@ impl Dialogs {
                                         }
                                     };
 
-                                    opt.conflict = match choice {
-                                        Some(1) => Conflict::Skip,
-                                        Some(2) => Conflict::RenameIncoming,
-                                        Some(3) => Conflict::Replace,
-                                        _ => {
-                                            return Err(io::Error::new(
-                                                io::ErrorKind::Interrupted,
-                                                "Cancelled",
-                                            ));
+                                    let (policy,apply) = choice.ok_or_else(||io::Error::from(io::ErrorKind::Interrupted))?;
+                                    if apply {remaining=Some(policy);}
+                                    Ok(policy)
+                                };
+                                let result = security::extract_with_conflicts(
+                                    &src,
+                                    &path,
+                                    o,
+                                    key.as_ref().map(|p| p.as_str()),
+                                    &c.cancel,
+                                    &mut |p| {
+                                        if checked.elapsed() >= Duration::from_secs(1) {
+                                            if stamp.is_some_and(|expected| source_stamp(&src).as_ref() != Some(expected)) {
+                                                total = None;
+                                                c.compression_sizes(None,None);
+                                            }
+                                            checked = std::time::Instant::now();
                                         }
-                                    };
-                                    extract(&opt)
+                                        c.progress_detail(p.bytes, total, p.processed, p.current.as_deref(), p.current_bytes, p.current_total)
+                                    },
+                                    &mut resolve,
+                                ).map(drop);
+                                if stamp.is_some_and(|expected| source_stamp(&src).as_ref() != Some(expected)) {
+                                    c.compression_sizes(None,None);
                                 }
-                                r => r,
+                                result
                             };
+
+                            let r = extract(&opt);
                             if !no_secret && r.is_err() {
                                 Err(io::Error::other(t("Не удалось извлечь защищённый архив.", "Encrypted extraction failed.")))
                             } else {

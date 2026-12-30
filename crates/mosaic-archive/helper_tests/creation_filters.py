@@ -56,3 +56,20 @@ def test_update_verifies_staged_archive():
 if __name__ == "__main__":
     test_update_verifies_staged_archive()
     print("Stage verification before update publication PASS")
+
+def test_duplicate_display_metadata_is_never_borrowed():
+    import warnings
+    with tempfile.TemporaryDirectory() as work:
+        root=Path(work)/"in";root.mkdir(); source=root/"0"
+        with warnings.catch_warnings(), zipfile.ZipFile(source,"w") as archive:
+            warnings.simplefilter("ignore", UserWarning)
+            archive.writestr("same", b"first")
+            archive.writestr("same", b"later")
+        rows=[v for t,v in run(root, Path(work)/"unused",dict(op="list",inputs=1)) if t=="E"]
+        assert len(rows)==2
+        assert all(r["crc32"] is None and r["compressed"] is None for r in rows), rows
+
+
+if __name__=="__main__":
+    test_duplicate_display_metadata_is_never_borrowed()
+    print("Duplicate ZIP names do not borrow metadata PASS")

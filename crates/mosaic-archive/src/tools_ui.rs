@@ -1,6 +1,7 @@
 //! Native tools for explicit member previews and bounded archive diagnostics.
 mod edit_document;
 mod forms;
+mod paging;
 mod preview;
 use crate::{backend, workflows as w};
 use gtk::{gdk, gio, glib, prelude::*};
@@ -179,6 +180,7 @@ pub fn show(
         "comment" => t("Комментарий к архиву", "Archive comment"),
         "info" => t("Информация об архиве", "Archive information"),
         "edit-document" => t("Редактирование файла", "Edit archived document"),
+        "paged" => t("Постраничный индекс", "Paged header index"),
         "preview" => t("Просмотр файла", "File preview"),
         "nested" => t("Вложенный архив", "Nested archive"),
         "find" | "search" => t("Поиск в архиве", "Find in archive"),
@@ -344,6 +346,7 @@ pub fn show(
                     .set_label(t("Выберите один файл.", "Select one file."))
             }
         }
+        "paged" => paging::form(&p, a),
         "edit-document" => {
             if let Some(m) = m {
                 edit_document::form(&p, a, m);

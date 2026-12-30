@@ -255,7 +255,14 @@ impl Staging {
     pub fn commit(self) -> io::Result<PathBuf> {
         self.commit_with(&AtomicBool::new(false))
     }
-    fn commit_with(mut self, cancel: &AtomicBool) -> io::Result<PathBuf> {
+    fn commit_with(self, cancel: &AtomicBool) -> io::Result<PathBuf> {
+        self.commit_resolving(cancel, &mut |p| Err(clash(p)))
+    }
+    fn commit_resolving(
+        mut self,
+        cancel: &AtomicBool,
+        resolve: &mut dyn FnMut(&Path) -> io::Result<Conflict>,
+    ) -> io::Result<PathBuf> {
         self.clock()?;
         check_cancel(cancel)?;
         if self.pending.is_some() {
@@ -292,7 +299,7 @@ impl Staging {
             Some(n) => self.parent.sub(n)?,
             None => self.parent.dup()?,
         };
-        self.publish_into(&target, cancel)?;
+        self.publish_into(&target, cancel, resolve)?;
         Ok(self
             .folder
             .map_or(self.directory.clone(), |n| self.directory.join(n)))
@@ -325,6 +332,25 @@ pub fn extract_detailed(
     password: Option<&str>,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(&ExtractProgress),
+) -> io::Result<PathBuf> {
+    extract_with_conflicts(
+        path,
+        destination,
+        options,
+        password,
+        cancel,
+        progress,
+        &mut |p| Err(clash(p)),
+    )
+}
+pub fn extract_with_conflicts(
+    path: &Path,
+    destination: &Path,
+    options: &ExtractOptions,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&ExtractProgress),
+    resolve: &mut dyn FnMut(&Path) -> io::Result<Conflict>,
 ) -> io::Result<PathBuf> {
     check_cancel(cancel)?;
     let mut stage = Staging::new(
@@ -439,6 +465,6 @@ pub fn extract_detailed(
             }
         }
         Err(e) => Err(e),
-        Ok(()) => stage.commit_with(cancel),
+        Ok(()) => stage.commit_resolving(cancel, resolve),
     }
 }

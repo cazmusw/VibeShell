@@ -22,7 +22,14 @@ def extra_zip(path):
             if not end or end[zipfile._ECD_ENTRIES_TOTAL]>MAX_ENTRIES or end[zipfile._ECD_SIZE]>32<<20:
                 return None
         with zipfile.ZipFile(path) as archive:
-            return {item.filename:item for item in archive.infolist()}
+            unique={};duplicate=set()
+            for item in archive.infolist():
+                key=item.filename
+                if key in duplicate:continue
+                if key in unique:
+                    del unique[key];duplicate.add(key)
+                else:unique[key]=item
+            return unique
     except (OSError,ValueError,RuntimeError,zipfile.BadZipFile,NotImplementedError):
         return None
 
@@ -30,7 +37,7 @@ def physical(e):
     if n.hardlink(e) is not None: return "hardlink"
     return {stat.S_IFREG:"file",stat.S_IFDIR:"directory",stat.S_IFLNK:"symlink"}.get(n.filetype(e),"special")
 
-def walk(path, password, selected, visit, emit, budget=MAX_STREAM, zip_extra=None):
+def walk(path, password, selected, visit, emit, budget=MAX_STREAM, zip_extra=None, entry_limit=MAX_ENTRIES, meta_limit=MAX_META):
     volumes=path if isinstance(path,list) else None
     if volumes:path=volumes[0]
     with open(path,"rb") as f: magic=f.read(8)
@@ -61,11 +68,11 @@ def walk(path, password, selected, visit, emit, budget=MAX_STREAM, zip_extra=Non
                 if n.format_id(a)&0xff0000==0x50000:zextra=zip_extra if zip_extra is not None else extra_zip(path)
             if status==1: break
             n.ok(status,a)
-            if number>=MAX_ENTRIES: raise n.Failure("entry-limit")
+            if number>=entry_limit: raise n.Failure("entry-limit")
             name=n.text(n.pathname(e))
             if not name or len(name.encode())>MAX_NAME: raise n.Failure("invalid-member-name")
             meta+=len(name.encode())+128
-            if meta>MAX_META: raise n.Failure("metadata-limit")
+            if meta>meta_limit: raise n.Failure("metadata-limit")
             kind=physical(e); size=n.field(e,"size")
             zi=zextra.get(name) if zextra is not None else None
             if zi and zi.file_size!=size: zi=None

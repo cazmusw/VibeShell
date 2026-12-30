@@ -104,6 +104,10 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                     "Select archive files, not the parent location",
                 ),
             ),
+            "paged" => (
+                named && !ix.is_some_and(|i| i.directory),
+                tr("Откройте архив", "Open an archive"),
+            ),
             "test" | "advanced" | "convert" | "compare" | "checksum" => (
                 archive,
                 tr("Сначала откройте архив", "Open an archive first"),
@@ -441,6 +445,7 @@ pub fn run(w: &Rc<Window>, id: &str) {
             w.table.selected().first().map(|r| r.path.clone().into()),
         ),
         "advanced" => tool(w, "find", None),
+        "paged" => tool(w, "paged", None),
         "benchmark" => mosaic_archive::tools_ui::benchmark(w.base()),
         "info" | "comment" | "convert" | "compare" => tool(w, id, None),
         "checksum" => tool(

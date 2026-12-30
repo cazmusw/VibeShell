@@ -56,6 +56,13 @@ def run(job,root="/inputs",dest="/output/archive"):
                 seven.walk(seven_parts(paths,tmp) if multi else path,pw,job.get("selected"),op,emit,extended)
         else:
             reader.walk(paths if multi else path,pw,job.get("selected"),op!="list",output,zip_extra=info)
+    elif op=="index":
+        import paged
+        paged.build(paths,dest,pw,emit)
+    elif op=="index_page":
+        if len(paths)!=1 or pw:raise native.Failure("invalid-input")
+        import paged
+        paged.page(paths[0],job.get("cursor"),job.get("query"),job.get("limit"),emit)
     elif op=="create":
         opts=job["options"];comment=opts.get("comment")
         if comment is not None:

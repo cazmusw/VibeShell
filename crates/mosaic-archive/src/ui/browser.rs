@@ -627,7 +627,20 @@ impl Window {
                     }
                 }
                 Err(e) => {
-                    t.error.replace(e.to_string());
+                    let msg = e.to_string();
+                    let hint = if msg.contains("index exceeds") || msg.contains("resource limit") {
+                        tr(
+                            "Попробуйте «Команды → Большой архив по страницам…».",
+                            "Try Commands → Browse large archive by page…",
+                        )
+                    } else {
+                        ""
+                    };
+                    t.error.replace(if hint.is_empty() {
+                        msg
+                    } else {
+                        format!("{msg}. {hint}")
+                    });
                 }
             }
             if w.current().is_some_and(|c| Rc::ptr_eq(&c, &t)) {

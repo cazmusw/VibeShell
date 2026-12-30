@@ -217,3 +217,30 @@ fn fresh_mode_does_not_create_new_members_or_directories() {
     assert_eq!(fs::read(out.join("existing")).unwrap(), b"new");
     assert!(!out.join("missing").exists());
 }
+
+#[test]
+fn individual_conflicts_preflight_before_any_overwrite() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["a.txt", "b.txt"] {
+        fs::write(dir.path().join(name), b"old").unwrap();
+    }
+    let mut stage = basic(dir.path(), Conflict::Ask);
+    for name in ["a.txt", "b.txt"] {
+        put(&mut stage, name, b"new").unwrap();
+    }
+    let mut count = 0;
+    stage
+        .commit_resolving(&AtomicBool::new(false), &mut |p| {
+            count += 1;
+            assert_eq!(fs::read(dir.path().join("a.txt"))?, b"old");
+            Ok(if p == Path::new("a.txt") {
+                Conflict::Replace
+            } else {
+                Conflict::Skip
+            })
+        })
+        .unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"new");
+    assert_eq!(fs::read(dir.path().join("b.txt")).unwrap(), b"old");
+}
