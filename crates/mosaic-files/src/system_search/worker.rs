@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::{
     cell::RefCell,
     ffi::OsString,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     os::unix::ffi::OsStringExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -32,9 +32,8 @@ pub(super) struct Progress {
     pub found: u64,
     pub checked: u64,
     pub done: bool,
-    pub first: Option<String>,
 }
-#[derive(Clone, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 pub(super) struct Row {
     pub path: String,
     pub name: String,
@@ -85,7 +84,7 @@ impl Stop {
             let _ = proc.kill();
         }
     }
-    fn live(&self) -> bool {
+    pub(super) fn live(&self) -> bool {
         !self.cancelled.load(Ordering::Acquire)
     }
 }
@@ -223,23 +222,60 @@ pub(super) fn start(request: Request, reindex: bool) -> (Stop, Receiver<Event>) 
     }
     (stop, rx)
 }
-pub(super) fn page(session: &Path, number: u64, sort: &str) -> Result<Vec<Row>, String> {
-    let out = command()
-        .arg("page")
-        .arg("--")
-        .arg(session)
-        .arg(number.to_string())
-        .arg(sort)
+pub(super) enum ReadPage {
+    Page(u64, &'static str),
+    Preview,
+    Verify(Vec<String>),
+}
+pub(super) fn read(session: &Path, request: ReadPage, stop: &Stop) -> Result<Vec<Row>, String> {
+    let mut cmd = command();
+    match request {
+        ReadPage::Page(n, sort) => {
+            cmd.arg("page")
+                .arg("--")
+                .arg(session)
+                .arg(n.to_string())
+                .arg(sort);
+        }
+        ReadPage::Preview => {
+            cmd.arg("preview").arg("--").arg(session);
+        }
+        ReadPage::Verify(paths) => {
+            cmd.arg("verify").arg("--").arg(session).args(paths);
+        }
+    }
+    let mut guard = stop.child.lock().unwrap_or_else(|e| e.into_inner());
+    if !stop.live() {
+        return Err("cancelled".into());
+    }
+    let mut child = cmd
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| e.to_string())?;
-    if !out.status.success() {
+    let stdout = child.stdout.take().ok_or("missing stdout")?;
+    *guard = Some(child);
+    drop(guard);
+    let mut bytes = Vec::new();
+    let result = stdout.take(8_388_609).read_to_end(&mut bytes);
+    if result.is_err() || bytes.len() > 8_388_608 {
+        stop.cancel();
+    }
+    let proc = stop
+        .child
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .ok_or("missing child")?;
+    let out = proc.wait_with_output().map_err(|e| e.to_string())?;
+    if !stop.live() || !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr)
             .trim()
             .chars()
             .take(500)
             .collect());
     }
-    let page: Page = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let page: Page = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     Ok(page.rows)
 }

@@ -31,11 +31,14 @@ def database(session,create=False):
         db.execute("PRAGMA cache_size=-2048")
         db.execute("PRAGMA max_page_count=262144")
         db.executescript("""DROP TABLE IF EXISTS hits; DROP TABLE IF EXISTS state;
-            CREATE TABLE state(query TEXT);
+            CREATE TABLE state(query TEXT, roots TEXT);
             CREATE TABLE hits(path BLOB PRIMARY KEY,name TEXT,ext TEXT,mode INTEGER,
                size INTEGER,mtime INTEGER,rank INTEGER,dev TEXT,ino TEXT);
             CREATE INDEX rank_idx ON hits(rank,name);
-            CREATE INDEX name_idx ON hits(name);""")
+            CREATE INDEX name_idx ON hits(name);
+            CREATE INDEX size_idx ON hits(size DESC,name);
+            CREATE INDEX date_idx ON hits(mtime DESC,name);
+            CREATE INDEX type_idx ON hits(ext,name);""")
     else:
         db.execute("PRAGMA query_only=ON")
     return db
@@ -72,14 +75,14 @@ def scan(args):
     query = Query(args.query)
     os.nice(10)
     with contextlib.closing(database(args.session,True)) as db, contextlib.closing(Catalog(cache_home())) as cat:
-        db.execute("INSERT INTO state VALUES(?)",(args.query,))
+        db.execute("INSERT INTO state VALUES(?,?)",(args.query,json.dumps([r.hex() for r in roots])))
         db.commit()
         checked = found = 0
         last = time.monotonic()
         first = None
         def report(done):
             db.commit()
-            emit(dict(done=done,checked=checked,found=found,first=first))
+            emit(dict(done=done,checked=checked,found=found))
         report(False)
         def add(hit):
             nonlocal first,found,last
@@ -100,7 +103,7 @@ def scan(args):
                 for hit in cat.seed(root,query,policy,*options):add(hit)
                 if found:report(False)
             seed()
-            with Validator(policy) as valid:
+            with Validator(policy,roots=[root]) as valid:
                 for row in cat.reconcile(root,policy,recursive=args.scope!="folder",hidden=args.hidden,
                           system=args.system_files,force=args.reindex,one_mount=args.scope=="disk",waiting=seed):
                     checked += 1
@@ -111,22 +114,31 @@ def scan(args):
         report(True)
 
 def page(args):
-    if not 0 <= args.number <= 2**31//PAGE:
-        raise ValueError("page out of range")
     policy = Mounts()
     output = []
-    with contextlib.closing(database(args.session)) as db, Validator(policy,fresh=True) as valid:
-        query = Query(db.execute("SELECT query FROM state").fetchone()[0])
-        rows = db.execute("SELECT path,name,ext,mode,size,mtime,rank,dev,ino FROM hits ORDER BY "
-                          +SORTS[args.sort]+" LIMIT ? OFFSET ?",(PAGE,PAGE*args.number))
-        for path,name,ext,mode,size,mtime,_,dev,ino in rows:
-            row = (path,os.path.dirname(path),name,ext,mode,size,mtime,dev,ino)
-            hit = valid.match(row,query)
-            if hit is None: continue
-            _,_,_,mode,size,mtime,*_ = hit
-            output.append(dict(path=path.hex(),name=display(os.path.basename(path)),
-                kind=kind_of(mode,ext),size=size,modified=mtime//1_000_000_000,
-                disk=display(policy.mount(path) or b"")))
+    with contextlib.closing(database(args.session)) as db:
+        state=db.execute("SELECT query,roots FROM state").fetchone()
+        if state is None: raise ValueError("search has not started yet")
+        query=Query(state[0]); roots=[bytes.fromhex(r) for r in json.loads(state[1])]
+        select="SELECT path,name,ext,mode,size,mtime,rank,dev,ino FROM hits "
+        if args.action=="page":
+            if not 0<=args.number<=2**31//PAGE:raise ValueError("page out of range")
+            rows=db.execute(select+"ORDER BY "+SORTS[args.sort]+" LIMIT ? OFFSET ?",(PAGE,PAGE*args.number))
+        elif args.action=="preview":
+            rows=db.execute(select+"ORDER BY rank,name,path LIMIT ?",(PAGE,))
+        else:
+            if len(args.paths)>PAGE:raise ValueError("too many selections")
+            rows=(row for h in args.paths for row in db.execute(select+"WHERE path=?",(bytes.fromhex(h),)))
+        with Validator(policy,fresh=True,roots=roots) as valid:
+            for path,name,ext,mode,size,mtime,_,dev,ino in rows:
+                row=(path,os.path.dirname(path),name,ext,mode,size,mtime,dev,ino)
+                hit=valid.match(row,query)
+                if hit is None:continue
+                _,_,_,mode,size,mtime,*_=hit
+                output.append(dict(path=path.hex(),name=display(os.path.basename(path)),
+                    kind=kind_of(mode,ext),size=size,modified=mtime//1_000_000_000,
+                    disk=display(policy.mount(path) or b"")))
+                if args.action=="preview":break
     emit({"rows":output})
 
 def main():
@@ -149,6 +161,8 @@ def main():
     p.add_argument("session")
     p.add_argument("number",type=int)
     p.add_argument("sort",choices=SORTS)
+    preview=sub.add_parser("preview");preview.add_argument("session")
+    verify=sub.add_parser("verify");verify.add_argument("session");verify.add_argument("paths",nargs="+")
     args = parser.parse_args()
     if args.action == "watch":
         from watcher import maintain

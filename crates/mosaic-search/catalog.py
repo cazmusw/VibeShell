@@ -130,7 +130,7 @@ class Catalog:
                     (path != root and os.path.basename(path) in (b".cache",b"node_modules",b"target",b".git")))) or under(path,os.fsencode(self.home)):
                     self.db.commit()
                     continue
-                try: fd = mounts.readable_dir(path)
+                try: fd = mounts.readable_dir(path,root)
                 except OSError:
                     self.db.commit()
                     continue
@@ -190,7 +190,7 @@ class Catalog:
             where+=" AND path>=? AND path<?";args.extend((prefix,prefix[:-1]+b"0"))
         else:where+=" AND parent=?";args.append(root)
         sql="SELECT path,parent,folded,ext,mode,size,mtime,dev,ino FROM items WHERE "+where+" LIMIT 256"
-        with Validator(mounts) as valid:
+        with Validator(mounts,roots=[root]) as valid:
             for row in self.db.execute(sql,args):
                 path=row[0]
                 if not hidden and hidden_path(path,root):continue
@@ -209,7 +209,7 @@ class Catalog:
         if query.ext is not None:
             sql += " AND ext=?"
             args.append(query.ext)
-        with Validator(mounts) as validator:
+        with Validator(mounts,roots=[root]) as validator:
             for row in self.db.execute(sql+" ORDER BY path",args):
                 if not hidden and hidden_path(row[0],root): continue
                 if (hit := validator.match(row,query)) is not None:
@@ -217,9 +217,10 @@ class Catalog:
 
 class Validator:
     """Open parents through the current mount policy; never publish from a stale row."""
-    def __init__(self,mounts,fresh=False):
+    def __init__(self,mounts,fresh=False,roots=None):
         self.mounts = mounts
         self.fresh = fresh
+        self.roots = roots
         self.parent,self.fd = None,None
     def __enter__(self): return self
     def __exit__(self,*_):
@@ -232,12 +233,14 @@ class Validator:
         if query.names and not any(c in query.names[0] for c in "*?[") and query.names[0] not in full:
             return None
         if query.ext is not None and ext != query.ext: return None
+        scope=next((r for r in (self.roots or ()) if under(path,r)),None)
+        if self.roots is not None and scope is None: return None
         if not self.mounts.allowed(path): return None
         try:
             if self.fresh or self.parent != parent:
                 self.__exit__()
                 self.parent = None
-                self.fd = self.mounts.readable_dir(parent)
+                self.fd = self.mounts.readable_dir(parent,scope)
                 self.parent = parent
             if self.fd is None: return None
             if not os.access(b".",os.R_OK|os.X_OK,dir_fd=self.fd,effective_ids=True): return None

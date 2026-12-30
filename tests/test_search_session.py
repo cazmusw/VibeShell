@@ -38,6 +38,22 @@ class Sessions(unittest.TestCase):
         (self.tree/"Hit-0400").unlink()
         self.assertFalse(any(bytes.fromhex(r["path"]).endswith(b"Hit-0400")
                      for r in self.run_service("page",self.session,2,"name")[0]["rows"]))
+    def test_stale_preview_and_access_through_exec_only_ancestor(self):
+        middle=self.tree/"outer"
+        inner=middle/"inner";inner.mkdir(parents=True)
+        target=inner/"needle";target.touch()
+        reports=self.run_service("scan",self.session,"recursive",self.tree,"needle")
+        self.assertNotIn("first",reports[-1],"progress must never expose an unvalidated path")
+        before=self.run_service("preview",self.session)[0]["rows"]
+        self.assertEqual(len(before),1)
+        middle.chmod(0o111)
+        try:
+            self.assertEqual(self.run_service("preview",self.session)[0]["rows"],[])
+            self.assertEqual(self.run_service("verify",self.session,before[0]["path"])[0]["rows"],[])
+            self.assertEqual(self.run_service("page",self.session,0,"name")[0]["rows"],[])
+        finally: middle.chmod(0o700)
+        target.unlink()
+        self.assertEqual(self.run_service("preview",self.session)[0]["rows"],[])
     def test_parallel_tabs_and_hidden_scope(self):
         nested = self.tree / "A"
         nested.mkdir()

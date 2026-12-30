@@ -57,7 +57,7 @@ class Mounts:
         if any(under(path, p) for p in PSEUDO):
             return False
         return self.by_path.get(self.mount(path)) in LOCAL
-    def readable_dir(self, path):
+    def readable_dir(self, path,scope=None):
         # Linux O_PATH does not activate a dormant automount. Check the descriptor's
         # actual mount before converting it into a readable directory handle.
         path = norm(path)
@@ -78,6 +78,8 @@ class Mounts:
                 fd = nxt
                 if self.live:
                     self._check_fd(fd)
+                if scope is not None and under(prefix,scope) and not os.access(b".",os.R_OK|os.X_OK,dir_fd=fd,effective_ids=True):
+                    raise PermissionError("ancestor is not enumerable")
             if self.live:
                 self._check_fd(fd)
             return os.open("/proc/self/fd/%d" % fd, os.O_RDONLY | os.O_DIRECTORY)

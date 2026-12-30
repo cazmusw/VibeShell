@@ -1,7 +1,7 @@
 use super::{Live, label, tr, worker};
 use gtk::{gdk, gio, glib, pango, prelude::*};
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     path::PathBuf,
     rc::{Rc, Weak},
 };
@@ -22,6 +22,7 @@ pub(super) struct Window {
     page_label: gtk::Label,
     dirty: Cell<bool>,
     busy: Cell<bool>,
+    reading: RefCell<Option<worker::Stop>>,
 }
 fn button(text: &str) -> gtk::Button {
     gtk::Button::with_label(text)
@@ -207,6 +208,7 @@ impl Window {
             page_label,
             dirty: Cell::new(false),
             busy: Cell::new(false),
+            reading: Default::default(),
         });
         let weak = Rc::downgrade(&f);
         sort.connect_selected_notify(move |_| {
@@ -262,28 +264,34 @@ impl Window {
         view.connect_activate(move |_, n| {
             if let Some(f) = weak.upgrade()
                 && let Some(obj) = f.model.item(n).and_downcast::<glib::BoxedAnyObject>()
-                && let Some(p) = obj.borrow::<worker::Row>().file()
-                && let Some(l) = f.owner.upgrade()
             {
-                f.win.close();
-                (l.open)(&p);
+                f.act(
+                    vec![obj.borrow::<worker::Row>().path.clone()],
+                    |f, l, rows| {
+                        if let Some(p) = rows.first().and_then(worker::Row::file) {
+                            f.win.close();
+                            (l.open)(&p);
+                        }
+                    },
+                );
             }
         });
         let weak = Rc::downgrade(&f);
         reveal.connect_clicked(move |_| {
-            if let Some(f) = weak.upgrade()
-                && let Some(p) = f.selection_paths().into_iter().next()
-                && let Some(l) = f.owner.upgrade()
-            {
-                f.win.close();
-                (l.reveal)(&p);
+            if let Some(f) = weak.upgrade() {
+                f.act(f.ids(), |f, l, rows| {
+                    if let Some(p) = rows.first().and_then(worker::Row::file) {
+                        f.win.close();
+                        (l.reveal)(&p);
+                    }
+                });
             }
         });
         let weak = Rc::downgrade(&f);
         copy.connect_clicked(move |_| {
             if let Some(f) = weak.upgrade() {
-                let paths = f.selection_paths();
-                if !paths.is_empty() {
+                f.act(f.ids(), |f, _, rows| {
+                    let paths: Vec<_> = rows.iter().filter_map(worker::Row::file).collect();
                     f.win.clipboard().set_text(
                         &paths
                             .iter()
@@ -291,32 +299,73 @@ impl Window {
                             .collect::<Vec<_>>()
                             .join("\n"),
                     );
-                }
+                });
             }
         });
         let weak = Rc::downgrade(&f);
         props.connect_clicked(move |_| {
-            if let Some(f) = weak.upgrade()
-                && let Some(row) = selected(&f.selection).first()
-                && let Some(path) = row.file()
-            {
-                crate::properties::show(
-                    &f.win,
-                    &gio::File::for_path(path),
-                    &row.name,
-                    &describe(row),
-                );
+            if let Some(f) = weak.upgrade() {
+                f.act(f.ids(), |f, _, rows| {
+                    if let Some(row) = rows.first()
+                        && let Some(p) = row.file()
+                    {
+                        crate::properties::show(
+                            &f.win,
+                            &gio::File::for_path(p),
+                            &row.name,
+                            &describe(row),
+                        );
+                    }
+                });
             }
         });
+        let drag = gtk::GestureDrag::new();
+        let started = Rc::new(Cell::new(false));
+        let reset = started.clone();
+        drag.connect_drag_begin(move |_, _, _| reset.set(false));
         let weak = Rc::downgrade(&f);
-        mosaic_files::file_drag::source(&view, move || {
-            weak.upgrade().map_or_else(Vec::new, |f| {
-                f.selection_paths()
+        drag.connect_drag_update(move |g, dx, dy| {
+            let (Some(f), Some(w)) = (weak.upgrade(), g.widget()) else {
+                return;
+            };
+            if started.get() || !w.drag_check_threshold(0, 0, dx.round() as i32, dy.round() as i32)
+            {
+                return;
+            }
+            started.set(true);
+            let drag = g.downgrade();
+            f.act(f.ids(), move |_, _, rows| {
+                let Some(g) = drag.upgrade() else {
+                    return;
+                };
+                if !g.is_active() {
+                    return;
+                }
+                let (Some(surface), Some(device)) = (
+                    g.widget()
+                        .and_then(|w| w.native())
+                        .and_then(|n| n.surface()),
+                    g.device(),
+                ) else {
+                    return;
+                };
+                let files: Vec<_> = rows
                     .iter()
+                    .filter_map(worker::Row::file)
                     .map(gio::File::for_path)
-                    .collect()
-            })
+                    .collect();
+                let offer =
+                    gdk::ContentProvider::for_value(&gdk::FileList::from_array(&files).to_value());
+                if let Some(d) =
+                    gdk::Drag::begin(&surface, &device, &offer, gdk::DragAction::COPY, dx, dy)
+                {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    d.connect_cancel(|drag, _| drag.drop_done(false));
+                    d.connect_dnd_finished(|drag| drag.drop_done(true));
+                }
+            });
         });
+        view.add_controller(drag);
         // Context menu mirrors keyboard-focusable toolbar actions.
         let menu = gtk::Popover::new();
         let options = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -381,6 +430,29 @@ impl Window {
         });
         f
     }
+    fn ids(&self) -> Vec<String> {
+        selected(&self.selection)
+            .into_iter()
+            .map(|r| r.path)
+            .collect()
+    }
+    fn act(
+        self: &Rc<Self>,
+        ids: Vec<String>,
+        action: impl FnOnce(&Self, &Rc<Live>, Vec<worker::Row>) + 'static,
+    ) {
+        let Some(l) = self.owner.upgrade() else {
+            return;
+        };
+        let weak = Rc::downgrade(self);
+        l.validate(ids, move |l, rows| {
+            if let Some(f) = weak.upgrade()
+                && f.win.is_visible()
+            {
+                action(&f, l, rows);
+            }
+        });
+    }
     fn selection_paths(&self) -> Vec<PathBuf> {
         selected(&self.selection)
             .iter()
@@ -417,30 +489,48 @@ impl Window {
         let n = self.page.get();
         let sort_id = self.sort.selected();
         let sort = SORTS.get(sort_id as usize).copied().unwrap_or("relevance");
+        let stop = worker::Stop::default();
+        *self.reading.borrow_mut() = Some(stop.clone());
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let result = gio::spawn_blocking(move || worker::page(dir.path(), n, sort)).await;
+            let result = gio::spawn_blocking(move || {
+                worker::read(dir.path(), worker::ReadPage::Page(n, sort), &stop)
+            })
+            .await;
             let Some(f) = weak.upgrade() else {
                 return;
             };
+            f.reading.borrow_mut().take();
             f.busy.set(false);
             if f.page.get() == n && f.sort.selected() == sort_id {
                 match result {
                     Ok(Ok(rows)) => {
-                        let was = f.selection_paths();
-                        let objects: Vec<_> = rows
-                            .iter()
-                            .cloned()
-                            .map(glib::BoxedAnyObject::new)
-                            .collect();
-                        f.model.splice(0, f.model.n_items(), &objects);
-                        for (i, row) in rows.iter().enumerate() {
-                            if row.file().is_some_and(|p| was.contains(&p)) {
-                                f.selection.select_item(i as u32, false);
+                        let same = rows.len() == f.model.n_items() as usize
+                            && rows.iter().enumerate().all(|(i, r)| {
+                                f.model
+                                    .item(i as u32)
+                                    .and_downcast::<glib::BoxedAnyObject>()
+                                    .is_some_and(|o| *o.borrow::<worker::Row>() == *r)
+                            });
+                        if !same {
+                            let was = f.selection_paths();
+                            let objects: Vec<_> = rows
+                                .iter()
+                                .cloned()
+                                .map(glib::BoxedAnyObject::new)
+                                .collect();
+                            f.model.splice(0, f.model.n_items(), &objects);
+                            for (i, row) in rows.iter().enumerate() {
+                                if row.file().is_some_and(|p| was.contains(&p)) {
+                                    f.selection.select_item(i as u32, false);
+                                }
                             }
                         }
                     }
-                    Ok(Err(err)) => f.status.set_text(&err),
+                    Ok(Err(err)) => {
+                        f.model.remove_all();
+                        f.status.set_text(&err)
+                    }
                     Err(_) => f
                         .status
                         .set_text(label("Ошибка чтения страницы", "Page read failed")),
@@ -450,5 +540,13 @@ impl Window {
                 f.load();
             }
         });
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        if let Some(stop) = self.reading.get_mut().take() {
+            stop.cancel();
+        }
     }
 }

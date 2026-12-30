@@ -37,7 +37,9 @@ struct Live {
     generation: Cell<u64>,
     stop: RefCell<Option<worker::Stop>>,
     session: RefCell<Option<Arc<TempDir>>>,
-    first: RefCell<Option<PathBuf>>,
+    first: RefCell<Option<worker::Row>>,
+    checking: RefCell<Option<worker::Stop>>,
+    action: RefCell<Option<worker::Stop>>,
     found: Cell<u64>,
     checked: Cell<u64>,
     status: RefCell<String>,
@@ -46,6 +48,11 @@ struct Live {
 }
 impl Drop for Live {
     fn drop(&mut self) {
+        for slot in [&mut self.action, &mut self.checking] {
+            if let Some(s) = slot.get_mut().take() {
+                s.cancel();
+            }
+        }
         if let Some(stop) = self.stop.get_mut().take() {
             stop.cancel();
         }
@@ -104,6 +111,8 @@ pub(super) fn install(
         stop: Default::default(),
         session: Default::default(),
         first: Default::default(),
+        checking: Default::default(),
+        action: Default::default(),
         found: Default::default(),
         checked: Default::default(),
         status: Default::default(),
@@ -114,8 +123,12 @@ pub(super) fn install(
     preview.connect_clicked(move |_| {
         if let Some(l) = target.upgrade() {
             let hit = l.first.borrow().clone();
-            if let Some(p) = hit {
-                (l.reveal)(&p);
+            if let Some(row) = hit {
+                l.validate(vec![row.path], |l, rows| {
+                    if let Some(p) = rows.first().and_then(worker::Row::file) {
+                        (l.reveal)(&p);
+                    }
+                });
             }
         }
     });
@@ -172,6 +185,19 @@ pub(super) fn install(
             l.scope.set_selected(1);
         });
     });
+    let weak = Rc::downgrade(&live);
+    glib::timeout_add_seconds_local(3, move || {
+        let Some(l) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if l.strip.is_mapped() && l.found.get() > 0 {
+            l.preview_now();
+            if let Some(f) = l.full.borrow().as_ref() {
+                f.load();
+            }
+        }
+        glib::ControlFlow::Continue
+    });
     // Do not cancel when a notebook page is unmapped: that is an ordinary tab switch.
     let target = Rc::downgrade(&live);
     parent.connect_destroy(move |_| {
@@ -185,6 +211,11 @@ impl Live {
         self.generation.set(self.generation.get().wrapping_add(1));
         if let Some(stop) = self.stop.borrow_mut().take() {
             stop.cancel();
+        }
+        for slot in [&self.action, &self.checking] {
+            if let Some(s) = slot.borrow_mut().take() {
+                s.cancel();
+            }
         }
         let full = self.full.borrow_mut().take();
         if let Some(f) = full {
@@ -242,7 +273,9 @@ impl Live {
                     worker::Event::Progress(p) => {
                         l.found.set(p.found);
                         l.checked.set(p.checked);
-                        *l.first.borrow_mut() = p.first.as_deref().and_then(worker::decode);
+                        if p.found > 0 && (p.done || l.first.borrow().is_none()) {
+                            l.preview_now();
+                        }
                         if p.done {
                             *l.status.borrow_mut() = tr("Поиск завершён").into();
                             l.stop.borrow_mut().take();
@@ -264,6 +297,74 @@ impl Live {
             }
         });
     }
+    fn preview_now(self: &Rc<Self>) {
+        let Some(dir) = self.session.borrow().clone() else {
+            return;
+        };
+        if self.checking.borrow().is_some() {
+            return;
+        }
+        let stop = worker::Stop::default();
+        *self.checking.borrow_mut() = Some(stop.clone());
+        let target = Rc::downgrade(self);
+        let generation = self.generation.get();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                worker::read(dir.path(), worker::ReadPage::Preview, &stop)
+            })
+            .await;
+            if let Some(l) = target.upgrade()
+                && l.generation.get() == generation
+            {
+                l.checking.borrow_mut().take();
+                *l.first.borrow_mut() = result
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|v| v.into_iter().next());
+                l.render();
+            }
+        });
+    }
+    fn validate(
+        self: &Rc<Self>,
+        paths: Vec<String>,
+        action: impl FnOnce(&Rc<Self>, Vec<worker::Row>) + 'static,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let Some(dir) = self.session.borrow().clone() else {
+            return;
+        };
+        let stop = worker::Stop::default();
+        if let Some(old) = self.action.replace(Some(stop.clone())) {
+            old.cancel();
+        }
+        let target = Rc::downgrade(self);
+        let generation = self.generation.get();
+        glib::spawn_future_local(async move {
+            let token = stop.clone();
+            let result = gio::spawn_blocking(move || {
+                worker::read(dir.path(), worker::ReadPage::Verify(paths), &token)
+            })
+            .await;
+            if let Some(l) = target.upgrade()
+                && l.generation.get() == generation
+                && stop.live()
+            {
+                l.action.borrow_mut().take();
+                if let Ok(Ok(rows)) = result
+                    && !rows.is_empty()
+                {
+                    action(&l, rows);
+                } else {
+                    l.first.borrow_mut().take();
+                    l.render();
+                    l.preview_now();
+                }
+            }
+        });
+    }
     fn render(&self) {
         self.summary.set_label(&format!(
             "{}: {}",
@@ -278,7 +379,7 @@ impl Live {
             label("Проверено", "Checked"),
             self.checked.get()
         );
-        let path = self.first.borrow();
+        let path = self.first.borrow().as_ref().and_then(worker::Row::file);
         self.preview.set_sensitive(path.is_some());
         let text = path
             .as_deref()
