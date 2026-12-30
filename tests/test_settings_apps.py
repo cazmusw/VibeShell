@@ -55,6 +55,29 @@ class AppLogic(unittest.TestCase):
         with self.assertRaises(ValueError):
             apps.update_pin(current, "../labwc", {"x":1})
 
+    def test_snapshot_with_unavailable_xattr_listing_requires_named_acl_proof(self):
+        import errno
+        with tempfile.TemporaryDirectory() as t:
+            root=Path(t)/"fixture"; root.mkdir()
+            for f in ("flake.nix","flake.lock","private-untracked"):
+                (root/f).write_text("{}")
+            subprocess.run(["git","init","-q"],cwd=root,check=True)
+            subprocess.run(["git","add","flake.nix","flake.lock"],cwd=root,check=True)
+            subprocess.run(["git","-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-qm","fixture"],cwd=root,check=True)
+            guard=apps.source_guard(apps.GUARD)
+            with patch.object(guard["os"],"listxattr",side_effect=OSError(errno.EOPNOTSUPP,"listing unavailable")):
+                staged=Path(t)/"allowed"
+                with patch.object(guard["os"],"getxattr",side_effect=OSError(errno.ENODATA,"ACL absent")):
+                    apps.copy_sources(root,staged)
+                    self.assertEqual((staged/"flake.nix").read_bytes(),b"{}")
+                    self.assertFalse((staged/"private-untracked").exists())
+                for error in (errno.EOPNOTSUPP,errno.EIO,errno.EPERM):
+                    rejected=Path(t)/f"rejected-{error}"
+                    with patch.object(guard["os"],"getxattr",side_effect=OSError(error,"ACL unknown")), \
+                            self.assertRaises((ValueError,OSError)):
+                        apps.copy_sources(root,rejected)
+                    self.assertFalse(rejected.exists())
+
     def test_snapshot_rejects_symlink_and_never_copies_untracked(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)/"fixture"; root.mkdir()

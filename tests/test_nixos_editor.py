@@ -468,6 +468,49 @@ class Editor(unittest.TestCase):
                 self.call("list")
         finally: parent.chmod(0o700)
 
+    def test_read_only_acl_fallback_when_named_attribute_is_absent(self):
+        import errno
+        from unittest.mock import patch
+        with patch.object(self.m.os, "listxattr", side_effect=OSError(errno.EOPNOTSUPP, "fixture listing unavailable")), \
+                patch.object(self.m.os, "getxattr", side_effect=OSError(errno.ENODATA,"fixture ACL absent")) as acl:
+            self.assertEqual(self.call("read",path=self.path)["text"],self.old)
+            checkout=self.m.Checkout(str(self.root),self.runner)
+            try:
+                self.assertEqual(checkout.capture()[self.path][0],self.old.encode())
+            finally:
+                os.close(checkout.fd)
+            self.assertTrue(acl.call_args_list)
+            for args,_ in acl.call_args_list:
+                self.assertIsInstance(args[0],int)
+                self.assertEqual(args[1],"system.posix_acl_access")
+
+    def test_acl_fallback_never_ignores_present_or_unknown_acl(self):
+        import errno
+        from unittest.mock import patch
+        for error in (None, errno.EOPNOTSUPP, errno.EACCES, errno.EIO, errno.EPERM, errno.ENOSYS):
+            kwargs={"return_value":b"fixture ACL"} if error is None else {"side_effect":OSError(error,"fixture unknown ACL")}
+            with self.subTest(error=error), patch.object(self.m.os,"listxattr",side_effect=OSError(errno.EOPNOTSUPP,"fixture unavailable")), \
+                    patch.object(self.m.os,"getxattr",**kwargs):
+                with self.assertRaises((ValueError,OSError)):
+                    self.call("read",path=self.path)
+        with patch.object(self.m.os,"listxattr",side_effect=OSError(errno.EIO,"listing I/O failure")), \
+                patch.object(self.m.os,"getxattr",side_effect=OSError(errno.ENODATA,"ACL absent")) as acl:
+            with self.assertRaises(OSError):
+                self.call("read",path=self.path)
+            acl.assert_not_called()
+        self.assertEqual(self.read(self.path),self.old)
+
+    def test_unavailable_xattr_listing_does_not_authorize_replacement(self):
+        import errno
+        from unittest.mock import patch
+        plan=self.confirmed()
+        with patch.object(self.m.os,"listxattr",side_effect=OSError(errno.EOPNOTSUPP,"fixture listing unavailable")), \
+                patch.object(self.m.os,"getxattr",side_effect=OSError(errno.ENODATA,"ACL absent")):
+            with self.assertRaises((ValueError,OSError)):
+                self.call("apply",**plan)
+            self.assertEqual(self.read(self.path),self.old)
+            self.assertEqual(self.switches,0)
+
     def test_source_metadata_not_silently_discarded(self):
         f=self.root/self.path
         try: os.setxattr(f,"user.mosaic-fixture",b"preserve")
