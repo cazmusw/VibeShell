@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""On-demand Mosaic search worker. Fixed JSON protocol, never starts with privileges."""
+import argparse
+import contextlib
+import json
+import os
+import sqlite3
+import sys
+import time
+from pathlib import Path
+from catalog import Catalog,Validator,owned_file,private
+from policy import Mounts,norm
+from query import Query,display,kind_of
+
+PAGE = 200
+SORTS = {"relevance":"rank,name,path", "name":"name,path", "size":"size DESC,name,path",
+         "date":"mtime DESC,name,path","type":"ext,name,path","location":"path"}
+def emit(obj):
+    print(json.dumps(obj,ensure_ascii=True,separators=(",",":")),flush=True)
+
+def database(session,create=False):
+    path = private(session) / "results.sqlite"
+    if create:
+        owned_file(path)
+    elif not path.is_file():
+        raise FileNotFoundError("no query session")
+    db = sqlite3.connect(path,timeout=5)
+    if create:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA synchronous=NORMAL")
+        db.execute("PRAGMA cache_size=-2048")
+        db.execute("PRAGMA max_page_count=131072")
+        db.executescript("""DROP TABLE IF EXISTS hits; DROP TABLE IF EXISTS state;
+            CREATE TABLE state(query TEXT);
+            CREATE TABLE hits(path BLOB PRIMARY KEY,name TEXT,ext TEXT,mode INTEGER,
+               size INTEGER,mtime INTEGER,rank INTEGER,dev TEXT,ino TEXT);
+            CREATE INDEX rank_idx ON hits(rank,name,path);
+            CREATE INDEX name_idx ON hits(name,path);""")
+    else:
+        db.execute("PRAGMA query_only=ON")
+    return db
+
+def cache_home():
+    base = os.environ.get("XDG_CACHE_HOME")
+    if not base or not os.path.isabs(base):
+        base = os.path.expanduser("~/.cache")
+    return Path(base) / "mosaic" / "search"
+
+def roots_for(scope,directory,chosen,mounts):
+    start = norm(directory)
+    if scope in ("folder","recursive"): roots = [start]
+    elif scope == "home": roots = [norm(Path.home())]
+    elif scope == "disk":
+        disk = mounts.mount(start)
+        if disk is None: raise ValueError("unavailable disk")
+        roots = [disk]
+    elif scope == "system": roots = [b"/"]
+    else:
+        if not chosen: raise ValueError("no selected locations")
+        roots = [norm(p) for p in chosen]
+    result = []
+    for path in sorted(set(roots),key=len):
+        if not mounts.allowed(path): raise ValueError("unavailable or excluded mount")
+        if not any(path == r or path.startswith(r.rstrip(b"/")+b"/") for r in result):
+            result.append(path)
+    return result
+
+def scan(args):
+    # The catalog runs only as the interactive user; failures are visible.
+    policy = Mounts()
+    roots = roots_for(args.scope,args.root,args.location,policy)
+    query = Query(args.query)
+    os.nice(10)
+    with contextlib.closing(database(args.session,True)) as db, contextlib.closing(Catalog(cache_home())) as cat:
+        db.execute("INSERT INTO state VALUES(?)",(args.query,))
+        db.commit()
+        checked = found = 0
+        last = time.monotonic()
+        first = None
+        def report(done):
+            db.commit()
+            emit(dict(done=done,checked=checked,found=found,first=first))
+        report(False)
+        for root in roots:
+            with Validator(policy) as valid:
+                for row in cat.reconcile(root,policy,recursive=args.scope!="folder",hidden=args.hidden,
+                                         system=args.system_files,force=args.reindex):
+                    checked += 1
+                    if (hit := valid.match(row,query)) is not None:
+                        if db.execute("INSERT OR IGNORE INTO hits VALUES(?,?,?,?,?,?,?,?,?)",hit).rowcount:
+                            found += 1
+                            if found == 1: first = hit[0].hex()
+                    if (found == 1 and checked == 1) or (first and found == 1 and not getattr(args,"sent",False)) or time.monotonic()-last > .15:
+                        report(False)
+                        if first: args.sent = True
+                        last = time.monotonic()
+        report(True)
+
+def page(args):
+    if not 0 <= args.number <= 2**31//PAGE:
+        raise ValueError("page out of range")
+    policy = Mounts()
+    output = []
+    with contextlib.closing(database(args.session)) as db, Validator(policy) as valid:
+        query = Query(db.execute("SELECT query FROM state").fetchone()[0])
+        rows = db.execute("SELECT path,name,ext,mode,size,mtime,rank,dev,ino FROM hits ORDER BY "
+                          +SORTS[args.sort]+" LIMIT ? OFFSET ?",(PAGE,PAGE*args.number))
+        for path,name,ext,mode,size,mtime,_,dev,ino in rows:
+            row = (path,os.path.dirname(path),name,ext,mode,size,mtime,dev,ino)
+            hit = valid.match(row,query)
+            if hit is None: continue
+            _,_,_,mode,size,mtime,*_ = hit
+            output.append(dict(path=path.hex(),name=display(os.path.basename(path)),
+                kind=kind_of(mode,ext),size=size,modified=mtime//1_000_000_000,
+                disk=display(policy.mount(path) or b"")))
+    emit({"rows":output})
+
+def main():
+    if os.geteuid() == 0: raise PermissionError("Mosaic search refuses to run as root")
+    os.umask(0o077)
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="action",required=True)
+    s = sub.add_parser("scan")
+    s.add_argument("session")
+    s.add_argument("scope",choices=("folder","recursive","disk","home","system","selected"))
+    s.add_argument("root")
+    s.add_argument("query")
+    s.add_argument("--location",action="append",default=[])
+    for flag in ("hidden","system-files","reindex"): s.add_argument("--"+flag,action="store_true")
+    p = sub.add_parser("page")
+    p.add_argument("session")
+    p.add_argument("number",type=int)
+    p.add_argument("sort",choices=SORTS)
+    args = parser.parse_args()
+    (scan if args.action == "scan" else page)(args)
+
+if __name__ == "__main__":
+    try: main()
+    except (OSError,ValueError,sqlite3.Error) as exc:
+        # Never tell the UI that a denied/failed scan completed successfully.
+        print(str(exc),file=sys.stderr)
+        sys.exit(2)
