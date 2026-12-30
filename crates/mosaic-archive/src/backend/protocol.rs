@@ -38,6 +38,8 @@ fn backend_error(v: &[u8]) -> io::Error {
             "Unsupported archive option"
         }
         b"empty-selection" => "No members match the selected filters",
+        b"rar-unavailable" => "Optional official RARLAB writer not configured",
+        b"rar-operation-failed" => "Official RAR writer failed; no output published",
         b"missing-volume" => "One or more archive volumes are missing",
         _ => "Archive is incomplete, damaged or unsupported",
     };

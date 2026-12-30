@@ -45,6 +45,7 @@ impl Dialogs {
         inputs: Vec<PathBuf>,
         initial: &str,
     ) {
+        let share_after = initial == "share";
         let preferences = self.prefs.borrow().clone();
         let edit = initial
             .strip_prefix("profile:")
@@ -61,7 +62,7 @@ impl Dialogs {
                 saved.volume_bytes = Some(64 * 1024 * 1024);
                 "7z"
             }
-            "wizard:transfer" => {
+            "share" | "wizard:transfer" => {
                 saved.intent = "transfer".into();
                 "zip"
             }
@@ -88,6 +89,18 @@ impl Dialogs {
         let comment_page = page(&tabs, t("Комментарий", "Comment"));
         let time_page = page(&tabs, t("Время", "Time"));
         let selection = super::selection::SelectionForm::new(&files, &time_page);
+        let recovery = gtk::SpinButton::with_range(0., 10., 1.);
+        field(
+            &advanced_page,
+            t(
+                "RAR: запись восстановления, % (0: нет)",
+                "RAR recovery record, % (0: off)",
+            ),
+            &recovery,
+        );
+        if !backend::rar_writer_enabled() {
+            advanced_page.append(&note(t("RAR/RAR5 можно читать. Для создания нужен отдельно подключённый официальный RARLAB CLI; он не входит в Mosaic.", "RAR/RAR5 can be read. Creation requires a separately configured official RARLAB CLI; Mosaic does not bundle it.")));
+        }
         let general = group(&general_page, t("Имя и формат", "Name and format"));
         let compression = group(&general_page, t("Сжатие", "Compression"));
         let extra = group(
@@ -168,6 +181,7 @@ impl Dialogs {
             t("Отдельный архив на каждую папку", "One archive per folder"),
         ]);
         field(&profiles_box, t("Группировка", "Grouping"), &mode);
+        mode.set_sensitive(!share_after);
         if initial == "batch" {
             mode.set_selected(1);
         }
@@ -241,8 +255,7 @@ impl Dialogs {
             &thread,
         );
         thread.set_value(saved.threads.unwrap_or(0) as f64);
-        let solid =
-            gtk::CheckButton::with_label(t("Непрерывное сжатие 7z", "Solid 7z compression"));
+        let solid = gtk::CheckButton::with_label(t("Непрерывное сжатие", "Solid compression"));
         solid.set_active(saved.solid.unwrap_or(true));
         options.append(&solid);
         let verify = gtk::CheckButton::with_label(t(
@@ -426,6 +439,7 @@ impl Dialogs {
             let th = thread.clone();
             let cm = comment.clone();
             let verify = verify.clone();
+            let rr = recovery.clone();
             let b = bind.clone();
             Rc::new(move || {
                 let id = choice(&f);
@@ -435,12 +449,14 @@ impl Dialogs {
                 m.set_model(Some(&gtk::StringList::new(&opts)));
                 m.set_selected(0);
                 m.set_sensitive(!opts.is_empty());
-                v.set_sensitive(cap.volumes);
-                u.set_sensitive(cap.volumes);
+                v.set_sensitive(cap.volumes && !share_after);
+                u.set_sensitive(cap.volumes && !share_after);
                 e.set_sensitive(cap.encrypt);
                 nm.set_sensitive(cap.encrypt_names && e.is_active());
-                so.set_sensitive(id == "7z" && cap.encrypt_names);
-                th.set_sensitive(id == "7z" && cap.encrypt_names);
+                so.set_sensitive((id == "7z" && cap.encrypt_names) || id == "rar");
+                th.set_sensitive(so.is_sensitive());
+                th.set_range(0., if id == "rar" { 64. } else { 128. });
+                rr.set_sensitive(id == "rar");
                 cm.set_sensitive(backend::supports_comment(fmt));
                 verify.set_sensitive(!cap.volumes || v.value_as_int() == 0);
                 b();
@@ -762,6 +778,7 @@ impl Dialogs {
                     return Err(io::Error::other(t("Выберите существующую папку назначения.", "Choose an existing destination folder.")));
                 }
 
+                let recovery_percent = (recovery.is_sensitive() && recovery.value_as_int() > 0).then(|| recovery.value_as_int() as u8);
                 let selection = selection.get()?;
                 let preset = gather();
                 preset.validate()?;
@@ -846,6 +863,7 @@ impl Dialogs {
 
                             let opts = backend::CreateOptions {
                                 selection: selection.clone(),
+                                recovery_percent,
                                 format,
                                 method: method.clone(),
                                 level,
@@ -880,8 +898,10 @@ impl Dialogs {
                                     && let Ok(cat) = backend::inspect(&dst, secret.as_ref().map(|p| p.as_str()), &c.cancel) {
                                     c.compression_sizes(Some(cat.archive_size), cat.total_size);
                                 }
-                                if test_after {
-                                    backend::test(&dst, secret.as_ref().map(|p| p.as_str()), &c.cancel)?;
+                                if test_after || share_after {
+                                    let verified_path = if opts.volume_bytes.is_some() {dst.with_extension("7z.001")} else {dst.clone()};
+                                    backend::test(&verified_path, secret.as_ref().map(|p| p.as_str()), &c.cancel)?;
+                                    if share_after {super::share::ready(verified_path);}
                                 }
                                 Ok(())
                             });

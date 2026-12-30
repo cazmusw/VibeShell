@@ -54,6 +54,9 @@ class Progress:
 
 def create(paths,names,destination,options,pw,emit):
     kind=options["format"]
+    if kind=="rar":
+        import rar_writer
+        return rar_writer.create(paths,names,destination,options,pw,emit)
     if kind not in FORMAT_MAP:raise n.Failure("unsupported-format")
     if (kind=="seven_zip" and (pw or options.get("solid") is not None or options.get("threads") or options.get("dictionary_bytes") is not None)) or (kind=="zip" and options.get("method") in ("deflate64","lzma","bzip2","ppmd")):
         import seven

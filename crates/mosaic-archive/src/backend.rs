@@ -17,6 +17,7 @@ pub enum Format {
     #[default]
     Zip,
     SevenZip,
+    Rar,
     Tar,
     TarGz,
     TarXz,
@@ -37,6 +38,7 @@ pub struct MemberSelection {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CreateOptions {
     pub selection: MemberSelection,
+    pub recovery_percent: Option<u8>,
     pub format: Format,
     pub level: Option<u8>,
     pub method: Option<String>,
@@ -130,13 +132,16 @@ pub enum Change {
     },
 }
 /// Packaged engine summary. An individual member may expose fewer fields than its container.
-pub const FORMATS_AND_LICENSES: &str = "libarchive (BSD family): ZIP, 7z, TAR+gzip/bzip2/xz/zstd/lz4; read-only RAR/RAR5, CAB, CPIO, AR/DEB, ISO, LHA, XAR and supported compressed streams. JAR/APK are ZIP containers, never installed. Official 7-Zip (LGPL and BSD components; free Nix build without unRAR): 7z solid compression, encrypted headers, ARJ/WIM reading. Python ZIP (PSF): plain ZIP member editing. ZIP AES uses libarchive and its packaged cryptographic provider. No RAR writer or recovery-record reconstruction. Checksums are not signatures.";
+pub const FORMATS_AND_LICENSES: &str = "libarchive (BSD family): ZIP, 7z, TAR+gzip/bzip2/xz/zstd/lz4; read-only RAR/RAR5, CAB, CPIO, AR/DEB, ISO, LHA, XAR and supported compressed streams. JAR/APK are ZIP containers, never installed. Official 7-Zip (LGPL and BSD components; free Nix build without unRAR): 7z solid compression, encrypted headers, ARJ/WIM reading. Python ZIP (PSF): plain ZIP member editing. ZIP AES uses libarchive and its packaged cryptographic provider. RARLAB writing is optional: an explicitly configured official CLI can write and test single RAR5 files with optional solid mode and a recovery record. No proprietary executable is bundled. Checksums are not signatures.";
+pub fn rar_writer_enabled() -> bool {
+    option_env!("MOSAIC_ARCHIVE_RAR") == Some("1") && protocol::available()
+}
 pub fn capabilities(f: Format) -> Capabilities {
     let ready = protocol::available();
     let seven = option_env!("MOSAIC_ARCHIVE_SEVENZIP") == Some("1");
     Capabilities {
         read: ready,
-        create: ready,
+        create: ready && (f != Format::Rar || rar_writer_enabled()),
         update: ready && f == Format::Zip,
         encrypt: ready && (f == Format::Zip || (f == Format::SevenZip && seven)),
         encrypt_names: ready && seven && f == Format::SevenZip,
@@ -159,6 +164,7 @@ pub fn methods(f: Format) -> Vec<&'static str> {
         }
         Format::Zip => vec!["deflate", "store"],
         Format::SevenZip => vec!["lzma2", "lzma1", "deflate", "bzip2", "ppmd", "store"],
+        Format::Rar => vec!["rar", "store"],
         Format::Tar => vec!["store"],
         Format::TarGz => vec!["gzip"],
         Format::TarXz => vec!["xz"],
@@ -170,6 +176,8 @@ pub fn methods(f: Format) -> Vec<&'static str> {
 pub fn level_range(f: Format, method: Option<&str>) -> Option<(u8, u8)> {
     if f == Format::Tar || method == Some("store") {
         None
+    } else if f == Format::Rar {
+        Some((0, 5))
     } else if matches!(f, Format::TarBz2 | Format::TarLz4 | Format::TarZst) {
         Some((1, 9))
     } else {

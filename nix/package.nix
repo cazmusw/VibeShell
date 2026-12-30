@@ -1,4 +1,4 @@
-{ pkgs, lib, src, system, withFixtures ? true }:
+{ pkgs, lib, src, system, withFixtures ? true, rarPackage ? null }:
 let
   nixosEditor = import ./nixos-editor.nix { inherit pkgs; };
 in pkgs.rustPlatform.buildRustPackage {
@@ -26,13 +26,14 @@ in pkgs.rustPlatform.buildRustPackage {
   MOSAIC_WORKSHOP_BROWSER = "${import ./workshop-browser.nix { inherit pkgs; }}/bin/mosaic-workshop-browser";
   MOSAIC_WALLPAPER_LIVE = "${import ./wallpaper-live.nix { inherit pkgs; }}/bin/mosaic-wallpaper-live";
   MOSAIC_ARCHIVE_COMPONENTS = "libarchive ${(import ./archive-library.nix { inherit pkgs; }).version} (BSD); 7-Zip ${pkgs._7zz.version} (LGPL/BSD, free build); Python ${pkgs.python3.version} (PSF); Poppler ${pkgs.poppler-utils.version} (GPL); Info-ZIP ${pkgs.zip.version} (Info-ZIP); Bubblewrap ${pkgs.bubblewrap.version} (LGPL); BLAKE3 ${pkgs.b3sum.version} (CC0/Apache-2.0)";
+  MOSAIC_ARCHIVE_RAR = if rarPackage == null then "0" else "1";
   MOSAIC_ARCHIVE_SEVENZIP = "1";
   MOSAIC_ARCHIVE_SCHEMA_DIR = pkgs.runCommand "mosaic-archive-schemas" {} ''
     mkdir -p $out
     cp ${../assets/org.mosaic.Archive.Integration.gschema.xml} $out/org.mosaic.Archive.Integration.gschema.xml
     ${pkgs.glib.dev}/bin/glib-compile-schemas --strict $out
   '';
-  MOSAIC_ARCHIVE_WORKER = "${import ./archive-sandbox.nix { inherit pkgs; }}/bin/mosaic-archive-worker";
+  MOSAIC_ARCHIVE_WORKER = "${import ./archive-sandbox.nix { inherit pkgs rarPackage; }}/bin/mosaic-archive-worker";
   MOSAIC_ARCHIVE_CKSUM = "${pkgs.coreutils}/bin/cksum";
   MOSAIC_ARCHIVE_B3SUM = "${pkgs.b3sum}/bin/b3sum";
   MOSAIC_ARCHIVE_BENCHMARK = "${pkgs.writeShellScript "mosaic-archive-benchmark" ''

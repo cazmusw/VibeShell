@@ -327,12 +327,48 @@ impl Tab {
             sub.add_css_class("flat");
             let body = gtk::Box::new(gtk::Orientation::Vertical, 1);
             let one_file = single && item.as_ref().is_some_and(|(_, dir)| !dir);
-            for (label, route) in archives::CREATE.iter().chain(
-                archives::EXISTING
+            let count = self.selection.selection().size();
+            // Do not enumerate a very large selection synchronously just to open a menu.
+            let multi_archives = (2..=128).contains(&count)
+                && self
+                    .selected_files()
                     .iter()
-                    .filter(|(_, r)| single_archive || (one_file && r.is_empty())),
-            ) {
-                let button = gtk::Button::with_label(tr(label));
+                    .all(|f| f.path().is_some_and(|p| archives::suggested(&p)));
+            let is_zip = item
+                .as_ref()
+                .and_then(|(f, _)| f.path())
+                .is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")));
+            for (label, route) in archives::CREATE
+                .iter()
+                .filter(|(_, r)| {
+                    *r != "--create-rar" || option_env!("MOSAIC_ARCHIVE_RAR") == Some("1")
+                })
+                .chain(archives::EXISTING.iter().filter(|(_, r)| {
+                    (single_archive && (*r != "--repair" || is_zip))
+                        || (one_file && r.is_empty())
+                        || (multi_archives
+                            && matches!(*r, "--test" | "--extract-folder" | "--extract"))
+                }))
+            {
+                let name = match *route {
+                    "--extract-folder" if multi_archives => {
+                        tr("Извлечь каждый в отдельную папку…").to_string()
+                    }
+                    "--create-zip" | "--create-7z" | "--create-rar" if single => item
+                        .as_ref()
+                        .and_then(|(f, _)| f.basename())
+                        .map(|n| {
+                            format!(
+                                "{} {}.{}…",
+                                tr("Добавить в"),
+                                n.to_string_lossy(),
+                                route.trim_start_matches("--create-")
+                            )
+                        })
+                        .unwrap_or_else(|| tr(label).to_string()),
+                    _ => tr(label).to_string(),
+                };
+                let button = gtk::Button::with_label(&name);
                 button.add_css_class("flat");
                 let weak = Rc::downgrade(self);
                 button.connect_clicked(move |_| {

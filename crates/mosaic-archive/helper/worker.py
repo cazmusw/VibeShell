@@ -71,6 +71,9 @@ def run(job,root="/inputs",dest="/output/archive"):
             if len(paths)!=1:raise native.Failure("invalid-input")
             zip_comment.copy_edit(paths[0],dest,change.get("comment"),emit)
         else:zip_edit.update(paths[0],dest,paths[1:],job["names"],change,emit)
+        # Never signal readiness to replace an original until the separate product
+        # has been reopened and the decoder has consumed and verified all data.
+        reader.walk(dest,None,None,True,lambda _tag,_data:None)
     else:raise native.Failure("invalid-request")
     emit("Z",b"")
 if __name__=="__main__":

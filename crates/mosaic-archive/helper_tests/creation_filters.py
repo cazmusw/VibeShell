@@ -32,3 +32,27 @@ def test_filters():
 if __name__ == "__main__":
     test_filters()
     print("Creation selection roundtrip PASS")
+
+def test_update_verifies_staged_archive():
+    import native
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work) / "in"; root.mkdir()
+        original = root / "0"
+        with zipfile.ZipFile(original, "w", compression=zipfile.ZIP_STORED) as z:
+            z.writestr("data", b"tested-data")
+        original.write_bytes(original.read_bytes().replace(b"tested-data", b"missed-data"))
+        before = original.read_bytes()
+        dest = Path(work) / "stage"; dest.touch()
+        try:
+            run(root, dest, dict(op="update", inputs=1, names=[],
+                change=dict(action="set_comment", comment="hello")))
+        except native.Failure as exc:
+            assert exc.code in ("zip-crc-failure", "incomplete-or-invalid", "invalid-or-unsupported"), exc.code
+        else:
+            raise AssertionError("an invalid staged ZIP was reported ready for publication")
+        assert original.read_bytes() == before
+
+
+if __name__ == "__main__":
+    test_update_verifies_staged_archive()
+    print("Stage verification before update publication PASS")

@@ -419,6 +419,7 @@ pub fn batch_convert(
         backend::Format::TarXz => "tar.xz",
         backend::Format::TarBz2 => "tar.bz2",
         backend::Format::TarLz4 => "tar.lz4",
+        backend::Format::Rar => "rar",
     };
     let mut plans = Vec::new();
     let mut unique = BTreeSet::new();
