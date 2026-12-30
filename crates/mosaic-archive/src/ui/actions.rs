@@ -430,7 +430,11 @@ pub fn run(w: &Rc<Window>, id: &str) {
         "batch-extract" => picks(w, false, |w, pp| {
             w.app().dialogs.extract(w.base(), pp, vec![])
         }),
-        "open-default" => transfer(w, w.table.selected().first().cloned()),
+        "open-default" => tool(
+            w,
+            "edit-document",
+            w.table.selected().first().map(|r| r.path.clone().into()),
+        ),
         "preview" | "copy-member" => tool(
             w,
             id,
@@ -479,7 +483,7 @@ pub fn run(w: &Rc<Window>, id: &str) {
         "select-drive" => w.select_drive(),
         "select-all" => w.table.select_all_members(),
         "invert-selection" => w.table.invert_selection(),
-        "copy" => transfer(w, None),
+        "copy" => transfer(w),
         "copy-paths" => {
             let text = w
                 .table

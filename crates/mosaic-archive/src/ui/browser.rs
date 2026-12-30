@@ -941,7 +941,7 @@ impl Window {
         if r.folder {
             self.go(clean(&r.path));
         } else {
-            actions::transfer(self, Some(std::sync::Arc::new(r.clone())));
+            actions::tool(self, "preview", Some(r.path.clone().into()));
         }
     }
     pub fn render(self: &Rc<Self>) {

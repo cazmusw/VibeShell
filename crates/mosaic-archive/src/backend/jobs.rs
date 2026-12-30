@@ -348,7 +348,8 @@ fn publish_volumes(
     }
     Ok(())
 }
-fn stamp(p: &Path) -> io::Result<(u64, u64, u64, i64, i64, i64, i64)> {
+pub(crate) type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+pub(crate) fn stamp(p: &Path) -> io::Result<Stamp> {
     let m = fs::symlink_metadata(p)?;
     if !m.is_file() {
         return Err(invalid("Not a regular archive"));
@@ -370,7 +371,20 @@ pub fn update(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
+    update_if_unchanged(path, change, password, cancel, progress, None)
+}
+pub(crate) fn update_if_unchanged(
+    path: &Path,
+    change: &Change,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+    expected: Option<Stamp>,
+) -> io::Result<()> {
     let before = stamp(path)?;
+    if expected.is_some_and(|s| s != before) {
+        return Err(error("Archive changed before update"));
+    }
     let dir = parent(path)?;
     let mut paths = vec![path.to_owned()];
     let action = match change {

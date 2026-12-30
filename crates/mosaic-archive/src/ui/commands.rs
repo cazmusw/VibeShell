@@ -153,8 +153,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     (
         "open-default",
-        "Открыть в системном приложении",
-        "Open with default app",
+        "Открыть копию в редакторе…",
+        "Open a copy in an editor…",
         "document-open-symbolic",
         "F4",
     ),

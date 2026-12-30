@@ -81,6 +81,11 @@ def update(path,dest,paths,names,op,emit):
                 info=zipfile.ZipInfo(name+("/" if fd is None else ""),time.localtime(max(315532800,min(st.st_mtime,4354819198)))[:6])
                 info.compress_type=zipfile.ZIP_STORED if fd is None else zipfile.ZIP_DEFLATED
                 info.external_attr=(st.st_mode&0o100777 if fd is not None else stat.S_IFDIR|0o755)<<16
+                if prev is not None and action=="replace":
+                    # The editor's private 0600 staging file is not member metadata.
+                    info.compress_type=prev.compress_type;info.comment=prev.comment
+                    info.create_system=prev.create_system;info.internal_attr=prev.internal_attr
+                    info.external_attr=prev.external_attr & ~(0o7000 << 16)
                 with new.open(info,"w",force_zip64=True) as out:
                     if fd is not None:
                         with os.fdopen(os.dup(fd),"rb") as src:copy(src,out,pr)

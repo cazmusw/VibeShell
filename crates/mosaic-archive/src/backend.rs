@@ -10,6 +10,7 @@ mod jobs;
 #[path = "backend/protocol.rs"]
 mod protocol;
 pub use jobs::{create, inspect, sync_plan, test, update, visit, visit_with_limits};
+pub(crate) use jobs::{stamp, update_if_unchanged};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

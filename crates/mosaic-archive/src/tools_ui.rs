@@ -1,4 +1,5 @@
 //! Native tools for explicit member previews and bounded archive diagnostics.
+mod edit_document;
 mod forms;
 mod preview;
 use crate::{backend, workflows as w};
@@ -177,6 +178,7 @@ pub fn show(
     let title = match action {
         "comment" => t("Комментарий к архиву", "Archive comment"),
         "info" => t("Информация об архиве", "Archive information"),
+        "edit-document" => t("Редактирование файла", "Edit archived document"),
         "preview" => t("Просмотр файла", "File preview"),
         "nested" => t("Вложенный архив", "Nested archive"),
         "find" | "search" => t("Поиск в архиве", "Find in archive"),
@@ -340,6 +342,11 @@ pub fn show(
             } else {
                 p.status
                     .set_label(t("Выберите один файл.", "Select one file."))
+            }
+        }
+        "edit-document" => {
+            if let Some(m) = m {
+                edit_document::form(&p, a, m);
             }
         }
         "comment" => {

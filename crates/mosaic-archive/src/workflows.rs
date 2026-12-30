@@ -1,7 +1,9 @@
 //! Auditable archive operations. Member labels are never executed or passed as filenames
 //! to external applications; every materialization is bounded and explicitly requested.
 mod analysis;
+mod document;
 mod editing;
+pub use document::{DocumentType, document_type};
 mod service;
 mod transfer;
 use crate::backend::{self, Entry, Event};
