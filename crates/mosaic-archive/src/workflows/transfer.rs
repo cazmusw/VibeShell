@@ -1,8 +1,21 @@
 use super::*;
 use std::process::Command;
 use std::time::Duration;
+pub fn repair_archive(path: &Path, target: &Path, c: &AtomicBool) -> io::Result<String> {
+    let mut src = regular(path)?;
+    let mut magic = [0u8; 7];
+    src.read_exact(&mut magic)?;
+    if magic.starts_with(b"Rar!\x1a\x07") {
+        let n = backend::repair_rar(path, target, c)?;
+        return Ok(format!(
+            "RARLAB recovery: {n} regular members checked in new copy. Completeness relative to the original archive is unknown."
+        ));
+    }
+    repair_zip(path, target, c)
+}
 pub fn repair_zip(path: &Path, target: &Path, c: &AtomicBool) -> io::Result<String> {
     let parent = new_dest(target)?;
+    let stamp = backend::stamp(path)?;
     let mut src = regular(path)?;
     let mut magic = [0u8; 4];
     src.read_exact(&mut magic)?;
@@ -13,6 +26,10 @@ pub fn repair_zip(path: &Path, target: &Path, c: &AtomicBool) -> io::Result<Stri
     }
     if src.metadata()?.len() > WORK_LIMIT {
         return Err(err("ZIP repair exceeds 4 GiB limit"));
+    }
+    let original = digest_file(path, c)?;
+    if backend::stamp(path)? != stamp {
+        return Err(err("Source changed during initial verification"));
     }
     if backend::test(path, None, c).is_ok() {
         return Err(err(
@@ -32,7 +49,8 @@ pub fn repair_zip(path: &Path, target: &Path, c: &AtomicBool) -> io::Result<Stri
         Ok(v) => v,
         Err(e) => {
             check(c)?;
-            return salvage_members(path, target, c).map_err(|other| {
+            same_repair_source(path, stamp, &original, c)?;
+            return salvage_members(path, target, stamp, &original, c).map_err(|other| {
                 err(&format!(
                     "Structural repair failed: {e}; partial recovery unavailable: {other}"
                 ))
@@ -42,20 +60,49 @@ pub fn repair_zip(path: &Path, target: &Path, c: &AtomicBool) -> io::Result<Stri
     if result.checked == 0 {
         return Err(err("No verified regular files were recovered"));
     }
-    if digest_file(path, c)? == digest_file(stage.path(), c)? {
+    if original == digest_file(stage.path(), c)? {
         return Err(err(
             "Backend made no structural change; no recovered copy published",
         ));
     }
-    check(c)?;
-    stage.as_file().sync_all()?;
-    stage.persist_noclobber(target)?;
+    publish_zip_repair(stage, target, path, stamp, &original, c)?;
     Ok(format!(
         "{} verified files; original unchanged. {}",
         result.checked,
         String::from_utf8_lossy(&diagnostic).trim()
     ))
 }
+fn same_repair_source(
+    path: &Path,
+    stamp: backend::Stamp,
+    hash: &str,
+    c: &AtomicBool,
+) -> io::Result<()> {
+    if backend::stamp(path)? != stamp
+        || digest_file(path, c)? != hash
+        || backend::stamp(path)? != stamp
+    {
+        return Err(err(
+            "Source archive changed during recovery; no result published",
+        ));
+    }
+    check(c)
+}
+
+fn publish_zip_repair(
+    stage: NamedTempFile,
+    target: &Path,
+    source: &Path,
+    stamp: backend::Stamp,
+    hash: &str,
+    c: &AtomicBool,
+) -> io::Result<()> {
+    stage.as_file().sync_all()?;
+    same_repair_source(source, stamp, hash, c)?;
+    stage.persist_noclobber(target)?;
+    Ok(())
+}
+
 pub fn convert(
     path: &Path,
     target: &Path,
@@ -302,7 +349,13 @@ pub fn copy_member(
 
 /// Libarchive selectively reads each member and verifies its recorded CRC. Only
 /// independently readable items are ever committed to the new recovery archive.
-fn salvage_members(path: &Path, target: &Path, c: &AtomicBool) -> io::Result<String> {
+fn salvage_members(
+    path: &Path,
+    target: &Path,
+    stamp: backend::Stamp,
+    original: &str,
+    c: &AtomicBool,
+) -> io::Result<String> {
     let parent = new_dest(target)?;
     let cat = backend::inspect(path, None, c)?;
     if cat.archive_size > 32 << 20
@@ -320,7 +373,6 @@ fn salvage_members(path: &Path, target: &Path, c: &AtomicBool) -> io::Result<Str
     let mut hashes = BTreeMap::new();
     let mut skipped = Vec::new();
     let mut total = 0u64;
-    let before = digest_file(path, c)?;
     for e in cat.entries {
         check(c)?;
         if e.kind == "directory" {
@@ -380,11 +432,12 @@ fn salvage_members(path: &Path, target: &Path, c: &AtomicBool) -> io::Result<Str
     backend::create(&src, &archive, &Default::default(), None, c, &mut |_| {})?;
     let mut verified = manifest(&archive, None, c, true)?;
     verified.retain(|_, v| v.starts_with("file:"));
-    if verified != hashes || digest_file(path, c)? != before {
+    if verified != hashes {
         return Err(err("Recovered copy did not pass complete verification"));
     }
     check(c)?;
     regular(&archive)?.sync_all()?;
+    same_repair_source(path, stamp, original, c)?;
     fs::hard_link(&archive, target)?;
     Ok(format!(
         "PARTIAL SALVAGE: {} files independently read with CRC checks and SHA-256 verified in a new ZIP; {} unreadable or excluded. Original unchanged. Metadata and empty directories not restored.\n{}",
@@ -419,6 +472,7 @@ pub fn batch_convert(
         backend::Format::TarXz => "tar.xz",
         backend::Format::TarBz2 => "tar.bz2",
         backend::Format::TarLz4 => "tar.lz4",
+        backend::Format::Rar => "rar",
     };
     let mut plans = Vec::new();
     let mut unique = BTreeSet::new();
@@ -479,4 +533,34 @@ pub fn batch_convert(
         output.push(dst)
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod repair_publication_tests {
+    use super::*;
+    #[test]
+    fn rejects_changed_source_and_same_bytes_replacement_before_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("source.zip");
+        let target = dir.path().join("recovered.zip");
+        let c = AtomicBool::new(false);
+        for replace in [false, true] {
+            fs::write(&original, b"old bytes").unwrap();
+            let stamp = backend::stamp(&original).unwrap();
+            let hash = digest_file(&original, &c).unwrap();
+            let mut stage = NamedTempFile::new_in(&dir).unwrap();
+            stage.write_all(b"verified output").unwrap();
+            if replace {
+                let other = dir.path().join("replacement.zip");
+                fs::write(&other, b"old bytes").unwrap();
+                fs::rename(&other, &original).unwrap();
+            } else {
+                fs::write(&original, b"new bytes").unwrap();
+            }
+            assert!(publish_zip_repair(stage, &target, &original, stamp, &hash, &c).is_err());
+            assert!(!target.exists());
+            let expected = if replace { b"old bytes" } else { b"new bytes" };
+            assert_eq!(fs::read(&original).unwrap(), expected);
+        }
+    }
 }

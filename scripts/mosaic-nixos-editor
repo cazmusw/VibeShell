@@ -5,6 +5,7 @@ import base64
 import configparser
 import contextlib
 import difflib
+import errno
 import fcntl
 import hashlib
 import json
@@ -175,7 +176,25 @@ class Checkout:
                 trusted(st)
                 if not st.st_mode & stat.S_IROTH:
                     fail("Refusing private-mode source: Nix store contents are readable by other users")
-                if "system.posix_acl_access" in os.listxattr(f.fileno()):
+                # Some filesystems reject enumerating xattrs but support a named
+                # POSIX ACL query. Only an explicit "no data" on the already
+                # opened, owner-checked fd proves the same read-only condition.
+                # ENOTSUP from both calls, and all other failures, stay closed.
+                # editable() still requires a successful full xattr list.
+                try:
+                    has_acl = "system.posix_acl_access" in os.listxattr(f.fileno())
+                except OSError as error:
+                    if error.errno not in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                        raise
+                    try:
+                        os.getxattr(f.fileno(), "system.posix_acl_access")
+                    except OSError as acl_error:
+                        if acl_error.errno != errno.ENODATA:
+                            raise
+                        has_acl = False
+                    else:
+                        has_acl = True
+                if has_acl:
                     fail("Source access-control attributes require manual review; refusing store export")
                 data = f.read(MAX_FILE+1)
                 safe_text(data)

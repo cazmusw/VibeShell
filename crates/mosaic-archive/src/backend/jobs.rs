@@ -7,7 +7,7 @@ use std::{
     sync::atomic::Ordering,
 };
 use tempfile::NamedTempFile;
-fn valid_entry(b: &[u8]) -> io::Result<Entry> {
+pub(super) fn valid_entry(b: &[u8]) -> io::Result<Entry> {
     let e: Entry = serde_json::from_slice(b)?;
     if e.path.len() > 8192
         || e.path.is_empty()
@@ -348,7 +348,8 @@ fn publish_volumes(
     }
     Ok(())
 }
-fn stamp(p: &Path) -> io::Result<(u64, u64, u64, i64, i64, i64, i64)> {
+pub(crate) type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+pub(crate) fn stamp(p: &Path) -> io::Result<Stamp> {
     let m = fs::symlink_metadata(p)?;
     if !m.is_file() {
         return Err(invalid("Not a regular archive"));
@@ -370,7 +371,20 @@ pub fn update(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
+    update_if_unchanged(path, change, password, cancel, progress, None)
+}
+pub(crate) fn update_if_unchanged(
+    path: &Path,
+    change: &Change,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+    expected: Option<Stamp>,
+) -> io::Result<()> {
     let before = stamp(path)?;
+    if expected.is_some_and(|s| s != before) {
+        return Err(error("Archive changed before update"));
+    }
     let dir = parent(path)?;
     let mut paths = vec![path.to_owned()];
     let action = match change {
@@ -413,6 +427,41 @@ pub fn update(
     }
     tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
+}
+
+/// RARLAB repairs into a new private copy; never overwrite a recovered copy or the source.
+pub fn repair_rar(source: &Path, destination: &Path, cancel: &AtomicBool) -> io::Result<u64> {
+    if !rar_writer_enabled() {
+        return Err(error("Optional RARLAB backend is not configured"));
+    }
+    if source_parts(source)?.len() != 1 {
+        return Err(error("Repair supports single-file RAR only"));
+    }
+    if destination.try_exists()? {
+        return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+    }
+    let before = stamp(source)?;
+    if test(source, None, cancel).is_ok() {
+        return Err(error("Archive already passes its integrity test"));
+    }
+    ensure_active(cancel)?;
+    let tmp = stage(&parent(destination)?)?;
+    let mut files = 0;
+    protocol::call(
+        &[source.into()],
+        Some(tmp.path()),
+        json!({"op":"rar_repair","inputs":1}),
+        cancel,
+        None,
+        |t, b| progress_tag(t, b, &mut |n| files = n),
+    )?;
+    if files == 0 || stamp(source)? != before {
+        return Err(error("No verified files or source changed"));
+    }
+    tmp.as_file().sync_all()?;
+    ensure_active(cancel)?;
+    tmp.persist_noclobber(destination).map_err(|e| e.error)?;
+    Ok(files)
 }
 
 /// A complete desired input set. This function does not modify either side.

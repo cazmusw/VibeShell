@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 thread_local! {static STATE:RefCell<Option<Rc<ui::App>>>=const{RefCell::new(None)};}
-const USAGE: &str = "mosaic-archive [--new-window] [--create|--create-zip|--create-7z|--create-tarzst|--create-batch|--extract|--extract-here|--extract-folder|--test|--convert|--info|--settings|--operations] [--] [PATH …]";
+const USAGE: &str = "mosaic-archive [--new-window] [--create|--create-zip|--create-7z|--create-rar|--create-tarzst|--create-batch|--create-share|--extract|--extract-here|--extract-folder|--test|--repair|--convert|--info|--settings|--operations] [--] [PATH …]";
 fn args(args: &[OsString]) -> Result<(bool, &str, Vec<&OsStr>), ()> {
     let (mut fresh, mut cmd, mut positional) = (false, "open", false);
     let mut paths = Vec::new();
@@ -25,13 +25,16 @@ fn args(args: &[OsString]) -> Result<(bool, &str, Vec<&OsStr>), ()> {
                     "--create",
                     "--create-zip",
                     "--create-7z",
+                    "--create-rar",
                     "--create-tarzst",
                     "--create-batch",
+                    "--create-share",
                     "--extract",
                     "--extract-here",
                     "--extract-folder",
                     "--test",
                     "--convert",
+                    "--repair",
                     "--info",
                     "--settings",
                     "--operations",
@@ -45,7 +48,7 @@ fn args(args: &[OsString]) -> Result<(bool, &str, Vec<&OsStr>), ()> {
             paths.push(arg.as_os_str());
         }
     }
-    if matches!(cmd, "convert" | "info") && paths.len() != 1
+    if matches!(cmd, "convert" | "repair" | "info") && paths.len() != 1
         || matches!(cmd, "test" | "extract" | "extract-here" | "extract-folder") && paths.is_empty()
         || matches!(cmd, "help" | "operations" | "settings") && !paths.is_empty()
     {
@@ -156,16 +159,22 @@ fn main() -> glib::ExitCode {
                 }
             }
             "create" => d.create(w.base(), paths),
-            "create-zip" | "create-7z" | "create-tarzst" => d.create_preset(
+            "create-rar" if !mosaic_archive::backend::rar_writer_enabled() => {
+                let message = if mosaic_archive::dialogs::language_is_english() { "The optional official RARLAB CLI is not configured. RAR creation is unavailable." } else { "Официальный RARLAB CLI не подключён. Создание RAR недоступно." };
+                gtk::AlertDialog::builder().message(message).modal(true).build().show(Some(w.base()));
+            }
+            "create-zip" | "create-7z" | "create-rar" | "create-tarzst" => d.create_preset(
                 w.base(),
                 paths,
                 match cmd {
                     "create-zip" => "zip",
                     "create-7z" => "7z",
+                    "create-rar" => "rar",
                     _ => "tar.zst",
                 },
             ),
             "create-batch" => d.batch(w.base(), paths),
+            "create-share" => d.create_preset(w.base(), paths, "share"),
             "extract" | "extract-here" | "extract-folder" => d.extract_preset(
                 w.base(),
                 paths,
@@ -177,6 +186,7 @@ fn main() -> glib::ExitCode {
                 },
             ),
             "test" => d.test(w.base(), paths),
+            "repair" => d.repair(w.base(), paths[0].clone()),
             "operations" => d.show_jobs(w.base()),
             "settings" => ui::settings(&w, 0),
             "convert" => {

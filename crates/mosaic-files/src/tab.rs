@@ -14,7 +14,7 @@ use mosaic_files::{file_clipboard, file_drag, windows_launch};
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
-    path::{Path, PathBuf},
+    path::PathBuf,
     rc::{Rc, Weak},
 };
 

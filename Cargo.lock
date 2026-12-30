@@ -1271,6 +1271,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mosaic-windows"
+version = "0.4.10"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

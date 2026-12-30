@@ -104,6 +104,10 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                     "Select archive files, not the parent location",
                 ),
             ),
+            "paged" => (
+                named && !ix.is_some_and(|i| i.directory),
+                tr("Откройте архив", "Open an archive"),
+            ),
             "test" | "advanced" | "convert" | "compare" | "checksum" => (
                 archive,
                 tr("Сначала откройте архив", "Open an archive first"),
@@ -111,11 +115,14 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
             "repair" => (
                 named
                     && ix.is_none_or(|i| {
-                        !i.directory && i.format.to_ascii_lowercase().starts_with("zip")
+                        !i.directory
+                            && (i.format.to_ascii_lowercase().starts_with("zip")
+                                || (mosaic_archive::backend::rar_writer_enabled()
+                                    && i.format.to_ascii_lowercase().starts_with("rar")))
                     }),
                 tr(
-                    "Восстановление поддерживает только ZIP",
-                    "Repair supports ZIP archives only",
+                    "Нужен ZIP или одиночный RAR с отдельно подключённым RARLAB CLI",
+                    "Requires a ZIP, or a single RAR with the optional RARLAB CLI",
                 ),
             ),
             "info" => (
@@ -430,13 +437,18 @@ pub fn run(w: &Rc<Window>, id: &str) {
         "batch-extract" => picks(w, false, |w, pp| {
             w.app().dialogs.extract(w.base(), pp, vec![])
         }),
-        "open-default" => transfer(w, w.table.selected().first().cloned()),
+        "open-default" => tool(
+            w,
+            "edit-document",
+            w.table.selected().first().map(|r| r.path.clone().into()),
+        ),
         "preview" | "copy-member" => tool(
             w,
             id,
             w.table.selected().first().map(|r| r.path.clone().into()),
         ),
         "advanced" => tool(w, "find", None),
+        "paged" => tool(w, "paged", None),
         "benchmark" => mosaic_archive::tools_ui::benchmark(w.base()),
         "info" | "comment" | "convert" | "compare" => tool(w, id, None),
         "checksum" => tool(
@@ -479,7 +491,7 @@ pub fn run(w: &Rc<Window>, id: &str) {
         "select-drive" => w.select_drive(),
         "select-all" => w.table.select_all_members(),
         "invert-selection" => w.table.invert_selection(),
-        "copy" => transfer(w, None),
+        "copy" => transfer(w),
         "copy-paths" => {
             let text = w
                 .table

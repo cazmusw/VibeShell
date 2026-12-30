@@ -9,8 +9,11 @@ use std::{
 
 pub fn executable(file: &gio::File) -> Option<PathBuf> {
     file.path().filter(|path| {
-        path.extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))
+        path.extension().is_some_and(|ext| {
+            ["exe", "msi", "msp", "lnk", "reg", "bat", "cmd"]
+                .iter()
+                .any(|kind| ext.eq_ignore_ascii_case(kind))
+        })
     })
 }
 
@@ -46,6 +49,48 @@ pub async fn launch(path: &Path, parent: glib::WeakRef<gtk::Window>) -> Result<(
                 tr("Выберите доступный для чтения локальный файл .exe."),
             )
         })?;
+    // An older NixOS generation only knows the EXE protocol. Never send other file
+    // types through it or silently run an installer after the user cancels.
+    let frontend = [
+        "/nix/var/nix/profiles/system/sw/bin/mosaic-windows",
+        "/run/current-system/sw/bin/mosaic-windows",
+        "mosaic-windows",
+    ]
+    .into_iter()
+    .find_map(glib::find_program_in_path);
+    let managed = [
+        "/nix/var/nix/profiles/system/sw/bin/mosaic-windows-service-v1",
+        "/run/current-system/sw/bin/mosaic-windows-service-v1",
+        "mosaic-windows-service-v1",
+    ]
+    .into_iter()
+    .any(|p| glib::find_program_in_path(p).is_some());
+    if let Some(frontend) = frontend.filter(|_| managed) {
+        let lang = match crate::files_locale::current() {
+            crate::files_locale::Language::English => "--en",
+            crate::files_locale::Language::Russian => "--ru",
+        };
+        return wait_for_windows_launcher(&[
+            frontend.as_os_str(),
+            std::ffi::OsStr::new(lang),
+            std::ffi::OsStr::new("--"),
+            resolved.as_os_str(),
+        ])
+        .await;
+    }
+    if !resolved
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
+    {
+        return Err(glib::Error::new(
+            gio::IOErrorEnum::NotSupported,
+            if crate::files_locale::current() == crate::files_locale::Language::English {
+                "Install matching Mosaic Windows and NixOS runtime packages."
+            } else {
+                "Установите совместимые пакеты Mosaic Windows и NixOS runtime."
+            },
+        ));
+    }
     // The prepared generation must win over the old session's inherited PATH.
     let runner = [
         "/nix/var/nix/profiles/system/sw/bin/mosaic-umu-run",

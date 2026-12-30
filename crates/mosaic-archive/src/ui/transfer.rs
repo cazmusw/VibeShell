@@ -79,13 +79,12 @@ fn prepare(
     })
 }
 
-pub(super) fn transfer(w: &Rc<Window>, open: Option<Arc<Item>>) {
+pub(super) fn transfer(w: &Rc<Window>) {
     let Some(source) = w.file() else { return };
     let Some(index) = w.document.index.borrow().clone() else {
         return;
     };
-    let external = open.is_some();
-    let rows = open.map_or_else(|| w.table.selected(), |item| vec![item]);
+    let rows = w.table.selected();
     if rows.is_empty() {
         return;
     }
@@ -116,27 +115,6 @@ pub(super) fn transfer(w: &Rc<Window>, open: Option<Arc<Item>>) {
             .iter()
             .map(gio::File::for_path)
             .collect::<Vec<_>>();
-        if external {
-            match gio::AppInfo::launch_default_for_uri_future(
-                &files[0].uri(),
-                None::<&gio::AppLaunchContext>,
-            )
-            .await
-            {
-                Ok(()) => {
-                    // External editors can outlive the window. XDG_RUNTIME_DIR is session-scoped.
-                    if let Some(temp) = batch.temp {
-                        let _ = temp.keep();
-                    }
-                    w.notice(tr(
-                        "Открыта временная копия. Сохраните изменения в отдельный файл.",
-                        "Opened a temporary copy. Save changes to a separate file.",
-                    ));
-                }
-                Err(e) => w.notice(&e.to_string()),
-            }
-            return;
-        }
         if clipboard.content() != previous {
             return w.notice(tr("Буфер обмена изменился", "Clipboard changed"));
         }

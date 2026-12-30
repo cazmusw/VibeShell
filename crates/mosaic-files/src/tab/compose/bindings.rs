@@ -8,11 +8,19 @@ impl Tab {
         share::install(self);
         let weak = Rc::downgrade(self);
         let reveal = Rc::downgrade(self);
+        let current = Rc::downgrade(self);
+        let open = Rc::downgrade(self);
         system_search::install(
             &self.page,
             &self.notice,
             &self.search,
             move || weak.upgrade().is_some_and(|tab| tab.hidden.get()),
+            move || current.upgrade()?.directory().path(),
+            move |path| {
+                if let Some(tab) = open.upgrade() {
+                    tab.open_request(gio::File::for_path(path));
+                }
+            },
             move |path| {
                 if let Some(tab) = reveal.upgrade()
                     && let Some(directory) = path.parent()

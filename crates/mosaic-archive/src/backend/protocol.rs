@@ -37,6 +37,9 @@ fn backend_error(v: &[u8]) -> io::Error {
         b"unsupported-option" | b"unsupported-format" | b"unsupported-level" => {
             "Unsupported archive option"
         }
+        b"empty-selection" => "No members match the selected filters",
+        b"rar-unavailable" => "Optional official RARLAB writer not configured",
+        b"rar-operation-failed" => "Official RAR writer failed; no output published",
         b"missing-volume" => "One or more archive volumes are missing",
         _ => "Archive is incomplete, damaged or unsupported",
     };
@@ -114,6 +117,17 @@ pub(super) fn call(
             return Err(invalid("Invalid thread count"));
         }
         cmd.arg("--threads").arg(n.to_string());
+    }
+    if limits.is_none()
+        && let Some(n) = request
+            .get("options")
+            .and_then(|o| o.get("memory_mib"))
+            .and_then(Value::as_u64)
+    {
+        if !(64..=16384).contains(&n) {
+            return Err(invalid("Invalid memory budget"));
+        }
+        cmd.arg("--memory-mib").arg(n.to_string());
     }
     for p in inputs {
         if fs::symlink_metadata(p)?.is_symlink() {

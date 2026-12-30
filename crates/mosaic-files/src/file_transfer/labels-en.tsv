@@ -1,0 +1,35 @@
+Объект изменился во время операции	Item changed during the operation
+Операция отменена	Operation cancelled
+Слишком большая глубина каталогов	Directory nesting is too deep
+Недопустимое имя файла	Invalid file name
+Копия не прошла проверку	Copy verification failed
+Символическая ссылка	Symbolic link
+Другой объект	Other item
+Размер содержимого не подсчитан	Contents size not calculated
+байт	bytes
+Изменён	Modified
+Исходный объект	Source
+Существующий объект	Existing item
+Объединить содержимое	Merge contents
+Заменить	Replace
+Заменить, если новее	Replace if newer
+Заменить, если размер отличается	Replace if size differs
+Действие	Action
+Новое имя	New name
+Применить ко всем аналогичным конфликтам	Apply to all matching conflicts
+Файловая операция	File operation
+Пауза	Pause
+Продолжить	Resume
+Осталось	Remaining
+Подсчёт объектов	Counting items
+Объект	Item
+с	s
+Неизвестно	Unknown
+Применить	Apply
+Предыдущий объект сохранён для восстановления	Previous item kept for recovery
+Перемещение вложенной точки монтирования не поддерживается	Moving a nested mount point is not supported
+Список атрибутов слишком велик	The attribute list is too large
+Значение атрибута слишком велико	The attribute value is too large
+Не удалось сохранить права, владельца или атрибуты. Источник не удалён	Permissions, ownership or attributes could not be preserved. The source was not removed
+Содержимое скопировано	Contents copied
+Владелец, режим или дополнительные атрибуты копии отличаются от источника. Источник сохранён.	The copy's ownership, mode or supplementary attributes differ. The source is unchanged.

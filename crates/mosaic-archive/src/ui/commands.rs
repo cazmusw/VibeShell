@@ -8,6 +8,13 @@ pub type Command = (
 );
 pub const COMMANDS: &[Command] = &[
     (
+        "paged",
+        "Большой архив по страницам…",
+        "Browse large archive by page…",
+        "view-list-symbolic",
+        "",
+    ),
+    (
         "drag-copy",
         "Подготовить перетаскивание…",
         "Prepare drag copy…",
@@ -153,8 +160,8 @@ pub const COMMANDS: &[Command] = &[
     ),
     (
         "open-default",
-        "Открыть в системном приложении",
-        "Open with default app",
+        "Открыть копию в редакторе…",
+        "Open a copy in an editor…",
         "document-open-symbolic",
         "F4",
     ),
@@ -443,7 +450,7 @@ pub fn menu() -> gtk::gio::Menu {
             "Commands",
             &[
                 "add extract test preview remove rename find select-all invert-selection",
-                "mkdir open-default copy-member drag-copy sync refresh",
+                "mkdir open-default copy-member drag-copy sync paged refresh",
                 "advanced filter copy copy-paths paste",
                 "back forward up root address copy-address",
             ][..],

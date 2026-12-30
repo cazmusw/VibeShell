@@ -55,7 +55,12 @@ fn ensure(now: Option<Child>, expected: Child) -> io::Result<()> {
     }
 }
 impl Staging {
-    pub(super) fn publish_into(&mut self, root: &Dir, cancel: &AtomicBool) -> io::Result<()> {
+    pub(super) fn publish_into(
+        &mut self,
+        root: &Dir,
+        cancel: &AtomicBool,
+        resolve: &mut dyn FnMut(&Path) -> io::Result<Conflict>,
+    ) -> io::Result<()> {
         let mut dirs = BTreeSet::new();
         let same_parent = root.0.metadata()?.ino() == self.parent.0.metadata()?.ino();
         let private = self.storage.path().file_name().unwrap();
@@ -115,7 +120,11 @@ impl Staging {
                 {
                     continue;
                 }
-                Some(c) => match self.conflict {
+                Some(c) => match if self.conflict == Conflict::Ask {
+                    resolve(p)?
+                } else {
+                    self.conflict
+                } {
                     Conflict::Ask => return Err(clash(p)),
                     Conflict::Skip => continue,
                     Conflict::RenameIncoming => {

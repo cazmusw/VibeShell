@@ -599,6 +599,12 @@ pub(super) fn panel() -> gtk::Box {
         ),
     );
     let tools = buttons(&b);
+    let windows = add_button(
+        &tools,
+        &mut labels,
+        en,
+        ("Windows-приложения…", "Windows applications…"),
+    );
     let list = add_button(&tools, &mut labels, en, ("В конфигурации", "Inventory"));
     let search = add_button(
         &tools,
@@ -754,6 +760,15 @@ pub(super) fn panel() -> gtk::Box {
         phase: Cell::new(Phase::Idle),
         en: Cell::new(en),
         bindings: labels,
+    });
+    let weak_windows = Rc::downgrade(&app);
+    windows.connect_clicked(move |_| {
+        if let Some(app) = weak_windows.upgrade() {
+            let language = if app.en.get() { "--en" } else { "--ru" };
+            if let Err(error) = super::system::launch("mosaic-windows", &[language, "--manage"]) {
+                app.error(&error);
+            }
+        }
     });
     for (btn, op, action) in [
         (list, "inventory", ""),
