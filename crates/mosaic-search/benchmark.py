@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import threading
 
 def main():
     parser=argparse.ArgumentParser()
@@ -38,17 +39,30 @@ def main():
             p=subprocess.Popen([sys.executable,"-B",str(Path(__file__).with_name("service.py")),
                 "scan",str(session),"recursive",str(root),query],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
             first=None
+            usable=[]
+            preview=None
+            def validate_first():
+                work=subprocess.run([sys.executable,"-B",str(Path(__file__).with_name("service.py")),
+                    "preview",str(session)],env=env,capture_output=True,timeout=30)
+                if work.returncode==0 and json.loads(work.stdout)["rows"]:
+                    usable.append((time.perf_counter()-t)*1000)
             final={}
             for line in p.stdout:
                 event=json.loads(line)
-                if event["found"] and first is None: first=time.perf_counter()-t
+                if event["found"] and first is None:
+                    first=time.perf_counter()-t
+                    preview=threading.Thread(target=validate_first);preview.start()
                 final=event
             err=p.stderr.read()
             _,status,usage=os.wait4(p.pid,0)
             p.returncode=os.waitstatus_to_exitcode(status)
             if p.returncode or not final.get("done"): raise RuntimeError(err.decode())
+            full_ms=(time.perf_counter()-t)*1000
+            if preview:preview.join()
+            if first is not None and not usable:raise RuntimeError("no verified preview in matching query")
             return dict(first_ms=round(first*1000,2) if first is not None else None,
-                full_ms=round((time.perf_counter()-t)*1000,2),user_s=round(usage.ru_utime,3),
+                verified_preview_ms=round(usable[0],2) if usable else None,
+                full_ms=round(full_ms,2),user_s=round(usage.ru_utime,3),
                 sys_s=round(usage.ru_stime,3),maxrss_kib=usage.ru_maxrss,
                 found=final["found"],checked=final["checked"])
         cold=run("ext:dat")
