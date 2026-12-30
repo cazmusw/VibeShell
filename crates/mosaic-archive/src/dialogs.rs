@@ -2,6 +2,7 @@
 mod archive;
 mod extract;
 mod manages;
+mod selection;
 use crate::{
     backend::{self, Format},
     profiles::{self, Preferences, Preset},

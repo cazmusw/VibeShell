@@ -37,6 +37,7 @@ fn backend_error(v: &[u8]) -> io::Error {
         b"unsupported-option" | b"unsupported-format" | b"unsupported-level" => {
             "Unsupported archive option"
         }
+        b"empty-selection" => "No members match the selected filters",
         b"missing-volume" => "One or more archive volumes are missing",
         _ => "Archive is incomplete, damaged or unsupported",
     };

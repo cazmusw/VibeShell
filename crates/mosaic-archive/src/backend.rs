@@ -24,8 +24,19 @@ pub enum Format {
     TarBz2,
     TarLz4,
 }
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct MemberSelection {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+    pub flat: bool,
+    pub skip_temporary: bool,
+    pub modified_from: Option<i64>,
+    pub modified_through: Option<i64>,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct CreateOptions {
+    pub selection: MemberSelection,
     pub format: Format,
     pub level: Option<u8>,
     pub method: Option<String>,

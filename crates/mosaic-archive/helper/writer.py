@@ -2,6 +2,7 @@
 import contextlib
 import os
 import stat
+from selection import members
 import zipfile
 import native as n
 from reader import CHUNK, MAX_ENTRIES, MAX_STREAM
@@ -81,7 +82,7 @@ def create(paths,names,destination,options,pw,emit):
             n.ok(n.write_fmt_option(a,b"zip",b"encryption",b"aes256"),a)
         n.ok(n.set_last_block(a,1),a)
         n.ok(n.write_open(a,os.fsencode(destination)),a)
-        for key,st,fd in sources(paths,names):
+        for key,st,fd in members(sources(paths,names),options.get("selection")):
             e=n.entry_new()
             if not e:raise n.Failure("memory-limit")
             try:

@@ -86,6 +86,8 @@ impl Dialogs {
         let files = page(&tabs, t("Файлы", "Files"));
         let backup = page(&tabs, t("Резервирование", "Backup"));
         let comment_page = page(&tabs, t("Комментарий", "Comment"));
+        let time_page = page(&tabs, t("Время", "Time"));
+        let selection = super::selection::SelectionForm::new(&files, &time_page);
         let general = group(&general_page, t("Имя и формат", "Name and format"));
         let compression = group(&general_page, t("Сжатие", "Compression"));
         let extra = group(
@@ -760,6 +762,7 @@ impl Dialogs {
                     return Err(io::Error::other(t("Выберите существующую папку назначения.", "Choose an existing destination folder.")));
                 }
 
+                let selection = selection.get()?;
                 let preset = gather();
                 preset.validate()?;
                 let format = key(&preset.format).ok_or_else(|| io::Error::other("Format"))?;
@@ -815,6 +818,7 @@ impl Dialogs {
                     let pass = Mutex::new(secret.clone());
                     let retryable = !preset.encrypt;
                     let data = preset.clone();
+                    let selection = selection.clone();
                     let label = display_name(&dst);
                     let comment = if comment.is_sensitive() { comment.text().to_string() } else { String::new() };
                     let test_after = verify.is_active() && verify.is_sensitive();
@@ -841,6 +845,7 @@ impl Dialogs {
                             }
 
                             let opts = backend::CreateOptions {
+                                selection: selection.clone(),
                                 format,
                                 method: method.clone(),
                                 level,
