@@ -7,8 +7,6 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const LIMIT: usize = 200;
-
 struct Frame {
     entries: fs::ReadDir,
     identity: (u64, u64),
@@ -96,7 +94,8 @@ fn excluded_mounts(raw: &[u8]) -> HashSet<PathBuf> {
 
 /// Search names in accessible local folders, without following symlinks. Interleave
 /// HOME and the rest of the filesystem so a busy HOME cannot take all result slots.
-/// Returns true when the result limit is reached, not when the caller stops or cancels.
+/// A result callback can stop the walk; result page sizes never limit traversal.
+/// The bool is retained for compatibility (there is no truncation).
 pub fn search_names(
     root: &Path,
     home: Option<&Path>,
@@ -122,7 +121,6 @@ pub fn search_names(
         home.and_then(frame).into_iter().collect::<Vec<_>>(),
         frame(root).into_iter().collect(),
     ];
-    let mut count = 0;
     while walks.iter().any(|walk| !walk.is_empty()) {
         for (i, walk) in walks.iter_mut().enumerate() {
             if cancel.load(Ordering::Relaxed) {
@@ -150,14 +148,8 @@ pub fn search_names(
             {
                 walk.push(next);
             }
-            if matches(&name) {
-                if !found(path) {
-                    return false;
-                }
-                count += 1;
-                if count == LIMIT {
-                    return true;
-                }
+            if matches(&name) && !found(path) {
+                return false;
             }
         }
     }
