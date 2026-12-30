@@ -37,10 +37,14 @@ class Mounts:
             self.by_path.setdefault(path, []).append(mid)
         # A mount atop another gives its predecessor as parent; ambiguous stacks
         # are refused rather than resolving (and waking) the path to investigate.
+        self.children = {}
         for path, mids in self.by_path.items():
             covered = {self.by_id[mid][0] for mid in mids}
             tops = [mid for mid in mids if mid not in covered]
             self.by_path[path] = self.by_id[tops[0]][2] if len(tops) == 1 else b"unknown"
+            self.children.setdefault(os.path.dirname(path),[]).append((path,tuple(mids),self.by_path[path]))
+    def signature(self,path,disk):
+        return repr((disk,sorted(self.children.get(path,()))))
     def mount(self, path):
         path = norm(path)
         while path not in self.by_path:
@@ -72,7 +76,7 @@ class Mounts:
                 nxt = os.open(name, flags, dir_fd=fd)
                 os.close(fd)
                 fd = nxt
-                if self.live and prefix in self.by_path:
+                if self.live:
                     self._check_fd(fd)
             if self.live:
                 self._check_fd(fd)

@@ -29,13 +29,13 @@ def database(session,create=False):
         db.execute("PRAGMA journal_mode=WAL")
         db.execute("PRAGMA synchronous=NORMAL")
         db.execute("PRAGMA cache_size=-2048")
-        db.execute("PRAGMA max_page_count=131072")
+        db.execute("PRAGMA max_page_count=262144")
         db.executescript("""DROP TABLE IF EXISTS hits; DROP TABLE IF EXISTS state;
             CREATE TABLE state(query TEXT);
             CREATE TABLE hits(path BLOB PRIMARY KEY,name TEXT,ext TEXT,mode INTEGER,
                size INTEGER,mtime INTEGER,rank INTEGER,dev TEXT,ino TEXT);
-            CREATE INDEX rank_idx ON hits(rank,name,path);
-            CREATE INDEX name_idx ON hits(name,path);""")
+            CREATE INDEX rank_idx ON hits(rank,name);
+            CREATE INDEX name_idx ON hits(name);""")
     else:
         db.execute("PRAGMA query_only=ON")
     return db
@@ -81,19 +81,33 @@ def scan(args):
             db.commit()
             emit(dict(done=done,checked=checked,found=found,first=first))
         report(False)
+        def add(hit):
+            nonlocal first,found,last
+            if db.execute("INSERT OR IGNORE INTO hits VALUES(?,?,?,?,?,?,?,?,?)",hit).rowcount:
+                found+=1
+                if first is None:
+                    first=hit[0].hex()
+                    report(False)
+                    last=time.monotonic()
         for root in roots:
+            version=None
+            def seed():
+                nonlocal version
+                v=cat.db.execute("PRAGMA data_version").fetchone()[0]
+                if v==version:return
+                version=v
+                options=(args.scope!="folder",args.hidden,args.system_files,args.scope=="disk")
+                for hit in cat.seed(root,query,policy,*options):add(hit)
+                if found:report(False)
+            seed()
             with Validator(policy) as valid:
                 for row in cat.reconcile(root,policy,recursive=args.scope!="folder",hidden=args.hidden,
-                                         system=args.system_files,force=args.reindex):
+                          system=args.system_files,force=args.reindex,one_mount=args.scope=="disk",waiting=seed):
                     checked += 1
-                    if (hit := valid.match(row,query)) is not None:
-                        if db.execute("INSERT OR IGNORE INTO hits VALUES(?,?,?,?,?,?,?,?,?)",hit).rowcount:
-                            found += 1
-                            if found == 1: first = hit[0].hex()
-                    if (found == 1 and checked == 1) or (first and found == 1 and not getattr(args,"sent",False)) or time.monotonic()-last > .15:
+                    if (hit := valid.match(row,query)) is not None:add(hit)
+                    if time.monotonic()-last > .15:
                         report(False)
-                        if first: args.sent = True
-                        last = time.monotonic()
+                        last=time.monotonic()
         report(True)
 
 def page(args):
@@ -101,7 +115,7 @@ def page(args):
         raise ValueError("page out of range")
     policy = Mounts()
     output = []
-    with contextlib.closing(database(args.session)) as db, Validator(policy) as valid:
+    with contextlib.closing(database(args.session)) as db, Validator(policy,fresh=True) as valid:
         query = Query(db.execute("SELECT query FROM state").fetchone()[0])
         rows = db.execute("SELECT path,name,ext,mode,size,mtime,rank,dev,ino FROM hits ORDER BY "
                           +SORTS[args.sort]+" LIMIT ? OFFSET ?",(PAGE,PAGE*args.number))
@@ -127,12 +141,22 @@ def main():
     s.add_argument("query")
     s.add_argument("--location",action="append",default=[])
     for flag in ("hidden","system-files","reindex"): s.add_argument("--"+flag,action="store_true")
+    w = sub.add_parser("watch")
+    w.add_argument("roots",nargs="+")
+    w.add_argument("--hidden",action="store_true")
+    w.add_argument("--system-files",action="store_true")
     p = sub.add_parser("page")
     p.add_argument("session")
     p.add_argument("number",type=int)
     p.add_argument("sort",choices=SORTS)
     args = parser.parse_args()
-    (scan if args.action == "scan" else page)(args)
+    if args.action == "watch":
+        from watcher import maintain
+        os.nice(10)
+        with contextlib.closing(Catalog(cache_home())) as cat:
+            maintain(cat,args.roots,args.hidden,args.system_files,emit)
+    else:
+        (scan if args.action == "scan" else page)(args)
 
 if __name__ == "__main__":
     try: main()

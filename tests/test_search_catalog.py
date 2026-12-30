@@ -64,6 +64,36 @@ class SearchTests(unittest.TestCase):
         (self.root / "link").symlink_to(outside, target_is_directory=True)
         self.index()
         self.assertEqual(self.query("not-in-scope.txt"), [])
+    def test_opt_in_content_and_zip_member_names_never_follow_links(self):
+        import zipfile
+        note=self.root/"notes.txt";note.write_text("Строка Cafe\u0301, план.")
+        (self.root/"binary.txt").write_bytes(b"abc\0private")
+        (self.root/"link.txt").symlink_to(note)
+        bundle=self.root/"archive.zip"
+        with zipfile.ZipFile(bundle,"w") as archive:archive.writestr("Документы/План.TXT","no extraction")
+        self.index()
+        self.assertEqual(self.query('content:"café"'),[str(note)])
+        self.assertEqual(self.query("content:private"),[])
+        self.assertEqual(self.query("archive:план"),[str(bundle)])
+        self.assertEqual(self.query("план"),[])
+    def test_permission_loss_remount_and_one_disk_scope(self):
+        import stat
+        if os.geteuid()==0:self.skipTest("root bypasses Unix permissions")
+        private=self.root/"private";private.mkdir()
+        (private/"unlisted").touch();self.index()
+        private.chmod(0o111)
+        try:self.assertEqual(self.query("unlisted"),[])
+        finally:private.chmod(0o700)
+        sibling=self.root/"mount";sibling.mkdir()
+        (sibling/"other-disk").touch()
+        raw=b"1 0 8:1 / / rw - ext4 /dev/a rw\n2 1 8:2 / "+os.fsencode(sibling)+b" rw - ext4 /dev/b rw\n"
+        policy=Mounts(raw)
+        found=list(self.catalog.reconcile(os.fsencode(self.root),policy,one_mount=True))
+        self.assertNotIn(os.fsencode(sibling/"other-disk"),[x[0] for x in found])
+        found=list(self.catalog.reconcile(os.fsencode(self.root),policy))
+        self.assertIn(os.fsencode(sibling/"other-disk"),[x[0] for x in found])
+        unplugged=Mounts(raw.replace(b"ext4 /dev/b",b"autofs systemd"))
+        self.assertEqual(list(self.catalog.find(os.fsencode(self.root),Query("other-disk"),unplugged)),[])
     def test_invalid_queries_are_not_broadened(self):
         for text in ("size:>wat", "modified:hello", "type:made-up", "ext:"):
             with self.subTest(text=text), self.assertRaises(ValueError):

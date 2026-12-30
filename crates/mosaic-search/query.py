@@ -25,16 +25,18 @@ def kind_of(mode, ext):
 
 class Query:
     def __init__(self, text):
-        self.names, self.filters = [], []
+        self.names, self.filters, self.reads = [], [], []
         self.ext = None
         if len(text) > 4096:
             raise ValueError("query too long")
         for token in shlex.split(fold(text)):
             key, sep, value = token.partition(":")
-            if not sep or key not in {"ext", "type", "size", "modified", "path"}:
+            if not sep or key not in {"ext", "type", "size", "modified", "path","content","archive"}:
                 self.names.append(token)
             elif not value:
                 raise ValueError(key)
+            elif key in ("content","archive"):
+                self.reads.append((key,value))
             elif key == "ext":
                 self.ext = value.lstrip(".")
                 self.filters.append(("ext", self.ext))
@@ -51,6 +53,7 @@ class Query:
                 unit = parsed[3] or "b"
                 base = 1024 if "i" in unit else 1000
                 power = "bkmgt".index(unit[0])
+                if len(parsed[2])>20:raise ValueError(key)
                 self.filters.append((parsed[1], int(float(parsed[2]) * base**power)))
             else:
                 if value == "today":
