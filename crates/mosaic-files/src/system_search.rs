@@ -45,10 +45,13 @@ struct Live {
     status: RefCell<String>,
     full: RefCell<Option<Rc<results::Window>>>,
     system_files: Cell<bool>,
+    monitor: RefCell<Option<worker::Stop>>,
+    monitor_note: RefCell<String>,
+    pending_update: Cell<bool>,
 }
 impl Drop for Live {
     fn drop(&mut self) {
-        for slot in [&mut self.action, &mut self.checking] {
+        for slot in [&mut self.action, &mut self.checking, &mut self.monitor] {
             if let Some(s) = slot.get_mut().take() {
                 s.cancel();
             }
@@ -118,6 +121,9 @@ pub(super) fn install(
         status: Default::default(),
         full: Default::default(),
         system_files: Default::default(),
+        monitor: Default::default(),
+        monitor_note: Default::default(),
+        pending_update: Default::default(),
     });
     let target = Rc::downgrade(&live);
     preview.connect_clicked(move |_| {
@@ -212,7 +218,7 @@ impl Live {
         if let Some(stop) = self.stop.borrow_mut().take() {
             stop.cancel();
         }
-        for slot in [&self.action, &self.checking] {
+        for slot in [&self.action, &self.checking, &self.monitor] {
             if let Some(s) = slot.borrow_mut().take() {
                 s.cancel();
             }
@@ -221,6 +227,8 @@ impl Live {
         if let Some(f) = full {
             f.win.close();
         }
+        self.pending_update.set(false);
+        self.monitor_note.borrow_mut().clear();
         self.key.borrow_mut().take();
         self.session.borrow_mut().take();
         self.first.borrow_mut().take();
@@ -229,6 +237,9 @@ impl Live {
         *self.status.borrow_mut() = tr("Поиск по доступным каталогам…").into();
     }
     fn begin(self: &Rc<Self>, reindex: bool) {
+        self.launch(reindex, false);
+    }
+    fn launch(self: &Rc<Self>, reindex: bool, refresh: bool) {
         let Some(entry) = self.entry.upgrade() else {
             return;
         };
@@ -249,10 +260,25 @@ impl Live {
             hidden: (self.hidden)(),
             system_files: self.system_files.get(),
         };
-        if !reindex && self.key.borrow().as_ref() == Some(&req) {
+        if !refresh && !reindex && self.key.borrow().as_ref() == Some(&req) {
             return;
         }
+        let saved = refresh.then(|| {
+            (
+                self.full.take(),
+                self.monitor.take(),
+                self.monitor_note.take(),
+            )
+        });
         self.reset();
+        if let Some((full, monitor, note)) = saved {
+            self.monitor.replace(monitor);
+            self.monitor_note.replace(note);
+            if let Some(f) = &full {
+                f.invalidate();
+            }
+            self.full.replace(full);
+        }
         self.strip.set_visible(true);
         *self.key.borrow_mut() = Some(req.clone());
         let generation = self.generation.get();
@@ -291,6 +317,67 @@ impl Live {
                         *l.status.borrow_mut() =
                             format!("{}: {}", label("Ошибка поиска", "Search failed"), error);
                         l.stop.borrow_mut().take();
+                    }
+                }
+                l.render();
+                if l.pending_update.get() && l.stop.borrow().is_none() {
+                    l.pending_update.set(false);
+                    l.launch(false, true);
+                    return;
+                }
+            }
+        });
+    }
+    fn watch(self: &Rc<Self>, enabled: bool) {
+        if let Some(s) = self.monitor.take() {
+            s.cancel();
+        }
+        self.monitor_note.borrow_mut().clear();
+        self.pending_update.set(false);
+        if !enabled {
+            self.render();
+            return;
+        }
+        let Some(req) = self.key.borrow().clone() else {
+            return;
+        };
+        let (stop, rx) = worker::observe(req);
+        self.monitor.replace(Some(stop.clone()));
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(event) = rx.recv().await {
+                let Some(l) = weak.upgrade() else {
+                    return;
+                };
+                if !stop.live() {
+                    return;
+                }
+                match event {
+                    Ok(observed) => {
+                        *l.monitor_note.borrow_mut() = format!(
+                            "{}: {}{}",
+                            label("Под наблюдением", "Watched"),
+                            observed.watching,
+                            if observed.partial {
+                                label(" (частично)", " (partial)")
+                            } else {
+                                ""
+                            }
+                        );
+                        if observed.changed {
+                            if l.stop.borrow().is_none() {
+                                l.launch(false, true);
+                            } else {
+                                l.pending_update.set(true);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        l.monitor.take();
+                        if let Some(f) = l.full.borrow().as_ref() {
+                            f.uncheck_monitor();
+                        }
+                        *l.monitor_note.borrow_mut() = e;
                     }
                 }
                 l.render();
@@ -371,7 +458,7 @@ impl Live {
             label("Результаты", "Results"),
             self.found.get()
         ));
-        let status = format!(
+        let mut status = format!(
             "{} · {}: {} · {}: {}",
             self.status.borrow(),
             label("Найдено", "Found"),
@@ -379,6 +466,10 @@ impl Live {
             label("Проверено", "Checked"),
             self.checked.get()
         );
+        if !self.monitor_note.borrow().is_empty() {
+            status.push_str(" · ");
+            status.push_str(&self.monitor_note.borrow());
+        }
         let path = self.first.borrow().as_ref().and_then(worker::Row::file);
         self.preview.set_sensitive(path.is_some());
         let text = path

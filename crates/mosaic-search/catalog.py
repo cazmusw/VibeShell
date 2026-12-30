@@ -6,6 +6,7 @@ import os
 import sqlite3
 import stat
 import time
+import tempfile
 from pathlib import Path
 from policy import norm, under
 from query import display, fold
@@ -113,6 +114,8 @@ class Catalog:
         return str(s.st_dev),str(s.st_ino),s.st_mtime_ns,s.st_ctime_ns
     def reconcile(self,root,mounts,recursive=True,hidden=False,system=False,force=False,watch=None,yield_cached=True,one_mount=False,waiting=None):
         root = norm(root)
+        runtime=os.environ.get("XDG_RUNTIME_DIR")
+        sessions=os.fsencode(os.path.join(runtime,"mosaic-search-sessions") if runtime and os.path.isabs(runtime) else os.path.join(tempfile.gettempdir(),"mosaic-search-sessions-%d"%os.geteuid()))
         # One writer across windows and processes. Directory freshness is proved
         # only after finishing that directory; interrupted work resumes on demand.
         disk=mounts.mount(root) if one_mount else None
@@ -127,7 +130,7 @@ class Catalog:
                 seq,path = edge
                 self.db.execute("DELETE FROM frontier WHERE id=?",(seq,))
                 if (not system and (under(path,b"/nix/store") or
-                    (path != root and os.path.basename(path) in (b".cache",b"node_modules",b"target",b".git")))) or under(path,os.fsencode(self.home)):
+                    (path != root and os.path.basename(path) in (b".cache",b"node_modules",b"target",b".git")))) or under(path,os.fsencode(self.home)) or under(path,sessions):
                     self.db.commit()
                     continue
                 try: fd = mounts.readable_dir(path,root)

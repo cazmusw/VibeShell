@@ -60,20 +60,22 @@ class Watch:
             paths,rebuild=self.decode(block);dirty.update(paths);overflow|=rebuild
         return dirty,overflow
 
-def maintain(catalog,roots,hidden=False,system=False,progress=None):
+def maintain(catalog,roots,hidden=False,system=False,progress=None,scope='recursive'):
     roots=[norm(r) for r in roots]
     with Watch() as watch:
         due=time.monotonic()+120
-        todo=roots;force=False
+        todo=roots;force=False;changed=False;ready=False
         while True:
             mounts=Mounts()
             for root in todo:
                 if not any(under(root,r) for r in roots):continue
-                for _ in catalog.reconcile(root,mounts,hidden=hidden,system=system,force=force,
+                for _ in catalog.reconcile(root,mounts,recursive=scope!='folder',one_mount=scope=='disk',hidden=hidden,system=system,force=force,
                                            watch=watch.add,yield_cached=False):
                     pass
-            if progress:progress({"watching":len(watch.paths),"partial":watch.partial})
+            if progress and (not ready or changed):progress({"ready":True,"changed":changed,"watching":len(watch.paths),"partial":watch.partial})
+            ready=True
             dirty,overflow=watch.wait(max(0,due-time.monotonic()))
+            changed=bool(dirty) or overflow or watch.partial and time.monotonic()>=due
             if overflow or time.monotonic()>=due:
                 due=time.monotonic()+120
                 todo=roots;force=overflow

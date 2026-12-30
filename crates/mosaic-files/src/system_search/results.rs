@@ -20,6 +20,7 @@ pub(super) struct Window {
     next: gtk::Button,
     stop: gtk::Button,
     page_label: gtk::Label,
+    monitor_switch: gtk::CheckButton,
     dirty: Cell<bool>,
     busy: Cell<bool>,
     reading: RefCell<Option<worker::Stop>>,
@@ -109,6 +110,27 @@ impl Window {
         bar.append(&system);
         bar.append(&reindex);
         body.append(&bar);
+        let monitor = gtk::CheckButton::with_label(label(
+            "Следить за изменениями в выбранной папке",
+            "Watch selected folders for changes",
+        ));
+        let eligible = l.key.borrow().as_ref().is_some_and(|r| match r.scope {
+            "folder" | "recursive" => r.root != std::path::Path::new("/"),
+            "selected" => {
+                !r.locations.is_empty()
+                    && r.locations.iter().all(|p| p != std::path::Path::new("/"))
+            }
+            _ => false,
+        });
+        monitor.set_sensitive(eligible);
+        monitor.set_active(l.monitor.borrow().is_some());
+        body.append(&monitor);
+        let weak = Rc::downgrade(l);
+        monitor.connect_toggled(move |b| {
+            if let Some(l) = weak.upgrade() {
+                l.watch(b.is_active());
+            }
+        });
         let model = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::MultiSelection::new(Some(model.clone()));
         let factory = gtk::SignalListItemFactory::new();
@@ -206,6 +228,7 @@ impl Window {
             next: next.clone(),
             stop: stop.clone(),
             page_label,
+            monitor_switch: monitor.clone(),
             dirty: Cell::new(false),
             busy: Cell::new(false),
             reading: Default::default(),
@@ -252,6 +275,7 @@ impl Window {
         let weak = Rc::downgrade(l);
         stop.connect_clicked(move |_| {
             if let Some(l) = weak.upgrade() {
+                l.watch(false);
                 if let Some(s) = l.stop.borrow_mut().take() {
                     s.cancel();
                 }
@@ -425,6 +449,7 @@ impl Window {
         win.connect_close_request(move |_| {
             if let Some(l) = weak.upgrade() {
                 l.full.borrow_mut().take();
+                l.watch(false);
             }
             glib::Propagation::Proceed
         });
@@ -459,6 +484,16 @@ impl Window {
             .filter_map(worker::Row::file)
             .collect()
     }
+    pub(super) fn uncheck_monitor(&self) {
+        self.monitor_switch.set_active(false);
+    }
+    pub(super) fn invalidate(&self) {
+        if let Some(s) = self.reading.take() {
+            s.cancel();
+        }
+        self.model.remove_all();
+        self.page.set(0);
+    }
     pub(super) fn needs_more(&self, found: u64) -> bool {
         u64::from(self.model.n_items()) < found.saturating_sub(self.page.get() * PAGE).min(PAGE)
     }
@@ -486,6 +521,7 @@ impl Window {
             self.dirty.set(true);
             return;
         }
+        let generation = l.generation.get();
         let n = self.page.get();
         let sort_id = self.sort.selected();
         let sort = SORTS.get(sort_id as usize).copied().unwrap_or("relevance");
@@ -502,7 +538,12 @@ impl Window {
             };
             f.reading.borrow_mut().take();
             f.busy.set(false);
-            if f.page.get() == n && f.sort.selected() == sort_id {
+            if f.owner
+                .upgrade()
+                .is_some_and(|l| l.generation.get() == generation)
+                && f.page.get() == n
+                && f.sort.selected() == sort_id
+            {
                 match result {
                     Ok(Ok(rows)) => {
                         let same = rows.len() == f.model.n_items() as usize

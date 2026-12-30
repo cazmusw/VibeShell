@@ -54,6 +54,21 @@ class Sessions(unittest.TestCase):
         finally: middle.chmod(0o700)
         target.unlink()
         self.assertEqual(self.run_service("preview",self.session)[0]["rows"],[])
+    def test_observe_then_renamed_file_updates_without_manual_reindex(self):
+        import select, time
+        target=self.tree/"before.txt"
+        target.touch()
+        observer=subprocess.Popen([sys.executable,"-B",str(SERVICE),"observe","recursive",str(self.tree)],
+                                  env=self.env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,bufsize=0)
+        try:
+            self.assertTrue(select.select([observer.stdout],[],[],3)[0])
+            self.assertTrue(json.loads(observer.stdout.readline())["ready"])
+            target.rename(self.tree/"after.txt")
+            self.assertTrue(select.select([observer.stdout],[],[],3)[0])
+            self.assertTrue(json.loads(observer.stdout.readline())["changed"])
+            self.assertEqual(self.run_service("scan",self.session,"recursive",self.tree,"after.txt")[-1]["found"],1)
+        finally:
+            observer.terminate();observer.communicate(timeout=3)
     def test_parallel_tabs_and_hidden_scope(self):
         nested = self.tree / "A"
         nested.mkdir()

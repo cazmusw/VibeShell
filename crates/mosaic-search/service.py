@@ -161,14 +161,26 @@ def main():
     p.add_argument("session")
     p.add_argument("number",type=int)
     p.add_argument("sort",choices=SORTS)
+    ob=sub.add_parser("observe")
+    ob.add_argument("scope",choices=("folder","recursive","disk","home","system","selected"));ob.add_argument("root")
+    ob.add_argument("--location",action="append",default=[]);ob.add_argument("--hidden",action="store_true");ob.add_argument("--system-files",action="store_true")
     preview=sub.add_parser("preview");preview.add_argument("session")
     verify=sub.add_parser("verify");verify.add_argument("session");verify.add_argument("paths",nargs="+")
     args = parser.parse_args()
-    if args.action == "watch":
+    if args.action in ("watch","observe"):
         from watcher import maintain
+        import fcntl
         os.nice(10)
+        scope=getattr(args,"scope","recursive")
+        roots=args.roots if args.action=="watch" else roots_for(scope,args.root,args.location,Mounts())
+        if any(norm(p)==b"/" for p in roots) or scope not in ("folder","recursive","selected"):
+            raise ValueError("Monitor explicit subdirectories only, not a whole system or disk")
         with contextlib.closing(Catalog(cache_home())) as cat:
-            maintain(cat,args.roots,args.hidden,args.system_files,emit)
+            lease=cat.home/"monitor.lock";owned_file(lease)
+            with open(lease,"rb") as lock:
+                try:fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError:raise ValueError("A Mosaic search monitor is already running") from None
+                maintain(cat,roots,args.hidden,args.system_files,emit,scope)
     else:
         (scan if args.action == "scan" else page)(args)
 

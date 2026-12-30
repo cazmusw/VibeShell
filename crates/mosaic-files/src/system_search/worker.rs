@@ -114,12 +114,7 @@ impl Job {
         if !self.stop.live() {
             return Ok(());
         }
-        let dir = Arc::new(
-            tempfile::Builder::new()
-                .prefix("mosaic-search-")
-                .tempdir()
-                .map_err(|e| e.to_string())?,
-        );
+        let dir = Arc::new(session_dir().map_err(|e| e.to_string())?);
         let mut cmd = command();
         let r = &self.request;
         cmd.arg("scan");
@@ -278,4 +273,106 @@ pub(super) fn read(session: &Path, request: ReadPage, stop: &Stop) -> Result<Vec
     }
     let page: Page = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     Ok(page.rows)
+}
+
+fn session_dir() -> std::io::Result<TempDir> {
+    use std::{
+        fs,
+        os::unix::fs::{DirBuilderExt, MetadataExt},
+    };
+    let uid = rustix::process::geteuid().as_raw();
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .map_or_else(
+            || std::env::temp_dir().join(format!("mosaic-search-sessions-{uid}")),
+            |p| p.join("mosaic-search-sessions"),
+        );
+    match fs::DirBuilder::new().mode(0o700).create(&base) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let metadata = base.symlink_metadata()?;
+    if !metadata.is_dir() || metadata.uid() != uid || metadata.mode() & 0o077 != 0 {
+        return Err(std::io::Error::other(
+            "search session directory is not private",
+        ));
+    }
+    tempfile::Builder::new().prefix("session-").tempdir_in(base)
+}
+#[derive(Deserialize)]
+pub(super) struct Observation {
+    pub changed: bool,
+    pub partial: bool,
+    pub watching: u64,
+}
+pub(super) fn observe(r: Request) -> (Stop, Receiver<Result<Observation, String>>) {
+    let stop = Stop::default();
+    let token = stop.clone();
+    let (tx, rx) = async_channel::bounded(2);
+    gio::spawn_blocking(move || {
+        let run = || -> Result<(), String> {
+            let mut cmd = command();
+            cmd.arg("observe");
+            if r.hidden {
+                cmd.arg("--hidden");
+            }
+            if r.system_files {
+                cmd.arg("--system-files");
+            }
+            for p in &r.locations {
+                cmd.arg("--location").arg(p);
+            }
+            cmd.arg("--").arg(r.scope).arg(&r.root);
+            let mut guard = token.child.lock().unwrap_or_else(|e| e.into_inner());
+            if !token.live() {
+                return Ok(());
+            }
+            let mut child = cmd
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(|e| e.to_string())?;
+            let stdout = child.stdout.take().ok_or("missing stdout")?;
+            *guard = Some(child);
+            drop(guard);
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                if !token.live() {
+                    break;
+                }
+                let Ok(event) = serde_json::from_str::<Observation>(&line) else {
+                    token.cancel();
+                    break;
+                };
+                if tx.send_blocking(Ok(event)).is_err() {
+                    token.cancel();
+                    break;
+                }
+            }
+            let proc = token
+                .child
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take()
+                .ok_or("missing child")?;
+            let out = proc.wait_with_output().map_err(|e| e.to_string())?;
+            if !out.status.success() && token.live() {
+                return Err(String::from_utf8_lossy(&out.stderr)
+                    .trim()
+                    .chars()
+                    .take(500)
+                    .collect());
+            }
+            Ok(())
+        };
+        if let Err(e) = run() {
+            let _ = tx.send_blocking(Err(e));
+        }
+    });
+    (stop, rx)
 }
