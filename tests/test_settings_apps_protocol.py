@@ -77,6 +77,10 @@ else:
     else: raise SystemExit("unexpected editor operation")
 '''
 
+from fs_test_context import needs_host_metadata
+
+
+@needs_host_metadata
 class Protocol(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()

@@ -13,6 +13,8 @@ import sys
 import tempfile
 import unittest
 
+from fs_test_context import needs_host_metadata
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/mosaic-nixos-editor"
 GIT = shutil.which("git")
 
@@ -71,6 +73,7 @@ class Editor(unittest.TestCase):
         return {"op":"profile-preview", "profile":profile, "root":str(self.root),
                 "revision":self.m.digest(self.old.encode())}
 
+    @needs_host_metadata
     def test_profile_catalog_rejects_bad_types_and_values(self):
         req=self.preferences()
         for key, value in [("services.printing.enable",1),("boot.loader.timeout",False),
@@ -164,6 +167,7 @@ class Editor(unittest.TestCase):
                 self.m.package_request(req,self.runner,True)
         self.assertEqual(self.read(self.path),self.old)
 
+    @needs_host_metadata
     def test_profile_transaction(self):
         req = self.preferences()
         call = lambda op: self.m.profile_request(dict(req,op=op),self.runner)
@@ -256,6 +260,7 @@ class Editor(unittest.TestCase):
         d = self.draft()
         return {**d,"token":self.call("preview", **d)["token"],"confirmed":True}
 
+    @needs_host_metadata
     def test_listing_and_lossless_text_no_untracked_content(self):
         self.write("secret.env","never read this")
         self.assertIn(self.path,self.call("list")["files"])
@@ -265,6 +270,7 @@ class Editor(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 self.call("read",path=path)
 
+    @needs_host_metadata
     def test_preview_no_write_apply_exact_bytes_and_mode(self):
         self.write("secret.env","do not include untracked data")
         os.chmod(self.root / self.path,0o744)
@@ -279,6 +285,7 @@ class Editor(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((self.root/self.path).stat().st_mode),0o744)
         self.assertEqual(self.git("diff","--check"),None)
 
+    @needs_host_metadata
     def test_confirm_revision_and_other_sources_cannot_drift(self):
         p = self.confirmed()
         for change in [{"confirmed":False},{"token":"0"*64},{"text":"different"}]:
@@ -292,6 +299,7 @@ class Editor(unittest.TestCase):
             self.call("preview",**self.draft() | {"revision":p["revision"]})
         self.assertEqual(self.switches,0)
 
+    @needs_host_metadata
     def test_validation_failure_never_commits_or_activates(self):
         p = self.confirmed()
         def invalid(*_): raise ValueError("invalid")
@@ -301,6 +309,7 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.read(self.path),self.old)
         self.assertEqual(self.switches,0)
 
+    @needs_host_metadata
     def test_failure_after_save_restores_source_without_clobbering_other_writer(self):
         p = self.confirmed()
         def denied(*_): raise ValueError("denied")
@@ -316,6 +325,7 @@ class Editor(unittest.TestCase):
             self.call("apply",**p)
         self.assertEqual(self.read(self.path),"other writer")
 
+    @needs_host_metadata
     def test_changed_sibling_during_build_does_not_activate(self):
         p = self.confirmed()
         def race(*_):
@@ -327,6 +337,7 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.read(self.path),self.old)
         self.assertEqual(self.switches,0)
 
+    @needs_host_metadata
     def test_symlink_hardlink_secret_and_wrong_host_refused(self):
         p = self.confirmed()
         with self.assertRaises(ValueError):
@@ -348,6 +359,7 @@ class Editor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"sensitive"):
             self.call("read",path=self.path)
 
+    @needs_host_metadata
     def test_generated_lock_is_scoped_to_single_input(self):
         original = self.lock()
         path = "flake.lock"
@@ -365,6 +377,7 @@ class Editor(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.call("preview",input="nixpkgs",**(d|{"text":json.dumps(original)}))
 
+    @needs_host_metadata
     def test_crash_recovery_does_not_guess_at_system_state(self):
         class PowerCut(BaseException): pass
         p = self.confirmed()
@@ -390,6 +403,7 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.read(self.path),self.old)
         self.assertNotIn("pending",self.call("list"))
 
+    @needs_host_metadata
     def test_successful_exit_but_wrong_active_generation_is_not_success(self):
         p = self.confirmed()
         self.runner.activate = lambda *_: None
@@ -397,6 +411,7 @@ class Editor(unittest.TestCase):
             self.call("apply",**p)
         self.assertEqual(self.read(self.path),self.old)
 
+    @needs_host_metadata
     def test_cancel_during_preparation_has_no_source_side_effects(self):
         p=self.confirmed()
         def stopped(*_):
@@ -409,6 +424,7 @@ class Editor(unittest.TestCase):
         self.assertNotIn("pending",self.call("list"))
         self.assertEqual(self.read(self.path),self.old)
 
+    @needs_host_metadata
     def test_tracked_secret_does_not_disable_reading_safe_components(self):
         name="modules/private-key.nix"
         self.write(name,"do not read contents")
@@ -418,6 +434,7 @@ class Editor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"private"):
             self.call("preview",**self.draft())
 
+    @needs_host_metadata
     def test_real_json_protocol_cli_rejects_missing_nix_without_edit(self):
         # Package paths are installed constants, not environment/request overrides.
         cli=Path(self.tmp.name)/"editor"
@@ -500,6 +517,7 @@ class Editor(unittest.TestCase):
             acl.assert_not_called()
         self.assertEqual(self.read(self.path),self.old)
 
+    @needs_host_metadata
     def test_unavailable_xattr_listing_does_not_authorize_replacement(self):
         import errno
         from unittest.mock import patch
@@ -511,6 +529,7 @@ class Editor(unittest.TestCase):
             self.assertEqual(self.read(self.path),self.old)
             self.assertEqual(self.switches,0)
 
+    @needs_host_metadata
     def test_source_metadata_not_silently_discarded(self):
         f=self.root/self.path
         try: os.setxattr(f,"user.mosaic-fixture",b"preserve")
@@ -534,6 +553,7 @@ class Editor(unittest.TestCase):
         self.assertEqual(proc.stderr,b"")
         self.assertEqual(json.loads(proc.stdout)["ok"],False)
 
+    @needs_host_metadata
     def test_full_effective_diff_includes_prior_unstaged_edits(self):
         self.write("flake.nix","{ outputs = _: { pending = 235; }; }\n")
         d=self.draft()
@@ -544,6 +564,7 @@ class Editor(unittest.TestCase):
         self.assertIn("Nix store",reviewed["store_warning"])
         self.assertEqual(self.read(self.path),self.old)
 
+    @needs_host_metadata
     def test_staged_changes_rejected_even_if_worktree_matches_head(self):
         self.write("flake.nix","{ outputs = _: { staged = true; }; }\n")
         self.git("add","flake.nix")
@@ -552,6 +573,7 @@ class Editor(unittest.TestCase):
             self.call("preview",**self.draft())
         self.assertEqual(self.read(self.path),self.old)
 
+    @needs_host_metadata
     def test_privately_permissioned_file_is_not_exported_or_printed(self):
         d=self.draft()
         f=self.root/"flake.nix"
@@ -562,6 +584,7 @@ class Editor(unittest.TestCase):
             self.call("read",path="flake.nix")
         self.assertEqual(self.read(self.path),self.old)
 
+    @needs_host_metadata
     def test_split_profile_on_failure_keeps_journal_not_guessed_rollback(self):
         p=self.confirmed()
         def partly_activated(*_):
@@ -590,6 +613,7 @@ class Editor(unittest.TestCase):
         self.assertTrue(history)
         self.assertTrue(all(c[0]!="/run/wrappers/bin/pkexec" for c in history))
 
+    @needs_host_metadata
     def test_ignored_known_local_override_is_not_read_or_silently_discarded(self):
         (self.root/"settings").mkdir()
         private=self.root/"settings/easyeffects-local.nix"
@@ -599,6 +623,7 @@ class Editor(unittest.TestCase):
             self.call("preview",**self.draft())
         self.assertEqual(self.read(self.path),self.old)
 
+    @needs_host_metadata
     def test_unrelated_generation_drift_stops_apply_before_saving(self):
         p=self.confirmed()
         self.active="/nix/store/"+"d"*32+"-elsewhere"
@@ -607,6 +632,7 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.read(self.path),self.old)
         self.assertEqual(self.switches,0)
 
+    @needs_host_metadata
     def test_identical_current_and_boot_outputs_save_text_without_claiming_switch(self):
         self.built=self.active
         p=self.confirmed()
@@ -616,6 +642,7 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.read(self.path),self.new)
         self.assertEqual(self.switches,0)
 
+    @needs_host_metadata
     def test_literal_passphrases_are_blocked_without_echoing_values(self):
         for text in ['{ wireless.psk = "private fixture"; }',
                      '{"preSharedKey":"private fixture"}',
@@ -625,6 +652,7 @@ class Editor(unittest.TestCase):
                 self.call("read",path=self.path)
             self.assertNotIn("private fixture",str(e.exception))
 
+    @needs_host_metadata
     def test_git_baseline_reads_disable_replacement_refs(self):
         actual=self.runner.run
         invocations=[]

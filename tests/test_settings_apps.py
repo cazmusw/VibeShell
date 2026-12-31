@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/settings_apps"))
 import apps
+from fs_test_context import needs_host_metadata
 
 
 class AppLogic(unittest.TestCase):
@@ -78,6 +79,7 @@ class AppLogic(unittest.TestCase):
                         apps.copy_sources(root,rejected)
                     self.assertFalse(rejected.exists())
 
+    @needs_host_metadata
     def test_snapshot_rejects_symlink_and_never_copies_untracked(self):
         with tempfile.TemporaryDirectory() as t:
             root = Path(t)/"fixture"; root.mkdir()
