@@ -7,6 +7,7 @@ Uses private HOME/XDG, Wayland Labwc, D-Bus, registryd, PID/network namespaces a
 the application's packaged worker. Never use a personal archive for this test.
 """
 import ast, json, os, subprocess, sys, time, tempfile, shutil, re
+from archive_atspi import walk_ids, scoped_entries, live_frame, dropdown_state
 from pathlib import Path
 out = Path(sys.argv[1]).resolve()
 bin = Path(sys.argv[2]).resolve()
@@ -102,13 +103,19 @@ def keys(*args):
     v=call([wtype,*args]);assert v.returncode==0,v.stderr
 def invoke(k):
     v=action(path,'Activate',k,'[]','{}');assert v.returncode==0,v.stderr
+app_root='/org/a11y/atspi/accessible/root'
+last_global_scan={}
+def children(node):
+    response=atspi(owner,node,'org.a11y.atspi.Accessible.GetChildren')
+    return [p for d,p in re.findall(r"'(:[0-9.]+)', (?:objectpath )?'([^']+)'",response.stdout)
+            if d==owner]
+def cache_entries():
+    result=atspi(owner,'/org/a11y/atspi/cache','org.a11y.atspi.Cache.GetItems')
+    assert result.returncode==0,result.stderr
+    return ast.literal_eval(re.sub(r"\b(objectpath|uint32|int32) |@[a-z0-9()]+ ","",result.stdout))[0]
 def tree():
-    nodes=['/org/a11y/atspi/accessible/root'];seen=set(nodes)
-    for o in nodes:
-        ch=atspi(owner,o,'org.a11y.atspi.Accessible.GetChildren')
-        for d,p in re.findall(r"'(:[0-9.]+)', (?:objectpath )?'([^']+)'",ch.stdout):
-            if d==owner and p not in seen and len(nodes)<500:
-                nodes.append(p);seen.add(p)
+    ids,clipped=walk_ids(app_root,children)
+    last_global_scan.update(reached=len(ids),clipped=clipped)
     return atspi(owner,'/org/a11y/atspi/cache','org.a11y.atspi.Cache.GetItems').stdout
 try:
     launch([base/'dbus-daemon','--nofork','--config-file='+str(root/'private.conf')],'dbus')
@@ -172,6 +179,50 @@ try:
         focus_control(control)
         keys('-k','space','-k','Home',*(['-k','Down']*steps),'-k','Return')
         wait(lambda:dropdown_selected(field or target,target))
+    def extraction_scope(title):
+        # The old global walk silently stopped at 500 nodes. In the late EN
+        # extraction scenario several earlier document windows are still open.
+        # Start from the one current live native frame, preserving the same
+        # traversal bound. Do not satisfy assertions with stale cached nodes.
+        tops=children(app_root)
+        frame=live_frame(tops,cache_entries(),title)
+        if frame is None:
+            return [],{'frames':len(tops),'frame':None,'global':dict(last_global_scan)}
+        ids,clipped=walk_ids(frame,children)
+        assert not clipped, f'Extraction subtree exceeds traversal bound: {len(ids)}'
+        entries=scoped_entries(cache_entries(),ids)
+        return entries,{'frames':len(tops),'frame':frame,'reachable':len(ids),
+                        'cached':len(entries),'global':dict(last_global_scan)}
+
+    def extraction_dropdown(title, field, current, target, steps):
+        evidence={}
+        def selected_control(value):
+            entries,stats=extraction_scope(title)
+            evidence.update(stats)
+            evidence['controls']=[(e[0][1],e[6],e[7]) for e in entries
+                                  if e[7] in {11,62}][:24]
+            evidence['displayed']=[e[6] for e in entries
+                                   if e[7]==29 and e[6] in {current,target}]
+            return dropdown_state(entries,field,value)
+        try:
+            control=wait(lambda:selected_control(current))
+            print('PASS AT-SPI extraction precondition',field,current,
+                  control[0][1],evidence,flush=True)
+            focus_control(control)
+            keys('-k','space','-k','Home',*(['-k','Down']*steps),'-k','Return')
+            updated=wait(lambda:selected_control(target))
+            assert updated[0][1]==control[0][1], 'dropdown changed identity'
+            print('PASS AT-SPI extraction selected',field,target,updated[0][1],flush=True)
+        except (RuntimeError,AssertionError) as failure:
+            # Print the observed, bounded live-frame diagnostics before the
+            # original failure propagates; no timeout increase or substitution.
+            control_id=locals().get('control')
+            if control_id is not None:
+                state=atspi(owner,control_id[0][1],'org.a11y.atspi.Accessible.GetState')
+                evidence['toggle_state']=state.stdout.strip()[:160]
+            print('Extraction dropdown failure',field,current,target,evidence,
+                  type(failure).__name__,flush=True)
+            raise
     def row(prefix):
         return next((e for e in nodes() if e[7]==90 and
                      (e[6]==prefix or e[6].startswith(prefix+' '))),None)
@@ -495,14 +546,19 @@ try:
         for name,value,date in [('old.txt','old destination',946684800),('newer.txt','newer destination',1893456000)]:
             item=dest/name;item.write_text(value);os.utime(item,(date,date))
         v=call([*sandbox,bin,'--extract-here','--',target]);assert v.returncode==0
-        wait(lambda:modal('Extraction path and options'))
-        e=next((e for e in find('Destination directory') if 'org.a11y.atspi.EditableText' in e[5]),None)
-        assert e,'destination path is not editable'
+        extraction_title='Extraction path and options'
+        wait(lambda:modal(extraction_title))
+        def extraction_find(name,role=None,interface=None):
+            entries,_=extraction_scope(extraction_title)
+            return next((e for e in find(name,role,entries)
+                         if interface is None or interface in e[5]),None)
+        e=wait(lambda:extraction_find('Destination directory',interface='org.a11y.atspi.EditableText'))
         v=atspi(owner,e[0][1],'org.a11y.atspi.EditableText.SetTextContents',str(dest))
         assert v.returncode==0 and 'true' in v.stdout,(v.stdout,v.stderr)
-        choose_dropdown('Extract and replace files','Fresh existing files only',2,'Update files')
-        choose_dropdown('Ask','Replace',1,'Conflicts when merging into an existing directory')
-        action_on(wait(lambda:next(iter(find('OK',43)),None)))
+        assert read_text(e)==str(dest), 'destination value did not reach extraction frame'
+        extraction_dropdown(extraction_title,'Update files','Extract and replace files','Fresh existing files only',2)
+        extraction_dropdown(extraction_title,'Conflicts when merging into an existing directory','Ask','Replace',1)
+        action_on(wait(lambda:extraction_find('OK',43)))
         wait(lambda:(dest/'old.txt').read_text()=='from archive')
         assert (dest/'newer.txt').read_text()=='newer destination'
         assert not (dest/'missing.txt').exists(),'Fresh incorrectly created absent file'

@@ -4,6 +4,8 @@ on:
     paths:
       - 'crates/mosaic-archive/**'
       - 'tests/platform/archive_window_smoke.py'
+      - 'tests/platform/archive_atspi.py'
+      - 'tests/platform/test_archive_atspi.py'
       - 'tests/platform/archive_dialog_check.py'
       - 'nix/archive-classic-check.nix'
       - 'nix/archive-sandbox.nix'
@@ -30,6 +32,8 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - name: Verify bounded AT-SPI selection regression
+        run: python3 -B tests/platform/test_archive_atspi.py
       - name: Run archive window and worker
         shell: bash
         run: |
