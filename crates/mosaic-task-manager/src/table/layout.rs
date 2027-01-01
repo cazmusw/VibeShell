@@ -23,10 +23,42 @@ fn cols(view: &gtk::ColumnView) -> Vec<gtk::ColumnViewColumn> {
         .filter_map(|i| l.item(i).and_downcast::<gtk::ColumnViewColumn>())
         .collect()
 }
-fn move_to(v: &gtk::ColumnView, c: &gtk::ColumnViewColumn, p: usize) {
+// GTK 4.22 and 4.24 create newly visible column cells by iterating all
+// GtkListView widget children, including GtkListHeaderWidget section headers.
+// Those extra cells survive header teardown and leave dangling widget pointers.
+// Unsetting the header factory synchronously releases only section-header
+// widgets; it leaves the section sorter, row model, selection and sort intact.
+// All structural visibility changes share this small, synchronous transaction.
+fn without_section_headers(view: &gtk::ColumnView, edit: impl FnOnce()) {
+    struct Restore<'a>(&'a gtk::ColumnView, Option<gtk::ListItemFactory>);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            if let Some(factory) = &self.1 {
+                self.0.set_header_factory(Some(factory));
+            }
+        }
+    }
+    let restore = Restore(view, view.header_factory());
+    if restore.1.is_some() {
+        view.set_header_factory(None::<&gtk::ListItemFactory>);
+    }
+    edit();
+}
+fn set_visible(column: &gtk::ColumnViewColumn, visible: bool) {
+    if column.is_visible() == visible {
+        return;
+    }
+    if let Some(view) = column.column_view() {
+        without_section_headers(&view, || column.set_visible(visible));
+    } else {
+        column.set_visible(visible);
+    }
+}
+pub(super) fn move_to(v: &gtk::ColumnView, c: &gtk::ColumnViewColumn, p: usize) {
     let all = cols(v);
-    if p < all.len() && all.get(p) != Some(c) {
-        v.remove_column(c);
+    if p < all.len() && all.contains(c) && all.get(p) != Some(c) {
+        // GTK's own drag reorder uses insert_column on an existing column.
+        // Explicit remove_column destroys its bound cells and clears its sort.
         v.insert_column(p as u32, c);
     }
 }
@@ -160,20 +192,28 @@ impl Layout {
         self.applying.set(true);
         let s = self.pages.borrow().pages[usize::from(self.details.get())].clone();
         let all = cols(&view);
-        for c in &all {
-            c.set_visible(c.id().as_deref() == Some("name"));
-        }
-        for (i, item) in state::parse(&s).iter().enumerate() {
-            if let Some(c) = all.iter().find(|c| c.id().as_deref() == Some(&item.id)) {
-                c.set_visible(item.enabled);
-                c.set_fixed_width(if item.width < 0 {
-                    super::columns::fit_width(&view, c)
-                } else {
-                    item.width
+        let entries = state::parse(&s);
+        without_section_headers(&view, || {
+            // Do not hide and re-show unchanged columns: it tears down useful
+            // cells, including the currently focused cell.
+            for c in &all {
+                let show = c.id().is_some_and(|id| {
+                    id.as_str() == "name"
+                        || entries.iter().any(|e| e.id == id.as_str() && e.enabled)
                 });
-                move_to(&view, c, i);
+                c.set_visible(show);
             }
-        }
+            for (i, item) in entries.iter().enumerate() {
+                if let Some(c) = all.iter().find(|c| c.id().as_deref() == Some(&item.id)) {
+                    c.set_fixed_width(if item.width < 0 {
+                        super::columns::fit_width(&view, c)
+                    } else {
+                        item.width
+                    });
+                    move_to(&view, c, i);
+                }
+            }
+        });
         let (key, desc) = state::sort(&s).unwrap_or(("cpu", true));
         if let Some(c) = all.iter().find(|c| c.id().as_deref() == Some(key)) {
             view.sort_by_column(
@@ -411,7 +451,7 @@ pub(super) fn header_menus(view: &gtk::ColumnView, layout: &Layout) {
         let target = col.downgrade();
         act.connect_activate(move |_, _| {
             if let Some(col) = target.upgrade() {
-                col.set_visible(!col.is_visible());
+                set_visible(&col, !col.is_visible());
             }
         });
         let weak = act.downgrade();
@@ -569,7 +609,7 @@ pub(super) fn chooser(view: &gtk::ColumnView, layout: &Layout) -> gtk::MenuButto
             if !lock.get()
                 && let Some(c) = selected()
             {
-                c.set_visible(b.is_active());
+                set_visible(&c, b.is_active());
             }
         });
         let selected = active.clone();

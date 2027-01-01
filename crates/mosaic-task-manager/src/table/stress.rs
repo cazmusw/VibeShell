@@ -103,6 +103,118 @@ fn virtualized_model_retains_identity_across_six_thousand_rows() {
     table.selection.select_item(0, true);
     assert!(table.toggle_group());
     spin(|| !table.running.get() && table.selection.n_items() == 159);
+    // Reproduce the upstream GTK lifetime bug before flattening the table:
+    // a realized category header is a distinct widget, never a data row.
+    fn section_labels(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+        let mut work = vec![widget.clone()];
+        let mut labels = Vec::new();
+        while let Some(w) = work.pop() {
+            if w.has_css_class("task-category-heading") && w.is_mapped() {
+                labels.push(w.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                work.push(c);
+            }
+        }
+        labels
+    }
+    let assert_headers = || {
+        spin(|| !section_labels(table.view.upcast_ref()).is_empty());
+        for label in section_labels(table.view.upcast_ref()) {
+            let parent = label.parent().expect("realized header parent");
+            assert_eq!(parent.first_child().as_ref(), Some(&label));
+            assert_eq!(
+                parent.last_child().as_ref(),
+                Some(&label),
+                "a native category header must not receive process column cells"
+            );
+        }
+    };
+    assert_headers();
+    let section_sort_before = table.sections.section_sorter();
+    let model_before = table.view.model();
+    let factory_before = table.view.header_factory();
+    let selected_before = selected_ids(&table.selection);
+    let name = table
+        .view
+        .columns()
+        .item(0)
+        .and_downcast::<gtk::ColumnViewColumn>()
+        .unwrap();
+    assert_eq!(name.id().as_deref(), Some("name"));
+    table.view.grab_focus();
+    table
+        .view
+        .scroll_to(0, Some(&name), gtk::ListScrollFlags::FOCUS, None);
+    spin(|| table.cells.focus_key(&table.view) == Some(expanded_root));
+
+    let primary_before = table
+        .view
+        .sorter()
+        .and_downcast::<gtk::ColumnViewSorter>()
+        .and_then(|s| s.primary_sort_column())
+        .expect("clean Processes sort");
+    // Use the same accessible, stateful action as the real header menu.
+    table
+        .view
+        .activate_action("columns.show-fds", None)
+        .unwrap();
+    let fds = (0..table.view.columns().n_items())
+        .filter_map(|i| {
+            table
+                .view
+                .columns()
+                .item(i)
+                .and_downcast::<gtk::ColumnViewColumn>()
+        })
+        .find(|c| c.id().as_deref() == Some("fds"))
+        .unwrap();
+    assert!(fds.is_visible());
+    assert_headers();
+    assert_eq!(selected_before, selected_ids(&table.selection));
+    assert_eq!(
+        table
+            .view
+            .sorter()
+            .and_downcast::<gtk::ColumnViewSorter>()
+            .and_then(|s| s.primary_sort_column()),
+        Some(primary_before.clone())
+    );
+    table
+        .view
+        .activate_action("columns.show-fds", None)
+        .unwrap();
+    assert!(!fds.is_visible());
+    assert_headers();
+    let original_pos = (0..table.view.columns().n_items())
+        .find(|i| table.view.columns().item(*i).as_ref() == Some(primary_before.upcast_ref()))
+        .expect("primary column belongs to view");
+    assert_ne!(original_pos, 0);
+    super::layout::move_to(&table.view, &primary_before, 0);
+    assert_eq!(
+        table.view.columns().item(0).as_ref(),
+        Some(primary_before.upcast_ref())
+    );
+    assert_eq!(
+        table
+            .view
+            .sorter()
+            .and_downcast::<gtk::ColumnViewSorter>()
+            .and_then(|s| s.primary_sort_column()),
+        Some(primary_before.clone()),
+        "moving a sorted column must not clear its sort"
+    );
+    super::layout::move_to(&table.view, &primary_before, original_pos as usize);
+    assert_headers();
+    assert_eq!(selected_before, selected_ids(&table.selection));
+    assert_eq!(table.sections.section_sorter(), section_sort_before);
+    assert_eq!(table.view.model(), model_before);
+    assert_eq!(table.view.header_factory(), factory_before);
+    assert_eq!(table.cells.focus_key(&table.view), Some(expanded_root));
+    println!("PASS grouped category headers remain free of column cells while toggling visibility");
+
     table.set_grouped(false);
     spin(|| !table.running.get() && table.selection.n_items() == 6000);
     table.selection.select_item(3711, true);
@@ -292,8 +404,7 @@ fn virtualized_model_retains_identity_across_six_thousand_rows() {
     search.set_text("");
     spin(|| !table.running.get() && table.selection.n_items() == 6000);
     pid.set_fixed_width(139);
-    table.view.remove_column(&pid);
-    table.view.insert_column(0, &pid);
+    super::layout::move_to(&table.view, &pid, 0);
     table
         .view
         .sort_by_column(Some(&pid), gtk::SortType::Descending);
@@ -302,7 +413,11 @@ fn virtualized_model_retains_identity_across_six_thousand_rows() {
         .filter_map(|i| existing.item(i).and_downcast::<gtk::ColumnViewColumn>())
         .find(|c| c.id().as_deref() == Some("fds"))
         .unwrap();
-    fds.set_visible(true);
+    table
+        .view
+        .activate_action("columns.show-fds", None)
+        .unwrap();
+    assert!(fds.is_visible());
     let config = glib::user_config_dir().join("mosaic-task-manager/columns-v2");
     spin(|| {
         std::fs::read_to_string(&config).is_ok_and(|s| {

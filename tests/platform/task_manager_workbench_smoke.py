@@ -10,6 +10,7 @@ out = Path(sys.argv[1]).resolve()
 bin = Path(sys.argv[2]).resolve()
 locale = sys.argv[3]
 assert out.is_dir() and bin.is_file() and (locale in {'ru', 'en'}) and (os.getuid() != 0), 'use an existing output directory and binary, run as a normal user'
+NATIVE_FAILURE = re.compile(r'(?:Gtk|Gdk|GLib-GObject|GLib|Gio)-CRITICAL|Finalizing Gtk\w+,?[^\n]*children left')
 root = Path(tempfile.mkdtemp(prefix='tm-smoke-' + locale + '-', dir=out))
 base = Path('/run/current-system/sw/bin')
 for d in ['home', 'runtime', 'config', 'cache', 'share', 'state', 'empty', 'labwc']:
@@ -178,6 +179,8 @@ try:
         result=subprocess.run([*sandbox,str(fixture),'--exact','table::stress::virtualized_model_retains_identity_across_six_thousand_rows','--ignored','--nocapture'],env=env,capture_output=True,text=True,timeout=45)
         (root/'stress.log').write_text(result.stdout+'\n'+result.stderr)
         assert result.returncode==0 and '1 passed' in result.stdout, (result.stdout,result.stderr)
+        assert not NATIVE_FAILURE.search(result.stderr), result.stderr
+        assert 'PASS grouped category headers remain free of column cells' in result.stdout, result.stdout
         print(result.stdout.strip(),flush=True)
     if language_fixture:
         other='en' if locale=='ru' else 'ru'
@@ -236,4 +239,4 @@ finally:
     if log.exists():
         log_text=log.read_text(errors='replace')
         print('runtime diagnostics:',log_text[-1600:])
-        assert not re.search(r'(?:Gtk|Gdk|GLib-GObject)-CRITICAL',log_text), 'native critical in Task Manager'
+        assert not NATIVE_FAILURE.search(log_text), 'native critical or orphaned GTK children in Task Manager'
