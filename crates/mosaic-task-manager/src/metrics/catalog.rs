@@ -10,6 +10,8 @@ use std::{
 };
 
 pub struct Service {
+    pub main_pid: Option<i32>,
+    pub file_state: Option<String>,
     pub unit: String,
     pub description: String,
     pub active: String,
@@ -156,6 +158,8 @@ fn parse_services(text: &str) -> Vec<Service> {
             let active = f.next()?;
             let sub = f.next()?;
             Some(Service {
+                main_pid: None,
+                file_state: None,
                 unit: unit.into(),
                 active: active.into(),
                 sub: sub.into(),
@@ -179,11 +183,7 @@ pub fn services(system: bool) -> io::Result<Vec<Service>> {
         ],
         Duration::from_secs(8),
     )?;
-    let mut loaded: BTreeMap<_, _> = parse_services(&text)
-        .into_iter()
-        .map(|s| (s.unit.clone(), s))
-        .collect();
-    if let Ok(files) = command(
+    let files = command(
         "systemctl",
         &[
             manager(system),
@@ -194,23 +194,63 @@ pub fn services(system: bool) -> io::Result<Vec<Service>> {
             "list-unit-files",
         ],
         Duration::from_secs(8),
-    ) {
-        for line in files.lines() {
-            let mut f = line.split_whitespace();
-            let (Some(id), Some(state)) = (f.next(), f.next()) else {
-                continue;
+    )
+    .ok();
+    // A single, read-only request against the same manager. MainPID=0 is not a real PID.
+    let pids = command(
+        "systemctl",
+        &[
+            manager(system),
+            "--no-pager",
+            "--property=Id,MainPID",
+            "show",
+            "--",
+            "*.service",
+        ],
+        Duration::from_secs(5),
+    )
+    .ok();
+    Ok(service_rows(&text, files.as_deref(), pids.as_deref()))
+}
+fn service_rows(list: &str, files: Option<&str>, pids: Option<&str>) -> Vec<Service> {
+    let mut rows: BTreeMap<_, _> = parse_services(list)
+        .into_iter()
+        .map(|r| (r.unit.clone(), r))
+        .collect();
+    if let Some(text) = pids {
+        for block in text.split("\n\n") {
+            let field = |key| {
+                block
+                    .lines()
+                    .filter_map(|line| line.split_once('='))
+                    .find_map(|(k, v)| (k == key).then_some(v))
             };
-            if valid_service(id) {
-                loaded.entry(id.to_owned()).or_insert_with(|| Service {
-                    unit: id.into(),
-                    active: "not loaded".into(),
-                    sub: state.into(),
-                    description: String::new(),
-                });
+            if let Some(r) = field("Id").and_then(|k| rows.get_mut(k)) {
+                r.main_pid = field("MainPID")
+                    .and_then(|v| v.parse::<i32>().ok())
+                    .filter(|v| *v > 0);
             }
         }
     }
-    Ok(loaded.into_values().collect())
+    for line in files.unwrap_or_default().lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(id), Some(state)) = (fields.next(), fields.next()) else {
+            continue;
+        };
+        if valid_service(id) {
+            rows.entry(id.to_owned())
+                .or_insert_with(|| Service {
+                    unit: id.into(),
+                    active: "not loaded".into(),
+                    sub: String::new(),
+                    description: String::new(),
+                    main_pid: None,
+                    file_state: None,
+                })
+                .file_state = Some(state.into());
+        }
+    }
+    rows.into_values().collect()
 }
 #[path = "activation_time.rs"]
 mod activation_time;
@@ -326,7 +366,7 @@ pub fn service_detail(system: bool, unit: &str) -> io::Result<String> {
     if !valid_service(unit) {
         return Err(invalid("Invalid service name"));
     }
-    let fields = "--property=Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,FragmentPath,User,Group,Requires,Wants,After";
+    let fields = "--property=Id,Description,LoadState,ActiveState,SubState,UnitFileState,MainPID,FragmentPath,User,Group,Requires,Wants,After,Triggers,TriggeredBy";
     let mut detail = command(
         "systemctl",
         &[manager(system), "--no-pager", fields, "show", "--", unit],

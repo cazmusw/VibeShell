@@ -289,3 +289,26 @@ fn timestamped_hardware_gallery_and_missing_sources() {
     opts.set_property("gtk-enable-animations", old);
     win.close();
 }
+#[test]
+fn copied_summary_reports_the_visible_source_and_range_without_carrying_a_missing_current_reading()
+{
+    let mut stream = Stream {
+        name: "Fixture metric".into(),
+        unit: "%".into(),
+        ..Default::default()
+    };
+    stream.history.push(1000, Some(990.));
+    stream.history.push(65000, Some(7.));
+    stream.history.push(70000, None);
+    let data = Data {
+        last: 70000,
+        keys: vec!["cpu:pc".into()],
+        all: BTreeMap::from([("cpu:pc".into(), stream)]),
+        notes: vec![],
+        memory: None,
+    };
+    let text = summary_text(&data, 0, 1);
+    assert!(text.contains("Fixture metric") && text.contains('7') && !text.contains("990"));
+    assert!(text.contains(t("нет данных", "no reading")));
+    assert!(!summary_text(&data, 99, 1).contains("Fixture metric"));
+}

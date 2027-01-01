@@ -94,11 +94,13 @@ pub struct Nav {
     pub widget: gtk::Box,
     pub buttons: Vec<(Page, gtk::ToggleButton)>,
     pub compact: gtk::ToggleButton,
+    pub full: gtk::CheckButton,
     labels: Vec<gtk::Label>,
     narrow: std::rc::Rc<std::cell::Cell<bool>>,
 }
 impl Nav {
     pub fn responsive(&self, window: &gtk::ApplicationWindow) {
+        let sidebar = self.widget.downgrade();
         let n = self.narrow.clone();
         let labels = self
             .labels
@@ -108,16 +110,21 @@ impl Nav {
         let compact = self.compact.downgrade();
         window.connect_realize(move |w| {
             let Some(surface) = w.surface() else { return };
+            let sidebar = sidebar.clone();
             let n = n.clone();
             let labels = labels.clone();
             let compact = compact.clone();
             surface.connect_layout(move |_, width, _| {
                 let v = width > 0 && width < 790;
                 if n.replace(v) != v {
+                    let sidebar = sidebar.clone();
                     let labels = labels.clone();
                     let compact = compact.clone();
                     gtk::glib::idle_add_local_once(move || {
                         if let Some(b) = compact.upgrade() {
+                            if let Some(w) = sidebar.upgrade() {
+                                w.set_width_request(if v || b.is_active() { 52 } else { 224 });
+                            }
                             for l in &labels {
                                 if let Some(l) = l.upgrade() {
                                     l.set_visible(!v && !b.is_active());
@@ -129,8 +136,9 @@ impl Nav {
             });
         });
     }
-    pub fn new() -> Self {
+    pub fn new(full_navigation: bool) -> Self {
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        widget.set_width_request(224);
         widget.add_css_class("mosaic-sidebar");
         widget.add_css_class("task-nav");
         widget.add_css_class("mosaic-nav");
@@ -152,6 +160,48 @@ impl Nav {
         widget.append(&scroll);
         let mut buttons: Vec<(Page, gtk::ToggleButton)> = Vec::new();
         let mut labels = Vec::new();
+        let extra = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let full = gtk::CheckButton::new();
+        full.set_active(full_navigation);
+        let reveal = gtk::ToggleButton::new();
+        let extra_name = t("Дополнительно", "More pages");
+        reveal.set_tooltip_text(Some(extra_name));
+        reveal.update_property(&[gtk::accessible::Property::Label(extra_name)]);
+        let headline = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let arrow = gtk::Image::from_icon_name("pan-end-symbolic");
+        headline.append(&arrow);
+        let extra_label = gtk::Label::new(Some(extra_name));
+        headline.append(&extra_label);
+        labels.push(extra_label);
+        reveal.set_child(Some(&headline));
+        reveal.set_visible(!full_navigation);
+        extra.set_visible(full_navigation);
+        let container = extra.downgrade();
+        let a = arrow.downgrade();
+        let permanent = full.downgrade();
+        reveal.connect_toggled(move |b| {
+            if let Some(w) = container.upgrade() {
+                w.set_visible(b.is_active() || permanent.upgrade().is_some_and(|f| f.is_active()));
+            }
+            if let Some(i) = a.upgrade() {
+                i.set_icon_name(Some(if b.is_active() {
+                    "pan-down-symbolic"
+                } else {
+                    "pan-end-symbolic"
+                }));
+            }
+            b.update_state(&[gtk::accessible::State::Expanded(Some(b.is_active()))]);
+        });
+        reveal.update_state(&[gtk::accessible::State::Expanded(Some(false))]);
+        let container = extra.downgrade();
+        let ctl = reveal.downgrade();
+        full.connect_toggled(move |f| {
+            if let (Some(w), Some(b)) = (container.upgrade(), ctl.upgrade()) {
+                b.set_visible(!f.is_active());
+                w.set_visible(f.is_active() || b.is_active());
+            }
+        });
+
         for page in Page::ALL {
             let (_, title, icon) = page.meta();
             let b = gtk::ToggleButton::new();
@@ -168,20 +218,36 @@ impl Nav {
             b.set_child(Some(&row));
             b.set_tooltip_text(Some(title));
             b.update_property(&[gtk::accessible::Property::Label(title)]);
-            if matches!(page, Page::Startup | Page::Network | Page::Settings) {
-                let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
-                separator.set_margin_top(3);
-                separator.set_margin_bottom(3);
-                list.append(&separator);
+            if page == Page::Network {
+                list.append(&reveal);
+                list.append(&extra);
             }
-            list.append(&b);
+            match page {
+                Page::Settings => widget.append(&b),
+                Page::Network | Page::Storage | Page::Gpu | Page::Power | Page::System => {
+                    let ctl = reveal.downgrade();
+                    b.connect_toggled(move |b| {
+                        if b.is_active()
+                            && let Some(r) = ctl.upgrade()
+                        {
+                            r.set_active(true);
+                        }
+                    });
+                    extra.append(&b);
+                }
+                _ => list.append(&b),
+            }
             buttons.push((page, b));
             labels.push(text);
         }
         let narrow = std::rc::Rc::new(std::cell::Cell::new(false));
         let n = narrow.clone();
+        let sidebar = widget.downgrade();
         let lbl = labels.clone();
         compact.connect_toggled(move |b| {
+            if let Some(w) = sidebar.upgrade() {
+                w.set_width_request(if n.get() || b.is_active() { 52 } else { 224 });
+            }
             for label in &lbl {
                 label.set_visible(!b.is_active() && !n.get());
             }
@@ -190,6 +256,7 @@ impl Nav {
             widget,
             buttons,
             compact,
+            full,
             labels,
             narrow,
         }

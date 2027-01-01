@@ -4,7 +4,7 @@ Uses an isolated D-Bus, headless Labwc and private PID/network namespaces.
 The requested output directory receives logs and a screenshot; no user processes
 are modified. Requires Labwc, grim, dbus-daemon, gdbus, bwrap, wtype and at-spi2-registryd.
 """
-import os, subprocess, sys, time, tempfile, shutil, re
+import os, subprocess, sys, time, tempfile, shutil, re, json, struct
 from pathlib import Path
 out = Path(sys.argv[1]).resolve()
 bin = Path(sys.argv[2]).resolve()
@@ -15,6 +15,8 @@ base = Path('/run/current-system/sw/bin')
 for d in ['home', 'runtime', 'config', 'cache', 'share', 'state', 'empty', 'labwc']:
     (root / d).mkdir(mode=448)
 # This override only configures the synthetic app session.
+scale = os.environ.get('MOSAIC_TEST_TASK_SCALE','1')
+assert scale in {'1','2'}
 theme = os.environ.get('MOSAIC_TEST_THEME')
 if theme:
     assert theme in {'light', 'dark'}
@@ -71,13 +73,14 @@ def lookup_tool(name, pattern):
     candidates=sorted(Path('/nix/store').glob(pattern))
     if not candidates: raise SystemExit('Missing test prerequisite: '+name)
     return str(candidates[-1])
-registry=lookup_tool('at-spi2-registryd','*-at-spi2-core-*/libexec/at-spi2-registryd')
+registry=os.environ.get('MOSAIC_TEST_REGISTRY') or lookup_tool('at-spi2-registryd','*-at-spi2-core-*/libexec/at-spi2-registryd')
+assert Path(registry).is_file()
 wtype=lookup_tool('wtype','*-wtype-*/bin/wtype')
 
 bwrap = shutil.which('bwrap')
 assert bwrap, 'bubblewrap is required; do not run without PID isolation'
 # Do not expose the real home, processes, system bus, network, or mutable system configuration.
-sandbox = [bwrap, '--die-with-parent', '--unshare-pid', '--unshare-net',
+sandbox = [bwrap, '--die-with-parent', '--unshare-user', '--unshare-pid', '--unshare-net',
     '--ro-bind', '/nix/store', '/nix/store', '--ro-bind', str(base.parent), str(base.parent),
     '--proc','/proc','--dev','/dev','--dir','/etc','--ro-bind-try','/etc/fonts','/etc/fonts',
     '--tmpfs','/tmp','--bind',str(root),str(root)]
@@ -94,6 +97,11 @@ try:
     launch([registry], 'a11y-registry')
     launch([base / 'labwc', '-C', root / 'labwc'], 'labwc')
     wait(lambda: (root / 'runtime/wayland-0').is_socket())
+    if 'MOSAIC_TEST_TASK_SCALE' in os.environ:
+        randr=lookup_tool('wlr-randr','*-wlr-randr-*/bin/wlr-randr')
+        result=call([randr,'--output','HEADLESS-1','--custom-mode',f'{1280*int(scale)}x{800*int(scale)}@60Hz','--scale',scale])
+        assert result.returncode==0,result.stderr
+        actual=call([randr]); assert re.search(r'(?m)^\s*Scale:\s+'+scale+r'(?:\.0+)?\s*$',actual.stdout),actual.stdout
     proc = launch([*sandbox, bin, '--page', 'performance'], 'tasks')
     path = '/org/mosaic/TaskManager/window/1'
     wait(lambda: describe(path).returncode == 0)
@@ -144,6 +152,14 @@ try:
         wait(lambda: k in describe(path).stdout)
         if k in ('processes', 'details'):
             time.sleep(.35)
+            if k == 'processes':
+                tree()
+                names = atspi(owner,'/org/a11y/atspi/cache','org.a11y.atspi.Cache.GetItems')
+                assert names.returncode == 0, names.stderr
+                expected = ('Run new task', 'End task', 'More commands') if locale == 'en' else ('Запустить новую задачу', 'Завершить задачу', 'Дополнительные команды')
+                for label in expected:
+                    assert label in names.stdout, ('missing named page command', label)
+                (root/'atspi-processes.txt').write_text(names.stdout)
             image=root/(k+'.png')
             assert call([base/'grim','-o','HEADLESS-1',image]).returncode==0 and image.stat().st_size>5000
     # New navigation is exposed as read-only window actions.
@@ -187,7 +203,22 @@ try:
         print('PASS: live language, page, pause and search survived a real Shell1 notification',flush=True)
     bad = call([*sandbox, bin, '--page', 'does-not-exist'])
     assert bad.returncode != 0
-    assert not (root / 'state/mosaic-task-manager/app-history-v1.tsv').exists(), 'history must be opt-in'
+    assert not list((root/'state/mosaic-task-manager').glob('app-history-v*')), 'history must be opt-in'
+    # Allowlist the numeric evidence that may leave this synthetic guest.
+    geometry={}
+    for page in ('processes','details','performance'):
+        data=(root/(page+'.png')).read_bytes()
+        assert data[:8] == b'\x89PNG\r\n\x1a\n' and data[12:16] == b'IHDR',page
+        geometry[page]=struct.unpack('>II',data[16:24])
+        if 'MOSAIC_TEST_TASK_SCALE' in os.environ:
+            assert geometry[page] == (1280*int(scale),800*int(scale)),(page,geometry[page])
+    metrics={}
+    if len(sys.argv)>4 and sys.argv[4] != '-':
+        profile=next((x for x in (root/'stress.log').read_text().splitlines() if x.startswith('PROFILE ')), None)
+        assert profile is not None, 'fixture did not measure real GTK frames'
+        metrics={k:float(v) for k,v in re.findall(r'([a-z0-9_]+)=([0-9]+(?:[.][0-9]+)?)',profile)}
+        assert metrics['samples']==40 and metrics['rows']==6000 and metrics['bound_cells']>0 and metrics['frame_intervals']>=25
+    (root/'ui-report.json').write_text(json.dumps({'locale':locale,'theme':theme or 'system','output_scale':int(scale),'capture_pixels':geometry,'live_pages':len(kinds),'named_process_commands':3,'keyboard_search':True,'stress':metrics},indent=2))
     print('PASS', locale, '13 live routed states + rejection + opt-in history;', root, flush=True)
 finally:
     for p in reversed(procs):
@@ -203,4 +234,6 @@ finally:
         f.close()
     log = root / 'tasks.log'
     if log.exists():
-        print('runtime diagnostics:', log.read_text(errors='replace')[-1600:])
+        log_text=log.read_text(errors='replace')
+        print('runtime diagnostics:',log_text[-1600:])
+        assert not re.search(r'(?:Gtk|Gdk|GLib-GObject)-CRITICAL',log_text), 'native critical in Task Manager'

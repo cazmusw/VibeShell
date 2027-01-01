@@ -5,9 +5,15 @@ pub(super) struct Toolbar {
     pub speed: gtk::DropDown,
     pub pause: gtk::ToggleButton,
     pub refresh: gtk::Button,
+    pub more: gtk::Box,
+    pub end: gtk::Button,
 }
 impl Toolbar {
-    pub(super) fn append_to(content: &gtk::Box, window: &gtk::ApplicationWindow) -> Self {
+    pub(super) fn append_to(
+        content: &gtk::Box,
+        window: &gtk::ApplicationWindow,
+        table: &crate::table::Table,
+    ) -> Self {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row.add_css_class("task-instruments");
         let count = gtk::Label::builder()
@@ -16,7 +22,12 @@ impl Toolbar {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .build();
         count.add_css_class("task-readout");
-        row.append(&count);
+        let more = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        more.set_margin_start(8);
+        more.set_margin_end(8);
+        more.set_margin_top(8);
+        more.set_margin_bottom(8);
+        more.append(&count);
         let speed = gtk::DropDown::from_strings(&[
             t("250 мс", "250 ms"),
             t("500 мс", "500 ms"),
@@ -28,19 +39,18 @@ impl Toolbar {
         let name = t("Интервал измерений", "Sampling interval");
         speed.set_tooltip_text(Some(name));
         speed.update_property(&[gtk::accessible::Property::Label(name)]);
-        row.append(&speed);
-        let pause = gtk::ToggleButton::new();
-        pause.set_icon_name("media-playback-pause-symbolic");
+        more.append(&speed);
+        let pause = gtk::ToggleButton::with_label(t("Приостановить измерения", "Pause monitoring"));
         let name = t("Приостановить измерения", "Pause monitoring");
         pause.set_tooltip_text(Some(name));
         pause.update_property(&[gtk::accessible::Property::Label(name)]);
-        row.append(&pause);
-        let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
+        more.append(&pause);
+        let refresh = gtk::Button::with_label(t("Обновить (F5)", "Refresh (F5)"));
         let name = t("Обновить (F5)", "Refresh (F5)");
         refresh.set_tooltip_text(Some(name));
         refresh.update_property(&[gtk::accessible::Property::Label(name)]);
-        row.append(&refresh);
-        let run = gtk::Button::from_icon_name("list-add-symbolic");
+        more.append(&refresh);
+        let run = gtk::Button::with_label(t("Запустить задачу", "Run new task"));
         let name = t("Запустить новую задачу", "Run new task");
         run.set_tooltip_text(Some(name));
         run.update_property(&[gtk::accessible::Property::Label(name)]);
@@ -50,13 +60,67 @@ impl Toolbar {
                 launch_dialog(&win)
             }
         });
+        let paused = gtk::Image::from_icon_name("media-playback-pause-symbolic");
+        let text = t("Измерения приостановлены", "Monitoring paused");
+        paused.set_tooltip_text(Some(text));
+        paused.update_property(&[gtk::accessible::Property::Label(text)]);
+        pause
+            .bind_property("active", &paused, "visible")
+            .sync_create()
+            .build();
+        row.append(&paused);
         row.append(&run);
+        let end = crate::actions::end_button(window, table);
+        row.append(&end);
+        let menu = gtk::MenuButton::builder()
+            .icon_name("view-more-symbolic")
+            .build();
+        let name = t("Дополнительные команды", "More commands");
+        menu.set_tooltip_text(Some(name));
+        menu.update_property(&[gtk::accessible::Property::Label(name)]);
+        let pop = gtk::Popover::new();
+        let scroller = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .max_content_height(440)
+            .child(&more)
+            .build();
+        let host = window.downgrade();
+        let list = scroller.downgrade();
+        pop.connect_show(move |_| {
+            if let (Some(w), Some(s)) = (host.upgrade(), list.upgrade()) {
+                s.set_max_content_height((w.height() - 112).clamp(100, 440));
+            }
+        });
+        pop.set_child(Some(&scroller));
+        menu.set_popover(Some(&pop));
+        row.append(&menu);
+        // At phone widths or high scale keep signed commands intact instead of
+        // truncating the destructive action or hiding it behind an icon.
+        let buttons = row.downgrade();
+        window.connect_realize(move |w| {
+            if let Some(surface) = w.surface() {
+                let buttons = buttons.clone();
+                surface.connect_layout(move |_, width, _| {
+                    if let Some(row) = buttons.upgrade() {
+                        row.set_orientation(if width > 0 && width < 540 {
+                            gtk::Orientation::Vertical
+                        } else {
+                            gtk::Orientation::Horizontal
+                        });
+                    }
+                });
+            }
+        });
         content.append(&row);
         Self {
             count,
             speed,
             pause,
             refresh,
+            more,
+            end,
         }
     }
 }

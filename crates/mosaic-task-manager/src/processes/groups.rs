@@ -2,6 +2,25 @@
 use super::{Identity, Process};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+pub(crate) fn shared_runner(name: &str) -> bool {
+    let n = name
+        .trim_start_matches('.')
+        .strip_suffix("-wrapped")
+        .unwrap_or(name.trim_start_matches('.'));
+    [
+        "env", "sh", "bash", "zsh", "fish", "dash", "java", "flatpak", "snap", "wine", "python",
+        "node", "electron", "perl", "ruby", "mono",
+    ]
+    .iter()
+    .any(|base| {
+        n.strip_prefix(base).is_some_and(|tail| {
+            tail.is_empty()
+                || tail
+                    .trim_start_matches('-')
+                    .starts_with(|c: char| c.is_ascii_digit())
+        })
+    })
+}
 pub struct ProcessGroup {
     pub root: Identity,
     pub members: Vec<Identity>,
@@ -49,6 +68,11 @@ fn ancestor<'a>(
         };
         if parent.uid != p.uid
             || parent.name != p.name
+            || p.exe_identity.is_none()
+            || parent.exe_identity != p.exe_identity
+            || shared_runner(&p.name)
+            || p.exe_name.as_deref().is_some_and(shared_runner)
+            || parent.exe_name.as_deref().is_some_and(shared_runner)
             || parent.identity.start_time > p.identity.start_time
             || parent.app_scope.is_some()
         {
@@ -114,6 +138,32 @@ mod tests {
             vec![1, 3, 4, 5]
         );
         assert_eq!(g[3].members.len(), 5996);
+    }
+    #[test]
+    fn unrelated_shared_runtimes_or_comm_without_exe_are_not_groups() {
+        let mut a = row(11, 2, 1, true);
+        let mut b = row(12, 11, 2, true);
+        for n in ["python3.13", "electron", "electron-35", "bash"] {
+            n.clone_into(&mut a.name);
+            n.clone_into(&mut b.name);
+            assert_eq!(super::groups(&[a.clone(), b.clone()]).len(), 2);
+        }
+        a.name = "viewer".into();
+        b.name = "viewer".into();
+        b.exe_identity = None;
+        assert_eq!(super::groups(&[a.clone(), b.clone()]).len(), 2);
+        b.exe_identity = Some((7, 99));
+        assert_eq!(super::groups(&[a, b]).len(), 2);
+    }
+    #[test]
+    fn renamed_processes_on_a_shared_interpreter_remain_independent() {
+        let mut a = row(11, 2, 1, true);
+        let mut b = row(12, 11, 2, true);
+        for p in [&mut a, &mut b] {
+            p.name = "worker".into();
+            p.exe_name = Some("python3.13".into());
+        }
+        assert_eq!(super::groups(&[a, b]).len(), 2);
     }
     #[test]
     fn malformed_equal_age_cycle_has_one_stable_group() {

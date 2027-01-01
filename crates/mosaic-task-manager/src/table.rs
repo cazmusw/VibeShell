@@ -39,6 +39,7 @@ pub struct Row {
     pub process: Process,
     pub resources: resources::Resources,
     pub name: String,
+    pub description: Option<String>,
     pub category: &'static str,
     pub aggregate_cpu: Option<u32>,
     pub aggregate_ram: Option<u64>,
@@ -71,8 +72,9 @@ pub(super) struct State {
     raw: RefCell<Arc<[Process]>>,
     items: RefCell<HashMap<Identity, glib::BoxedAnyObject>>,
     order: RefCell<Arc<Vec<Identity>>>,
-    expanded: RefCell<HashSet<Identity>>,
+    expanded: Rc<RefCell<HashSet<Identity>>>,
     grouped: Cell<bool>,
+    layout: layout::Layout,
     icons: RefCell<Arc<Icons>>,
     query: RefCell<String>,
     pinned: Cell<Option<Identity>>,
@@ -119,7 +121,8 @@ impl Table {
         view.set_reorderable(true);
         view.add_css_class("task-process-table");
         let cells = columns::install(&view);
-        layout::install(&view);
+        let layout = layout::install(&view, mine, filters);
+        layout::header_menus(&view, &layout);
         let section_header = columns::headers();
         view.set_header_factory(Some(&section_header));
         sections.set_section_sorter(Some(&section_sort));
@@ -152,10 +155,8 @@ impl Table {
         let summary = gtk::Label::builder().xalign(0.).wrap(true).build();
         summary.add_css_class("task-legend");
         summary.add_css_class("mosaic-muted");
-        summary.set_text(t(
-            "Заголовки: вся система · н/д: измерение недоступно",
-            "Headers: whole system · N/A: measurement unavailable",
-        ));
+        summary.set_visible(false);
+        view.set_tooltip_text(Some(t("Заголовки: вся система без учёта фильтра. Н/д: измерение недоступно. Строки: RSS, чтение + запись, только измеренные TCP-соединения.","Headers: whole system regardless of filter. N/A: measurement unavailable. Rows: RSS, read + write and attributable TCP traffic.")));
         let s = Self(Rc::new(State {
             summary,
             view,
@@ -169,14 +170,15 @@ impl Table {
             raw: Default::default(),
             items: Default::default(),
             order: Default::default(),
-            expanded: Default::default(),
+            expanded: layout.expanded.clone(),
             grouped: Cell::new(true),
+            layout,
             icons: Default::default(),
             query: Default::default(),
             pinned: Default::default(),
             pending_select: Default::default(),
-            filter: Default::default(),
-            mine: Default::default(),
+            filter: Cell::new(filters.selected()),
+            mine: Cell::new(mine.is_active()),
             extra: Default::default(),
             search_index: Default::default(),
             requested: Default::default(),
@@ -231,11 +233,14 @@ impl Table {
         }
         s
     }
+    pub fn contains_exact(&self, id: Identity) -> bool {
+        self.raw.borrow().iter().any(|r| r.identity == id)
+    }
     pub fn snapshot(&self) -> Vec<Process> {
         self.raw.borrow().to_vec()
     }
     pub fn pin_process(&self, id: Identity) -> bool {
-        if !self.raw.borrow().iter().any(|r| r.identity == id) {
+        if !self.contains_exact(id) {
             return false;
         }
         *self.query.borrow_mut() = format!("pid:{}", id.pid);
@@ -244,8 +249,61 @@ impl Table {
         self.rebuild();
         true
     }
+    pub fn reveal_exact(&self, id: Identity) -> bool {
+        if !self.contains_exact(id) {
+            return false;
+        }
+        self.pinned.set(None);
+        self.query.borrow_mut().clear();
+        self.pending_select.set(Some(id));
+        self.rebuild();
+        true
+    }
+    pub fn copy_selection(&self) {
+        // Explicit clipboard action; restrict the export to displayed columns. No argv,
+        // environment or paths are part of the table schema. Process names may be hostile text.
+        let columns = self.view.columns();
+        let specs: Vec<_> = (0..columns.n_items())
+            .filter_map(|i| {
+                let c = columns.item(i).and_downcast::<gtk::ColumnViewColumn>()?;
+                if !c.is_visible() {
+                    return None;
+                }
+                columns::clipboard_spec(&c.id()?)
+            })
+            .collect();
+        let selection = self.selection.selection();
+        if selection.is_empty() {
+            return;
+        }
+        let mut lines = vec![
+            specs
+                .iter()
+                .map(|(name, _)| *name)
+                .collect::<Vec<_>>()
+                .join("\t"),
+        ];
+        for i in 0..selection.size() as u32 {
+            if let Some(item) = self
+                .selection
+                .item(selection.nth(i))
+                .and_downcast::<glib::BoxedAnyObject>()
+            {
+                let row = item.borrow::<Row>();
+                lines.push(
+                    specs
+                        .iter()
+                        .map(|(_, value)| columns::tsv_field(&value(&row)))
+                        .collect::<Vec<_>>()
+                        .join("\t"),
+                );
+            }
+        }
+        self.view.clipboard().set_text(&lines.join("\n"));
+    }
     pub fn set_grouped(&self, v: bool) {
         if self.grouped.replace(v) != v {
+            self.layout.switch(!v);
             self.rebuild()
         }
     }
@@ -261,11 +319,12 @@ impl Table {
             expanded.insert(row.group);
         }
         drop(expanded);
+        self.layout.changed();
         self.rebuild();
         true
     }
     pub fn columns_menu(&self) -> gtk::MenuButton {
-        layout::chooser(&self.view)
+        layout::chooser(&self.view, &self.layout)
     }
     #[cfg(test)]
     pub fn update(&self, rows: &[Process], icons: Option<Icons>) {
@@ -329,7 +388,11 @@ impl Table {
                     grouped: tab.grouped.get(),
                     expanded: tab.expanded.borrow().clone(),
                     query: tab.query.borrow().clone(),
-                    pin: tab.pinned.get(),
+                    pin: if tab.query.borrow().is_empty() {
+                        tab.pending_select.get()
+                    } else {
+                        tab.pinned.get()
+                    },
                     mine: tab.mine.get(),
                     filter: tab.filter.get(),
                     extra: tab.extra.borrow().clone(),

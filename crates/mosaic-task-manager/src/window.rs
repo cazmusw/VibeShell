@@ -48,14 +48,15 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
 
     let search = header::install(&window);
     let layout = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    let nav = Nav::new();
+    let prefs = persistence::prefs();
+    let nav = Nav::new(prefs.full_navigation);
     nav.responsive(&window);
     layout.append(&nav.widget);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
     body.set_hexpand(true);
     layout.append(&body);
     let process = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let opts = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let opts = gtk::Box::new(gtk::Orientation::Vertical, 6);
     opts.add_css_class("task-tools");
     opts.add_css_class("task-filters");
     let mine = gtk::CheckButton::with_label(t("Только мои", "My processes"));
@@ -85,33 +86,104 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     extra.connect_toggled(move |b| tab.index_search(b.is_active()));
     let index_toggle = extra.clone();
     opts.append(&extra);
-    // FlowBox wraps controls at narrow widths without horizontal page overflow.
-    let filters = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .homogeneous(false)
-        .column_spacing(6)
-        .row_spacing(3)
-        .min_children_per_line(1)
-        .max_children_per_line(5)
-        .build();
-    filters.add_css_class("task-tools");
-    filters.add_css_class("task-filters");
-    while let Some(w) = opts.first_child() {
-        opts.remove(&w);
-        filters.insert(&w, -1);
-    }
-    process.append(&filters);
+    let reset = gtk::Button::new();
+    reset.add_css_class("flat");
+    reset.set_halign(gtk::Align::Start);
+    let update_filters = {
+        let mine = mine.downgrade();
+        let filter = filter.downgrade();
+        let extra = extra.downgrade();
+        let reset = reset.downgrade();
+        move || {
+            let (Some(m), Some(f), Some(e), Some(r)) = (
+                mine.upgrade(),
+                filter.upgrade(),
+                extra.upgrade(),
+                reset.upgrade(),
+            ) else {
+                return;
+            };
+            let mut active = Vec::new();
+            if m.is_active() {
+                active.push(t("Только мои", "My processes").to_owned());
+            }
+            if f.selected() != 0
+                && let Some(s) = f.selected_item().and_downcast::<gtk::StringObject>()
+            {
+                active.push(s.string().to_string());
+            }
+            if e.is_active() {
+                active.push(t("Аргументы и пути", "Arguments and paths").to_owned());
+            }
+            r.set_visible(!active.is_empty());
+            r.set_label(&format!(
+                "{}: {} ×",
+                t("Сбросить фильтры", "Clear filters"),
+                active.join(" · ")
+            ));
+        }
+    };
+    let update = update_filters.clone();
+    mine.connect_toggled(move |_| update());
+    let update = update_filters.clone();
+    filter.connect_selected_notify(move |_| update());
+    let update = update_filters.clone();
+    extra.connect_toggled(move |_| update());
+    update_filters();
+    let m = mine.clone();
+    let f = filter.clone();
+    let e = extra.clone();
+    reset.connect_clicked(move |_| {
+        m.set_active(false);
+        f.set_selected(0);
+        e.set_active(false);
+    });
+    process.append(&reset);
     process.append(&table.summary);
     process.append(&table.scroll);
-    process.append(&actions::footer(&window, &table));
-    let prefs = persistence::prefs();
     let global = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let toolbar::Toolbar {
         count,
         speed,
         pause,
         refresh,
-    } = toolbar::Toolbar::append_to(&global, &window);
+        more,
+        end,
+    } = toolbar::Toolbar::append_to(&global, &window, &table);
+    let group = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    group.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    group.append(&opts);
+    let copy = gtk::Button::with_label(t("Копировать выделение (TSV)", "Copy selection (TSV)"));
+    copy.set_sensitive(false);
+    let weak = copy.downgrade();
+    table.selection.connect_selection_changed(move |s, _, _| {
+        if let Some(b) = weak.upgrade() {
+            b.set_sensitive(!s.selection().is_empty());
+        }
+    });
+    let tab = table.downgrade();
+    copy.connect_clicked(move |_| {
+        if let Some(t) = tab.upgrade() {
+            t.copy_selection();
+        }
+    });
+    group.append(&copy);
+    let keys = gtk::EventControllerKey::new();
+    let tab = table.downgrade();
+    keys.connect_key_pressed(move |_, k, _, state| {
+        if state == gtk::gdk::ModifierType::CONTROL_MASK
+            && k == gtk::gdk::Key::c
+            && let Some(t) = tab.upgrade()
+        {
+            t.copy_selection();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    table.view.add_controller(keys);
+    group.append(&actions::footer(&window, &table));
+    more.append(&group);
     let feed = sampling::Feed::new(&refresh);
     let controls = feed.controls.clone();
     let wake = controls.clone();
@@ -132,7 +204,7 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     window.add_action(&paused);
     speed.set_selected(prefs.interval);
     nav.compact.set_active(prefs.compact);
-    let work = Workspace::new(&window, &process, prefs, &speed, &nav.compact, &controls);
+    let work = Workspace::new(&window, &process, prefs, &speed, &nav, &controls);
     let band = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     band.add_css_class("task-workbench-head");
     band.add_css_class("mosaic-toolbar");
@@ -171,12 +243,23 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
         let table = table.clone();
         let weak = search.downgrade();
         let refresh = controls.clone();
+        let end = end.downgrade();
+        let group = group.downgrade();
         b.connect_toggled(move |b| {
             if b.is_active() {
                 if let Some(s) = weak.upgrade() {
                     s.set_text("");
                 }
-                table.set_grouped(p != Page::Details);
+                let processes = matches!(p, Page::Processes | Page::Details);
+                if processes {
+                    table.set_grouped(p != Page::Details);
+                }
+                if let Some(b) = end.upgrade() {
+                    b.set_visible(processes);
+                }
+                if let Some(group) = group.upgrade() {
+                    group.set_visible(processes);
+                }
                 workspace.navigate(p);
                 if matches!(p, Page::History | Page::Users) {
                     refresh.changed();
@@ -215,6 +298,7 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
     let tcp = work.tcp.downgrade();
     let drm = work.drm.downgrade();
     let repaint = work.repaint.downgrade();
+    let full_nav = nav.full.downgrade();
     let writer = persistence::writer(&window);
     let persist = move || {
         if let (Some(s), Some(c), Some(r)) = (speed2.upgrade(), compact.upgrade(), record.upgrade())
@@ -222,6 +306,7 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
             let p = Prefs {
                 interval: s.selected(),
                 compact: c.is_active(),
+                full_navigation: full_nav.upgrade().is_some_and(|b| b.is_active()),
                 remember: r.is_active(),
                 tcp: tcp.upgrade().is_some_and(|b| b.is_active()),
                 drm: drm.upgrade().is_some_and(|b| b.is_active()),
@@ -230,6 +315,8 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
             writer(p);
         }
     };
+    let save = persist.clone();
+    nav.full.connect_toggled(move |_| save());
     let save = persist.clone();
     speed.connect_selected_notify(move |_| save());
     let save = persist.clone();
@@ -290,6 +377,14 @@ pub(super) fn build(app: &gtk::Application) -> gtk::ApplicationWindow {
                     Some(&key.to_variant()),
                 );
             }
+        } else if k == gtk::gdk::Key::Escape
+            && let Some(q) = q.upgrade()
+            && q.root()
+                .and_then(|r| r.focus())
+                .is_some_and(|f| f == q.clone().upcast::<gtk::Widget>() || f.is_ancestor(&q))
+            && !q.text().is_empty()
+        {
+            q.set_text("");
         } else if k == gtk::gdk::Key::F5 {
             if let Some(r) = weak.upgrade() {
                 r.emit_clicked();

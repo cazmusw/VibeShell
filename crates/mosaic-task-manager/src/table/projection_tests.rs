@@ -85,9 +85,13 @@ fn desktop_parent_claims_only_proven_unscoped_children() {
     rows[3].uid = 0;
     rows[4].identity = Identity::fixture(5, 0);
     let mut icons = Icons::default();
-    for n in ["desk-app", "other"] {
+    for (n, file) in [
+        ("desk-app", rows[0].exe_identity),
+        ("other", rows[2].exe_identity),
+    ] {
         icons.insert(
             n,
+            file,
             Desktop {
                 id: format!("{n}.desktop"),
                 name: format!("Real {n}"),
@@ -142,4 +146,105 @@ fn exact_routes_preserve_case_and_all_visible_filters() {
         run(i).rows.is_empty(),
         "systemd unit names are case-sensitive"
     );
+}
+
+#[test]
+fn details_names_are_process_names_but_localized_app_search_still_matches() {
+    use crate::table::desktop::Desktop;
+    let mut row = fixture(42);
+    row.app_scope = Some("app-org.example.Viewer.scope".into());
+    row.name = "viewer-bin".into();
+    let mut icons = Icons::default();
+    icons.insert(
+        "viewer-bin",
+        None,
+        Desktop {
+            id: "org.example.Viewer.desktop".into(),
+            name: "Кинотеатр".into(),
+            icon: None,
+        },
+    );
+    let mut q = input(vec![row]);
+    q.icons = Arc::new(icons);
+    q.query = "кинотеатр".into();
+    let out = run(q);
+    assert_eq!(out.rows.len(), 1);
+    assert_eq!(out.rows[0].name, "viewer-bin");
+}
+
+#[test]
+fn reverse_route_reveals_exact_child_and_never_reused_pid() {
+    let a = fixture(1);
+    let b = fixture(2);
+    let mut q = input(vec![a.clone(), b.clone()]);
+    q.grouped = true;
+    q.pin = Some(b.identity);
+    assert!(
+        run(q)
+            .rows
+            .iter()
+            .any(|r| r.nested && r.process.identity == b.identity)
+    );
+    let mut q = input(vec![a, b.clone()]);
+    q.grouped = true;
+    q.pin = Some(Identity::fixture(b.identity.pid, 99999));
+    assert_eq!(run(q).rows.len(), 1);
+}
+
+#[test]
+fn own_per_core_column_can_exceed_one_hundred_but_never_invents_a_group_value() {
+    let a = fixture(1);
+    let mut b = fixture(2);
+    b.cpu_core = Some(2160);
+    let flat = run(input(vec![b.clone()]));
+    let (_, value) =
+        super::super::columns::clipboard_spec("cpu-core").expect("explicit core scale");
+    assert_eq!(value(&flat.rows[0]), crate::display_values::pct(Some(2160)));
+    b.cpu_core = None;
+    assert_eq!(value(&run(input(vec![b.clone()])).rows[0]), "—");
+    let mut q = input(vec![a, b]);
+    q.grouped = true;
+    let group = run(q);
+    assert!(group.rows[0].members > 1);
+    assert_eq!(value(&group.rows[0]), "—");
+}
+
+#[test]
+fn details_names_the_executable_even_if_the_owned_process_renames_itself() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Command, Stdio},
+    };
+    // The test shell names itself without execing. Do not query command lines or paths of other users.
+    let mut child = Command::new("sh")
+        .args([
+            "-c",
+            "printf mosaic-renamed > /proc/self/comm || exit 1; echo ready; read -r done",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    assert_eq!(ready.trim(), "ready");
+    let pid = child.id() as i32;
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).unwrap();
+    let expected = exe.file_name().unwrap().to_string_lossy().into_owned();
+    let row = processes::snapshot()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.identity.pid == pid)
+        .unwrap();
+    drop(child.stdin.take());
+    let _ = child.wait().unwrap();
+    assert_eq!(row.name, "mosaic-renamed");
+    let mut q = input(vec![row.clone()]);
+    q.query = "mosaic-renamed".into();
+    assert_eq!(run(q).rows[0].name, expected);
+    let mut grouped = input(vec![row]);
+    grouped.grouped = true;
+    assert_eq!(run(grouped).rows[0].name, expected);
 }

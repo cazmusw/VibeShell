@@ -115,6 +115,12 @@ fn percent(ticks: u64, total: u64) -> Option<u32> {
     Some(normalized.min(1000) as u32)
 }
 
+// Tenths of a percent *per core* from the same process counter and sampling window.
+fn core_rate(ticks: u64, seconds: f64, hz: Option<u64>) -> Option<u32> {
+    let hz = hz.filter(|v| *v > 0)?;
+    (seconds.is_finite() && seconds > 0.)
+        .then(|| (ticks as f64 * 1000. / hz as f64 / seconds).round() as u32)
+}
 fn cpu_delta(now: Pair, old: Pair) -> Option<Pair> {
     let total = now.0.checked_sub(old.0)?;
     let idle = now.1.checked_sub(old.1)?;
@@ -214,6 +220,7 @@ impl Sampler {
             let delta = current.cpu.zip(old.cpu).and_then(|(a, b)| cpu_delta(a, b));
             load.cpu = delta.and_then(|(total, busy)| percent(busy, total));
 
+            let tick_rate = processes::ticks_per_second();
             // Both snapshots are sorted by PID; one merge walk needs no transient map.
             let mut previous = self.rows.iter().peekable();
             for row in &mut rows {
@@ -226,6 +233,10 @@ impl Sampler {
                 if let Some(prev) = previous.peek().filter(|p| p.identity == row.identity) {
                     row.cpu = delta
                         .and_then(|(total, _)| percent(row.ticks.checked_sub(prev.ticks)?, total));
+                    row.cpu_core = row
+                        .ticks
+                        .checked_sub(prev.ticks)
+                        .and_then(|ticks| core_rate(ticks, secs, tick_rate));
                     row.read_write_bps = row.io.zip(prev.io).and_then(|(a, b)| rates(a, b, secs));
                     row.disk = row.read_write_bps.map(|(r, w)| r.saturating_add(w));
                 }
@@ -249,6 +260,13 @@ impl Sampler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn one_core_percentage_is_separate_from_whole_machine_and_not_capped_at_one_core() {
+        assert_eq!(core_rate(220, 2., Some(100)), Some(1100));
+        assert_eq!(core_rate(100, 1., None), None);
+        assert_eq!(core_rate(100, 0., Some(100)), None);
+        assert_eq!(core_rate(0, 1., Some(100)), Some(0));
+    }
     #[test]
     fn large_monotonic_cpu_deltas_do_not_saturate_before_division() {
         assert_eq!(percent(u64::MAX / 2, u64::MAX), Some(500));

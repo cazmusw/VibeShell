@@ -75,6 +75,10 @@ impl ProcessFiles {
         })
     }
 
+    pub(super) fn executable_identity(&self) -> Option<(u64, u64)> {
+        let st = unix_fs::statat(&self.directory, "exe", unix_fs::AtFlags::empty()).ok()?;
+        Some((st.st_dev, st.st_ino))
+    }
     pub(super) fn executable_name(&self) -> io::Result<String> {
         let path = unix_fs::readlinkat(&self.directory, "exe", Vec::new())?;
         let path = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes()));
@@ -99,6 +103,18 @@ pub fn executable(identity: Identity) -> io::Result<PathBuf> {
     Ok(PathBuf::from(std::ffi::OsStr::from_bytes(link.to_bytes())))
 }
 
+/// Only show a path still linked to the executable of the pinned process.
+pub fn executable_on_disk(id: Identity) -> io::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let f = ProcessFiles::open(id.pid)?;
+    let path = executable(id)?;
+    let meta = std::fs::metadata(&path)?;
+    if f.executable_identity() != Some((meta.dev(), meta.ino())) || Identity::from(&f.stat()?) != id
+    {
+        return Err(io::Error::from(io::ErrorKind::NotFound));
+    }
+    Ok(path)
+}
 /// No persistent logging. Pin the proc directory, check full identity and every UID,
 /// and use only argv plus the executable path (never environ, CWD, or FD contents).
 pub(crate) fn search_text(id: Identity) -> Option<String> {

@@ -29,9 +29,8 @@ pub struct Workspace {
     pub repaint: gtk::DropDown,
     pub days: gtk::DropDown,
     pub epoch: Rc<Cell<u64>>,
-    history: gtk::Label,
+    history: history_view::HistoryView,
     archive: Rc<archive::ArchivePanel>,
-    last_history: Rc<RefCell<String>>,
     sections: BTreeMap<&'static str, gtk::Label>,
     user_summary: gtk::Label,
     pub services: Catalog,
@@ -116,13 +115,15 @@ pub fn caption(text: &str) -> gtk::Label {
         .css_classes(["mosaic-muted"])
         .build()
 }
+#[path = "workbench/history_view.rs"]
+mod history_view;
 impl Workspace {
     pub fn new(
         win: &gtk::ApplicationWindow,
         process: &gtk::Box,
         prefs: preferences::Prefs,
         interval: &gtk::DropDown,
-        compact: &gtk::ToggleButton,
+        navigation: &navigation::Nav,
         controls: &crate::sampling::Controls,
     ) -> Self {
         let title = gtk::Label::builder()
@@ -270,9 +271,9 @@ impl Workspace {
         ));
         record.set_active(prefs.remember);
         history_box.append(&record);
-        history_box.append(&caption(t("Только свои процессы, сгруппированные по имени. Локальное хранение до 7 дней. Аргументы и содержимое файлов не записываются.","Own processes, grouped by name. Kept locally for up to 7 days. Arguments and file contents are never recorded.")));
-        let (scr, history) = text_view();
-        history_box.append(&scr);
+        history_box.append(&caption(t("Только свои процессы. Известные приложения — по идентификатору desktop, остальные и прежняя история — по имени. Локально до 7 дней, без аргументов и содержимого файлов.","Own processes only. Recognized apps use a desktop ID; other processes and earlier history use names. Kept locally for up to 7 days, without arguments or file contents.")));
+        let history = history_view::HistoryView::new(win);
+        history_box.append(&history.root);
         stack.add_named(&history_box, Some("history"));
         let epoch = Rc::new(Cell::new(0u64));
         let epoch2 = epoch.clone();
@@ -355,12 +356,18 @@ impl Workspace {
         )));
         let nav =
             gtk::CheckButton::with_label(t("Компактная боковая панель", "Compact navigation"));
-        compact
+        navigation
+            .compact
             .bind_property("active", &nav, "active")
             .bidirectional()
             .sync_create()
             .build();
         settings.append(&nav);
+        navigation.full.set_label(Some(t(
+            "Всегда показывать все разделы Mosaic",
+            "Always show all Mosaic pages",
+        )));
+        settings.append(&navigation.full);
         let log =
             gtk::CheckButton::with_label(t("Локальная история приложений", "Local app history"));
         record
@@ -415,7 +422,6 @@ impl Workspace {
             epoch,
             history,
             archive,
-            last_history: Default::default(),
             sections,
             user_summary,
             services,
@@ -449,17 +455,7 @@ impl Workspace {
         let q = self.query.borrow();
         match self.page.get() {
             Page::Performance => self.charts.search(&q),
-            Page::History => {
-                let src = self.last_history.borrow();
-                let text = src
-                    .lines()
-                    .filter(|l| q.is_empty() || l.to_lowercase().contains(q.as_str()))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                if self.history.text().as_str() != text {
-                    self.history.set_text(&text);
-                }
-            }
+            Page::History => self.history.search(&q),
             Page::Services => self.services.search(&q),
             Page::Startup => self.startup.search(&q),
             Page::Users => self.sessions.search(&q),
@@ -480,7 +476,7 @@ impl Workspace {
             }
         }
     }
-    pub fn update(&self, tel: &Telemetry, rows: &[Process], history: Option<&str>) {
+    pub fn update(&self, tel: &Telemetry, rows: &[Process], history: Option<&history::Summary>) {
         self.archive.sample(rows);
         let mut sections: BTreeMap<&'static str, String> = BTreeMap::new();
         for d in &tel.details {
@@ -577,12 +573,9 @@ impl Workspace {
         }
         self.update_history(history);
     }
-    pub fn update_history(&self, history: Option<&str>) {
-        if let Some(s) = history
-            && self.last_history.borrow().as_str() != s
-        {
-            s.clone_into(&mut self.last_history.borrow_mut());
-            self.apply_search();
+    pub fn update_history(&self, history: Option<&history::Summary>) {
+        if let Some(snapshot) = history {
+            self.history.update(snapshot);
         }
     }
 }

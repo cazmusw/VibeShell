@@ -37,7 +37,7 @@
 .tasks .task-readout { font-variant-numeric: tabular-nums; color: var(--mosaic-secondary); }
 .tasks .task-tools, .tasks .actions { padding: 6px 12px; }
 .tasks .task-filters { border-bottom: 1px solid var(--mosaic-divider); }
-.tasks .actions { border-top: 1px solid var(--mosaic-divider); }
+.tasks .actions { padding: 2px; }
 .tasks .task-body { padding: 12px; }
 .tasks .task-body .task-tools { padding: 0; }
 .tasks .task-card { background: var(--mosaic-canvas); padding: 0 8px; }
@@ -63,9 +63,19 @@
 .tasks columnview row:hover { background: var(--mosaic-hover); }
 .tasks columnview row:selected { background: var(--mosaic-selected); color: var(--mosaic-text); }
 .tasks .task-number { font-variant-numeric: tabular-nums; }
-.tasks .heat-1 { background: color-mix(in srgb,var(--mosaic-accent) 6%,var(--mosaic-canvas)); }
-.tasks .heat-2 { background: color-mix(in srgb,var(--mosaic-accent) 11%,var(--mosaic-canvas)); }
-.tasks .heat-3 { background: color-mix(in srgb,var(--mosaic-accent) 16%,var(--mosaic-canvas)); }
+/* Semantics follow the active Mosaic palette; selected cells retain heat and focus contrast. */
+.tasks {
+    --task-heat-1: color-mix(in srgb,var(--mosaic-accent) 4%,var(--mosaic-canvas));
+    --task-heat-2: color-mix(in srgb,var(--mosaic-accent) 8%,var(--mosaic-canvas));
+    --task-heat-3: color-mix(in srgb,var(--mosaic-accent) 12%,var(--mosaic-canvas));
+    --task-heat-4: color-mix(in srgb,var(--mosaic-accent) 16%,var(--mosaic-canvas));
+    --task-heat-5: color-mix(in srgb,var(--mosaic-accent) 19%,var(--mosaic-canvas));
+}
+.tasks .heat-1 { background: var(--task-heat-1); color: var(--mosaic-text); }
+.tasks .heat-2 { background: var(--task-heat-2); color: var(--mosaic-text); }
+.tasks .heat-3 { background: var(--task-heat-3); color: var(--mosaic-text); }
+.tasks .heat-4 { background: var(--task-heat-4); color: var(--mosaic-text); }
+.tasks .heat-5 { background: var(--task-heat-5); color: var(--mosaic-text); }
 .tasks .danger:not(:disabled) { color: var(--mosaic-error); }
 .tasks drawingarea:focus:focus-visible {
     outline: 3px solid var(--mosaic-focus); outline-offset: -3px;

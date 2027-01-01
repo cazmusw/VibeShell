@@ -64,6 +64,9 @@ fn matched(r: &Row, p: &Input) -> bool {
     }
     q.is_empty()
         || r.name.to_lowercase().contains(q)
+        || r.description
+            .as_ref()
+            .is_some_and(|s| s.to_lowercase().contains(q))
         || x.name.to_lowercase().contains(q)
         || x.user.to_lowercase().contains(q)
         || x.identity.pid.to_string().contains(q)
@@ -184,10 +187,16 @@ pub fn run(p: Input) -> Output {
     };
     let make = |x: &Process| {
         let desktop = p.icons.resolve(x);
+        let image = x.exe_name.as_deref().unwrap_or(&x.name);
         Row {
             process: x.clone(),
             resources: Resources::one(x),
-            name: desktop.map_or_else(|| x.name.clone(), |d| d.name.clone()),
+            name: if p.grouped {
+                desktop.map_or_else(|| image.to_owned(), |d| d.name.clone())
+            } else {
+                image.to_owned()
+            },
+            description: desktop.map(|d| d.name.clone()),
             category: if desktop.is_some() || x.app_scope.is_some() {
                 "app"
             } else if x.uid == 0 || x.parent == 0 {
@@ -206,13 +215,11 @@ pub fn run(p: Input) -> Output {
         }
     };
     let mut rows = Vec::with_capacity(p.raw.len());
-    let mut valid = HashSet::new();
+    let present: HashSet<_> = p.raw.iter().map(|x| x.identity).collect();
+    let mut valid: HashSet<_> = p.expanded.intersection(&present).copied().collect();
     if !p.grouped || !p.query.is_empty() {
         rows.extend(p.raw.iter().map(&make).filter(|r| matched(r, &p)));
         rows.sort_unstable_by(&cmp);
-        // Temporary searches must not destroy expansion state.
-        let present: HashSet<_> = p.raw.iter().map(|x| x.identity).collect();
-        valid = p.expanded.intersection(&present).copied().collect();
     } else {
         let by_id: HashMap<_, _> = p.raw.iter().map(|x| (x.identity, x)).collect();
         let mut blocks = Vec::new();
@@ -229,7 +236,11 @@ pub fn run(p: Input) -> Output {
             r.members = g.members.len();
             r.resources =
                 Resources::group(g.members.iter().filter_map(|id| by_id.get(id).copied()));
-            if r.members > 1 && p.expanded.contains(&g.root) {
+            if r.members > 1
+                && (p.expanded.contains(&g.root)
+                    || p.pin
+                        .is_some_and(|id| id != g.root && g.members.contains(&id)))
+            {
                 valid.insert(g.root);
                 r.expanded = true;
             }
@@ -311,10 +322,12 @@ pub fn run(p: Input) -> Output {
     let mut scale = super::columns::Scale::default();
     for row in &rows {
         if let Some((a, b)) = row.resources.io {
+            scale.disk = scale.disk.max(a.saturating_add(b));
             scale.io.0 = scale.io.0.max(a);
             scale.io.1 = scale.io.1.max(b);
         }
         if let Some((a, b)) = row.resources.tcp {
+            scale.network = scale.network.max(a.saturating_add(b));
             scale.tcp.0 = scale.tcp.0.max(a);
             scale.tcp.1 = scale.tcp.1.max(b);
         }

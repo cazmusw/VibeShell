@@ -6,13 +6,16 @@ use crate::{
 };
 use gtk::{glib, prelude::*};
 use std::cmp::Ordering;
-type CellText = fn(&Row) -> String;
+pub(super) type CellText = fn(&Row) -> String;
 pub(super) type Compare = fn(&Row, &Row) -> Ordering;
 type Column = (&'static str, i32, CellText, Compare, bool);
-fn specs() -> [Column; 20] {
+fn single_cpu_core(r: &Row) -> Option<u32> {
+    (r.members == 1).then_some(r.process.cpu_core).flatten()
+}
+fn specs() -> [Column; 24] {
     [
         (
-            t("Процесс", "Process"),
+            t("Имя", "Name"),
             220,
             |r| {
                 if r.members > 1 {
@@ -58,14 +61,14 @@ fn specs() -> [Column; 20] {
             false,
         ),
         (
-            "CPU",
+            t("ЦП", "CPU"),
             86,
             |r| pct(r.aggregate_cpu),
             |a, b| a.aggregate_cpu.cmp(&b.aggregate_cpu),
             true,
         ),
         (
-            "RAM",
+            t("Память (RSS)", "Memory (RSS)"),
             112,
             |r| mem(r.aggregate_ram),
             |a, b| a.aggregate_ram.cmp(&b.aggregate_ram),
@@ -200,7 +203,65 @@ fn specs() -> [Column; 20] {
             |_, _| Ordering::Equal,
             false,
         ),
+        (
+            t("Диск", "Disk"),
+            105,
+            |r| r.resources.disk_total().map_or_else(|| "—".into(), rate),
+            |a, b| a.resources.disk_total().cmp(&b.resources.disk_total()),
+            false,
+        ),
+        (
+            t("Сеть (TCP)", "Network (TCP)"),
+            115,
+            |r| r.resources.tcp_total().map_or_else(|| "—".into(), rate),
+            |a, b| a.resources.tcp_total().cmp(&b.resources.tcp_total()),
+            false,
+        ),
+        (
+            t("Описание", "Description"),
+            160,
+            |r| r.description.clone().unwrap_or_else(|| "—".into()),
+            |a, b| a.description.cmp(&b.description),
+            false,
+        ),
+        (
+            t("ЦП · 100% на ядро", "CPU · 100% per core"),
+            150,
+            |r| pct(single_cpu_core(r)),
+            |a, b| single_cpu_core(a).cmp(&single_cpu_core(b)),
+            false,
+        ),
     ]
+}
+pub(super) fn sum(v: Option<(u64, u64)>) -> Option<u64> {
+    v.map(|(a, b)| a.saturating_add(b))
+}
+pub(super) fn clipboard_spec(key: &str) -> Option<(&'static str, CellText)> {
+    let i = super::layout::KEYS.iter().position(|k| *k == key)?;
+    let (name, _, f, ..) = specs()[i];
+    Some((name, f))
+}
+pub(super) fn tsv_field(s: &str) -> String {
+    let clean: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.trim_start().starts_with(['=', '+', '-', '@']) {
+        format!("'{clean}")
+    } else {
+        clean
+    }
+}
+#[cfg(test)]
+mod clipboard_tests {
+    #[test]
+    fn hostile_names_remain_one_literal_spreadsheet_cell() {
+        assert_eq!(super::tsv_field(" =A1\tX\nY"), "' =A1 X Y");
+        assert_eq!(super::tsv_field("Добро"), "Добро");
+        for key in ["argv", "env", "exe-path"] {
+            assert!(super::clipboard_spec(key).is_none());
+        }
+    }
 }
 pub(super) fn grouped_sort(view: &gtk::ColumnView) -> Option<(Compare, bool)> {
     let sorter = view.sorter().and_downcast::<gtk::ColumnViewSorter>()?;
@@ -221,10 +282,10 @@ pub(super) fn fit_width(view: &gtk::ColumnView, col: &gtk::ColumnViewColumn) -> 
         .position(|id| *id == key.as_str())
         .map_or(90, |i| specs()[i].1);
     let example = match key.as_str() {
-        "read" | "write" | "tcp-rx" | "tcp-tx" => "999.9 MB/s",
+        "read" | "write" | "tcp-rx" | "tcp-tx" | "disk" | "network" => "999.9 MB/s",
         "rss" | "vram" | "vm" => "99999.9 MiB",
         "elapsed" => "99999:59:59",
-        "cpu" | "gpu" => "9999.9 %",
+        "cpu" | "cpu-core" | "gpu" => "9999.9 %",
         _ => "999999",
     };
     let title = col.title().unwrap_or_default();
@@ -270,6 +331,8 @@ pub(super) fn update_totals(view: &gtk::ColumnView, l: &crate::metrics::Load) {
                     rate(if n == 17 { a } else { b })
                 )
             }),
+            "disk" => sum(l.disk).map_or_else(unavailable, rate),
+            "network" => sum(l.network).map_or_else(unavailable, rate),
             "gpu" => l
                 .gpu_busy_percent
                 .map_or_else(unavailable, |v| format!("{v} %")),
@@ -282,7 +345,7 @@ pub(super) fn update_totals(view: &gtk::ColumnView, l: &crate::metrics::Load) {
             }),
             _ => continue,
         };
-        let text = format!("{}\n{value}", names[n].0);
+        let text = format!("{value}\n{}", names[n].0);
         if c.title().as_deref() != Some(&text) {
             c.set_title(Some(&text));
         }
@@ -329,7 +392,7 @@ pub(super) fn install(view: &gtk::ColumnView) -> Cells {
                 image.set_pixel_size(16);
                 line.append(&image);
             }
-            let numeric = matches!(idx,1|2|5..=10|12..=18);
+            let numeric = matches!(idx,1|2|5..=10|12..=18|20|21|23);
             let l = gtk::Label::builder()
                 .xalign(if numeric { 1. } else { 0. })
                 .hexpand(true)

@@ -124,7 +124,7 @@ pub(super) fn start(
     glib::spawn_future_local(async move {
         let mut sampler = metrics::Sampler::default();
         let mut recorder = Recorder::default();
-        let mut first = true;
+        let mut last_desktop_gen: Option<Option<std::path::PathBuf>> = None;
         let mut reason = Reason::Initial;
         let mut previous_generation = 0;
         let mut last_paint: Option<std::time::Instant> = None;
@@ -162,6 +162,7 @@ pub(super) fn start(
                 work.charts.break_history();
             }
             let generation = controls.generation.clone();
+            let previous_desktop_gen = last_desktop_gen.clone();
             let result = gio::spawn_blocking(move || {
                 // Apply every explicit disable, including off/on collapsed into one wake.
                 if disabled & TCP != 0 {
@@ -193,7 +194,11 @@ pub(super) fn start(
                     .as_ref()
                     .is_some_and(|r| r.is_ok() && paint)
                     .then(|| Arc::<[crate::processes::Process]>::from(sampler.rows.as_slice()));
-                let icons = (first && rows.is_some()).then(table::icons);
+                let icons = rows.as_ref().and_then(|_| {
+                    let current = std::fs::canonicalize("/run/current-system").ok();
+                    (previous_desktop_gen.as_ref() != Some(&current))
+                        .then(|| (current, table::icons()))
+                });
                 (sampler, reading, pending, rows, icons)
             })
             .await;
@@ -214,6 +219,9 @@ pub(super) fn start(
                 work.epoch.get(),
             );
             let reading = reading.filter(|_| accepted);
+            if accepted && let Some((_, ref index)) = icons {
+                recorder.icons = index.clone();
+            }
             let successful = reading.as_ref().and_then(|r| r.as_ref().ok());
             let observed = successful
                 .and_then(|l| l.telemetry.collected_at)
@@ -255,7 +263,6 @@ pub(super) fn start(
                     if let Ok(load) = load {
                         work.charts.update(&load.telemetry, paint);
                         if paint {
-                            first = false;
                             last_paint = Some(std::time::Instant::now());
                             work.charts.update_memory(load.memory);
                             let mem = load
@@ -276,9 +283,13 @@ pub(super) fn start(
                             table.set_search_snapshot(sampler.search_index.clone());
                             table.update_headers(&load);
                             if let Some(rows) = rows {
+                                let icons = icons.map(|(current, icons)| {
+                                    last_desktop_gen = Some(current);
+                                    icons
+                                });
                                 table.update_rows(rows, icons);
                             }
-                            work.update(&load.telemetry, &sampler.rows, summary.as_deref());
+                            work.update(&load.telemetry, &sampler.rows, summary.as_ref());
                             let text = if let Err(e) = history_status {
                                 format!("{}: {e}", t("История не сохранена", "History not saved"))
                             } else {
@@ -312,7 +323,7 @@ pub(super) fn start(
                             t("История не сохранена", "History was not saved")
                         ));
                     }
-                    work.update_history(summary.as_deref());
+                    work.update_history(summary.as_ref());
                 }
             }
             if pause.is_active() || interval(speed.selected()).is_none() {

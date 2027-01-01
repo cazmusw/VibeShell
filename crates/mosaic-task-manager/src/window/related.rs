@@ -20,6 +20,59 @@ pub fn install(
     filters: &gtk::DropDown,
 ) {
     let owner = window.downgrade();
+    let entry = search.downgrade();
+    let m = mine.downgrade();
+    let f = filters.downgrade();
+    let tab = table.downgrade();
+    let current = work.page.clone();
+    let other = gio::SimpleAction::new(
+        "show-related-row",
+        Some(&<(i32, u64)>::static_variant_type()),
+    );
+    other.connect_activate(move |_, v| {
+        let (Some((pid, start_time)), Some(w), Some(e), Some(t_)) = (
+            v.and_then(|v| v.get::<(i32, u64)>()),
+            owner.upgrade(),
+            entry.upgrade(),
+            tab.upgrade(),
+        ) else {
+            return;
+        };
+        if !matches!(current.get(), super::Page::Processes | super::Page::Details) {
+            return;
+        }
+        let id = processes::Identity { pid, start_time };
+        if !t_.contains_exact(id) {
+            show_text(
+                &w,
+                t("Процесс завершился", "Process exited"),
+                t(
+                    "Выбранного процесса больше нет в снимке.",
+                    "The selected process is no longer in the snapshot.",
+                ),
+            );
+            return;
+        }
+        page(
+            &w,
+            if current.get() == super::Page::Details {
+                "processes"
+            } else {
+                "details"
+            },
+        );
+        if let Some(m) = m.upgrade() {
+            m.set_active(false);
+        }
+        if let Some(f) = f.upgrade() {
+            f.set_selected(0);
+        }
+        e.set_text("");
+        t_.reveal_exact(id);
+        t_.view.grab_focus();
+    });
+    window.add_action(&other);
+    let owner = window.downgrade();
     let box_ = search.downgrade();
     let catalog = work.services.clone();
     let action = gio::SimpleAction::new(

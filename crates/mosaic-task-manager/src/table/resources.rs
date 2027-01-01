@@ -11,6 +11,12 @@ pub struct Resources {
     pub vram: Option<u64>,
 }
 impl Resources {
+    pub fn disk_total(&self) -> Option<u64> {
+        self.io.map(|(r, w)| r.saturating_add(w))
+    }
+    pub fn tcp_total(&self) -> Option<u64> {
+        self.tcp.map(|(rx, tx)| rx.saturating_add(tx))
+    }
     pub fn one(p: &Process) -> Self {
         Self {
             vm: p.vm_kib,
@@ -41,5 +47,26 @@ impl Resources {
                 vram: a.vram.max(b.vram),
             })
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod totals_tests {
+    use super::*;
+    #[test]
+    fn total_includes_write_only_work_but_not_unknown_or_partial_groups() {
+        let mut a = crate::table::stress::fixture(8);
+        let mut b = a.clone();
+        a.read_write_bps = Some((0, 2048));
+        a.tcp_bps = None;
+        b.read_write_bps = None;
+        assert_eq!(Resources::one(&a).disk_total(), Some(2048));
+        assert_eq!(Resources::one(&a).tcp_total(), None);
+        assert_eq!(Resources::group([&a, &b].into_iter()).disk_total(), None);
+        b.read_write_bps = Some((7, 9));
+        assert_eq!(
+            Resources::group([&a, &b].into_iter()).disk_total(),
+            Some(2064)
+        );
     }
 }

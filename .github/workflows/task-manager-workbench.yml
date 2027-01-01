@@ -1,0 +1,54 @@
+name: Task Manager workbench
+on:
+  push:
+    paths:
+      - 'crates/mosaic-task-manager/**'
+      - 'crates/mosaic-design/**'
+      - 'tests/platform/task_manager_workbench_smoke.py'
+      - 'tests/platform/task_manager_heat_contrast.rs'
+      - 'nix/task-manager-workbench-check.nix'
+      - 'nix/package.nix'
+      - 'flake.nix'
+      - 'flake.lock'
+      - 'Cargo.lock'
+      - '.github/workflows/task-manager-workbench.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: task-manager-workbench-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  workbench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Run packaged Task Manager on an isolated guest seat
+        shell: bash
+        run: |
+          set -euo pipefail
+          report=$(nix build .#checks.x86_64-linux.task-manager-workbench --no-link \
+            --no-write-lock-file --print-build-logs --print-out-paths --max-jobs 1 --cores 2)
+          mkdir -p tm-evidence
+          for variant in tm-ru-light-1 tm-en-dark-2; do
+            (cd "$report/$variant" && sha256sum --check SHA256SUMS)
+            mkdir "tm-evidence/$variant"
+            for file in processes.png performance.png details.png ui-report.json SHA256SUMS; do
+              cp "$report/$variant/$file" "tm-evidence/$variant/$file"
+            done
+          done
+          echo 'Verified both private Task Manager sessions (RU light 100%, EN dark 200%); synthetic screenshots and aggregate frame statistics attached.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Collect only synthetic screenshots and numeric reports
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-manager-workbench-${{ github.sha }}
+          path: tm-evidence/
+          if-no-files-found: error
+          retention-days: 7

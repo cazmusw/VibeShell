@@ -13,6 +13,8 @@ pub(crate) struct Cells(
 #[derive(Default, Copy, Clone, PartialEq, Eq)]
 pub struct Scale {
     pub ram_kib: u64,
+    pub disk: u64,
+    pub network: u64,
     pub io: (u64, u64),
     pub tcp: (u64, u64),
 }
@@ -53,6 +55,16 @@ impl Scale {
                 self.tcp.1,
                 t("максимума в списке", "of list maximum"),
             ),
+            20 => (
+                r.resources.disk_total()?,
+                self.disk,
+                t("максимума в списке", "of list maximum"),
+            ),
+            21 => (
+                r.resources.tcp_total()?,
+                self.network,
+                t("максимума в списке", "of list maximum"),
+            ),
             _ => return None,
         };
         (total > 0).then(|| {
@@ -77,7 +89,8 @@ pub(crate) fn changed(a: &Row, b: &Row) -> u32 {
             || a.icon != b.icon
             || a.members != b.members
             || a.expanded != b.expanded
-            || a.depth != b.depth,
+            || a.depth != b.depth
+            || a.process.name != b.process.name,
     );
     set(2, a.process.parent != b.process.parent);
     set(3, a.category != b.category);
@@ -114,6 +127,13 @@ pub(crate) fn changed(a: &Row, b: &Row) -> u32 {
         18,
         a.resources.tcp.map(|x| x.1) != b.resources.tcp.map(|x| x.1),
     );
+    set(20, a.resources.io != b.resources.io);
+    set(21, a.resources.tcp != b.resources.tcp);
+    set(22, a.description != b.description);
+    set(
+        23,
+        a.process.cpu_core != b.process.cpu_core || a.members != b.members,
+    );
     m
 }
 pub(crate) struct Anchor {
@@ -144,6 +164,8 @@ impl Cells {
             (9, old.io.1 != scale.io.1),
             (17, old.tcp.0 != scale.tcp.0),
             (18, old.tcp.1 != scale.tcp.1),
+            (20, old.disk != scale.disk),
+            (21, old.network != scale.network),
         ] {
             if diff {
                 scales |= 1 << i;
@@ -315,8 +337,61 @@ fn render(idx: usize, text: CellText, i: &gtk::ListItem, scale: Scale) {
     }
     let mut hint = if idx == 19 {
         t("Энергия отдельного процесса не измеряется. В заголовке — общий разряд батареи, если доступен.","Per-process power is unavailable. The header shows battery discharge when available.").to_owned()
+    } else if idx == 0 {
+        format!(
+            "{value}\n{}: {} · PID {}",
+            t("Имя процесса", "Process name"),
+            r.process.name,
+            r.process.identity.pid
+        )
+    } else if idx == 6 && r.members > 1 {
+        format!(
+            "{value} · {}",
+            t(
+                "Сумма RSS. Общие страницы могут учитываться у нескольких процессов; при неполных измерениях сумма недоступна.",
+                "Sum of RSS. Shared pages may count for multiple processes; a missing measurement makes the sum unavailable."
+            )
+        )
+    } else if idx == 23 {
+        format!(
+            "{value} · {}",
+            t(
+                "Только отдельный процесс. 100% соответствует одному логическому ядру; многопоточный процесс может превышать 100%.",
+                "Individual process only. 100% equals one logical core; multithreaded processes may exceed 100%."
+            )
+        )
+    } else if idx == 21 && absent {
+        t("Недостаточно однозначно связанных TCP-счётчиков. Включите измерение TCP в параметрах; UDP и общие сокеты не учитываются.", "No complete attributable TCP sample. Check TCP accounting in Settings; UDP and shared sockets are excluded.").into()
+    } else if matches!(idx, 12 | 13) && absent {
+        t(
+            "Нет совместимых показаний драйвера для процесса или группы.",
+            "No compatible driver measurement for this process or group.",
+        )
+        .into()
     } else if absent {
         t("Измерение недоступно", "Measurement unavailable").into()
+    } else if idx == 20
+        && let Some((read, write)) = r.resources.io
+    {
+        format!(
+            "{}: {} · {}: {}",
+            t("Чтение", "Read"),
+            crate::display_values::rate(read),
+            t("Запись", "Write"),
+            crate::display_values::rate(write)
+        )
+    } else if idx == 21
+        && let Some((rx, tx)) = r.resources.tcp
+    {
+        format!(
+            "TCP ↓ {} · ↑ {} · {}",
+            crate::display_values::rate(rx),
+            crate::display_values::rate(tx),
+            t(
+                "только однозначно связанные соединения, без UDP",
+                "attributable connections only; excludes UDP"
+            )
+        )
     } else if matches!(idx, 17 | 18) {
         format!(
             "{value} · {}",
@@ -382,9 +457,11 @@ fn render(idx: usize, text: CellText, i: &gtk::ListItem, scale: Scale) {
     }
     let heat = fraction.map_or(0, |(pct, _)| pct);
     for (class, active) in [
-        ("heat-1", (1..20).contains(&heat)),
-        ("heat-2", (20..65).contains(&heat)),
-        ("heat-3", heat >= 65),
+        ("heat-1", (1..10).contains(&heat)),
+        ("heat-2", (10..30).contains(&heat)),
+        ("heat-3", (30..55).contains(&heat)),
+        ("heat-4", (55..80).contains(&heat)),
+        ("heat-5", heat >= 80),
     ] {
         if line.has_css_class(class) != active {
             if active {
@@ -403,6 +480,7 @@ mod tests {
     fn cpu_heat_is_share_of_all_logical_cores_not_one() {
         let p = crate::table::stress::fixture(1);
         let row = Row {
+            description: None,
             process: p.clone(),
             resources: crate::table::resources::Resources::one(&p),
             name: p.name.clone(),

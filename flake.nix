@@ -41,6 +41,11 @@
       };
       checks.${system} = platform.checks // {
         home-manager = homeConfig.activationPackage;
+        task-manager-workbench = import ./nix/task-manager-workbench-check.nix {
+          inherit pkgs src;
+          desktop = desktopFast;
+          labwc = platform.packages.labwc-headless;
+        };
         archive-classic = import ./nix/archive-classic-check.nix {
           inherit pkgs src;
           desktop = desktopFast;

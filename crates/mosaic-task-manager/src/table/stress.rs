@@ -5,6 +5,8 @@ pub(crate) fn fixture(i: i32) -> Process {
     Process {
         identity: Identity::fixture(i, i as u64),
         name: format!("fixture-{i:05}"),
+        exe_name: None,
+        exe_identity: Some((7, i as u64)),
         fd_count: Some(21),
         elapsed_seconds: Some(16),
         service: None,
@@ -25,6 +27,7 @@ pub(crate) fn fixture(i: i32) -> Process {
         parent: if i == root { 0 } else { root },
         ticks: i as u64,
         cpu: Some(if i % 13 == 0 { 999 } else { 1 }),
+        cpu_core: None,
         io: Some((30, 80)),
         disk: Some(97),
         can_terminate: false,
@@ -47,6 +50,7 @@ fn spin(until: impl Fn() -> bool) {
 #[ignore = "run under the isolated Labwc smoke harness with a private Wayland display"]
 fn virtualized_model_retains_identity_across_six_thousand_rows() {
     gtk::init().unwrap();
+    super::layout::preload();
     let search = gtk::SearchEntry::new();
     let mine = gtk::CheckButton::new();
     let filters = gtk::DropDown::from_strings(&["All", "Apps", "System", "Running", "CPU ≥ 10%"]);
@@ -58,6 +62,25 @@ fn virtualized_model_retains_identity_across_six_thousand_rows() {
         .build();
     window.present();
     spin(|| table.view.is_mapped());
+    // Native header menu and keyboard chooser must mutate the same live layout.
+    let disk = (0..table.view.columns().n_items())
+        .filter_map(|i| {
+            table
+                .view
+                .columns()
+                .item(i)
+                .and_downcast::<gtk::ColumnViewColumn>()
+        })
+        .find(|c| c.id().as_deref() == Some("disk"))
+        .unwrap();
+    assert!(disk.header_menu().is_some() && disk.is_visible());
+    table
+        .view
+        .activate_action("columns.show-disk", None)
+        .unwrap();
+    assert!(!disk.is_visible());
+    table.view.activate_action("columns.reset", None).unwrap();
+    assert!(disk.is_visible());
     let mut rows: Vec<_> = (1..=6000).map(fixture).collect();
     let unit = crate::processes::ServiceRef {
         system: false,
@@ -74,6 +97,7 @@ fn virtualized_model_retains_identity_across_six_thousand_rows() {
         .item(0)
         .and_downcast::<glib::BoxedAnyObject>()
         .unwrap();
+    let expanded_root = head.borrow::<Row>().group;
     assert_eq!(head.borrow::<Row>().members, 60);
     assert_eq!(head.borrow::<Row>().resources.fds, Some(1260));
     table.selection.select_item(0, true);
@@ -279,10 +303,15 @@ fn virtualized_model_retains_identity_across_six_thousand_rows() {
         .find(|c| c.id().as_deref() == Some("fds"))
         .unwrap();
     fds.set_visible(true);
-    let config = glib::user_config_dir().join("mosaic-task-manager/columns-v1");
+    let config = glib::user_config_dir().join("mosaic-task-manager/columns-v2");
     spin(|| {
         std::fs::read_to_string(&config).is_ok_and(|s| {
-            s.starts_with("pid\t1\t139") && s.contains("fds\t1\t") && s.contains("sort\tpid\tdesc")
+            s.split_once("[details]\n").is_some_and(|(main, details)| {
+                !main.starts_with("[processes]\npid\t1\t139")
+                    && details.starts_with("pid\t1\t139")
+                    && details.contains("fds\t1\t")
+                    && details.contains("sort\tpid\tdesc")
+            })
         })
     });
     super::layout::preload();
@@ -291,6 +320,27 @@ fn virtualized_model_retains_identity_across_six_thousand_rows() {
         &gtk::SearchEntry::new(),
         &gtk::DropDown::from_strings(&["All"]),
     );
+    let first_process = twin
+        .view
+        .columns()
+        .item(0)
+        .and_downcast::<gtk::ColumnViewColumn>()
+        .unwrap();
+    assert_eq!(
+        first_process.id().as_deref(),
+        Some("name"),
+        "Details resize must not change Processes"
+    );
+    twin.update(&rows, None);
+    spin(|| !twin.running.get() && twin.selection.n_items() > 0);
+    // Sandboxes may deliberately withhold boot identity. Restoration must then fail closed.
+    if super::layout::can_restore_groups() {
+        assert!(
+            twin.expanded.borrow().contains(&expanded_root),
+            "reopening the same profile should preserve the live group"
+        );
+    }
+    twin.set_grouped(false);
     let first = twin
         .view
         .columns()

@@ -7,13 +7,14 @@ use control::ProcessScope;
 pub use control::{ProcessSignal, signal, terminate};
 #[path = "processes/detail.rs"]
 mod detail;
-pub use detail::{properties, ticks_per_second};
+pub use detail::{properties, selected_memory, ticks_per_second};
 #[path = "processes/environment.rs"]
 mod environment;
 pub use environment::environment_summary;
 #[path = "processes/groups.rs"]
 mod groups;
 pub use groups::groups;
+pub(crate) use groups::shared_runner;
 #[path = "processes/tree.rs"]
 mod tree;
 pub use tree::{terminate_tree, tree_targets};
@@ -31,9 +32,9 @@ pub use launch::{
 #[path = "processes/drm.rs"]
 pub(crate) mod drm;
 pub use drm::gpu_details;
-pub use procfs::executable;
 pub(crate) use procfs::search_text;
 use procfs::{ProcessFiles, disk_bytes, status_field};
+pub use procfs::{executable, executable_on_disk};
 
 use std::{collections::HashMap, fs, io, os::unix::ffi::OsStrExt};
 
@@ -49,6 +50,10 @@ pub struct Identity {
 pub struct Process {
     pub identity: Identity,
     pub name: String,
+    /// Only a basename directly observed for our own pinned process; never a path or argv.
+    pub exe_name: Option<Box<str>>,
+    /// Device and inode of the live executable behind this pinned procfs entry.
+    pub exe_identity: Option<(u64, u64)>,
     pub fd_count: Option<usize>,
     /// Visible TCP sockets with two comparable, exclusive observations; excludes UDP.
     pub tcp_bps: Option<(u64, u64)>,
@@ -72,6 +77,7 @@ pub struct Process {
     pub parent: i32,
     pub ticks: u64,
     pub cpu: Option<u32>,
+    pub cpu_core: Option<u32>,
     pub io: Option<(u64, u64)>,
     pub disk: Option<u64>,
     pub can_terminate: bool,
@@ -170,25 +176,21 @@ fn snapshot_with(users: &HashMap<u32, String>) -> io::Result<Vec<Process>> {
         let rss_kib = status_field(&status, "VmRSS:")
             .and_then(|value| value.split_ascii_whitespace().next())
             .and_then(|value| value.parse().ok());
-        let full_name = if own && stat.name.len() == 15 {
-            files
-                .executable_name()
-                .ok()
-                .filter(|n| n.starts_with(&stat.name))
-        } else {
-            None
-        };
-        let name = full_name
-            .as_ref()
+        let exe_name = own
+            .then(|| files.executable_name().ok())
+            .flatten()
+            .map(|n| {
+                n.chars()
+                    .map(|c| if c.is_control() { '�' } else { c })
+                    .collect::<Box<str>>()
+            });
+        // Preserve the kernel task name for search/history and only expand an actual truncation.
+        let name = exe_name
+            .as_deref()
+            .filter(|n| stat.name.len() == 15 && n.starts_with(&stat.name))
             .unwrap_or(&stat.name)
             .chars()
-            .map(|character| {
-                if character.is_control() {
-                    '�'
-                } else {
-                    character
-                }
-            })
+            .map(|c| if c.is_control() { '�' } else { c })
             .collect::<String>();
         let cgroup = files
             .read("cgroup")
@@ -197,6 +199,8 @@ fn snapshot_with(users: &HashMap<u32, String>) -> io::Result<Vec<Process>> {
         processes.push(Process {
             identity: Identity::from(&stat),
             name,
+            exe_name,
+            exe_identity: own.then(|| files.executable_identity()).flatten(),
             fd_count: files.fd_count(),
             tcp_bps: None,
             tcp_observed_bytes: None,
@@ -222,6 +226,7 @@ fn snapshot_with(users: &HashMap<u32, String>) -> io::Result<Vec<Process>> {
             parent: stat.parent_pid,
             ticks: stat.ticks,
             cpu: None,
+            cpu_core: None,
             io: if own { disk_bytes(&files) } else { None },
             disk: None,
             can_terminate: own && scope.can_terminate(&files, &stat, &status),

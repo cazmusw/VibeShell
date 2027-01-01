@@ -10,19 +10,18 @@ impl Table {
             order,
             expanded,
         } = result;
-        let mut info = t(
-            "Заголовки: вся система · н/д: измерение недоступно",
-            "Headers: whole system · N/A: measurement unavailable",
-        )
-        .to_owned();
+        let mut info = String::new();
         if !self.query.borrow().is_empty() {
-            info = format!("{}: {} · {info}", t("Совпадений", "Matches"), order.len());
+            info = format!("{}: {}", t("Совпадений", "Matches"), order.len());
         }
         if self.search_index.get() {
             let n = self.extra.borrow().len().min(own_total);
             let cap = crate::metrics::SEARCH_INDEX_LIMIT;
+            if !info.is_empty() {
+                info.push('\n');
+            }
             info.push_str(&format!(
-                "\n{}: {n} / {own_total}. {}",
+                "{}: {n} / {own_total}. {}",
                 t(
                     "Свои процессы с доступными путями и аргументами",
                     "Own processes with available paths and arguments"
@@ -36,10 +35,16 @@ impl Table {
                 info.push_str(&format!(" {}: {cap}.", t("Лимит", "Limit")));
             }
         }
+        self.summary.set_visible(!info.is_empty());
         if self.summary.text().as_str() != info {
             self.summary.set_text(&info);
         }
-        *self.expanded.borrow_mut() = expanded;
+        // An uninitialized sampler (or desktop index) must not erase the saved
+        // groups before the first real process snapshot after launch.
+        if !self.raw.borrow().is_empty() && *self.expanded.borrow() != expanded {
+            *self.expanded.borrow_mut() = expanded;
+            self.layout.changed();
+        }
         let structure = !patches.is_empty();
         let grouped = self.grouped.get() && self.query.borrow().is_empty();
         let mode_changed = self.sections.section_sorter().is_some() != grouped;
@@ -48,10 +53,10 @@ impl Table {
         } else {
             Vec::new()
         };
-        let scroll_anchor = (structure || mode_changed)
+        let scroll_anchor = (self.pending_select.get().is_none() && (structure || mode_changed))
             .then(|| self.cells.anchor(&self.view, &self.scroll))
             .flatten();
-        let focus_anchor = (structure || mode_changed)
+        let focus_anchor = (self.pending_select.get().is_none() && (structure || mode_changed))
             .then(|| self.cells.focus_key(&self.view))
             .flatten();
         let mut items = self.items.borrow_mut();
@@ -95,6 +100,14 @@ impl Table {
         self.cells.refresh(&dirty, scale);
         if let Some(id) = self.pending_select.take() {
             restore(&self.selection, &[id]);
+            if self.selection.selection().size() == 1 {
+                self.view.scroll_to(
+                    self.selection.selection().minimum(),
+                    None::<&gtk::ColumnViewColumn>,
+                    gtk::ListScrollFlags::FOCUS,
+                    None,
+                );
+            }
         } else if structure || mode_changed {
             restore(&self.selection, &selected);
         }

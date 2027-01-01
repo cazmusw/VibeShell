@@ -90,8 +90,11 @@ fn inherited_auto_reaping_disables_live_pid_scheduling() {
     let fixture = "processes::launch::policy_tests::fixture_ignored_sigchld";
     // Only the disposable test process inherits this signal disposition. No session
     // signal configuration, privileged program, or existing process is touched.
-    let out = Command::new("sh")
+    // Dash resets an explicitly ignored CHLD on exec; Bash preserves it.
+    let out = Command::new("bash")
         .args([
+            "--noprofile",
+            "--norc",
             "-c",
             "trap '' CHLD; exec \"$1\" --exact \"$2\" --nocapture",
             "mosaic-private-child",
@@ -112,6 +115,17 @@ fn fixture_ignored_sigchld() {
     if !std::env::args().any(|a| a == "processes::launch::policy_tests::fixture_ignored_sigchld") {
         return;
     }
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let ignored = status
+        .lines()
+        .find_map(|line| line.strip_prefix("SigIgn:"))
+        .unwrap();
+    let mask = u64::from_str_radix(ignored.trim(), 16).unwrap();
+    assert_ne!(
+        mask & (1u64 << (rustix::process::Signal::CHILD.as_raw() - 1)),
+        0,
+        "fixture requires an explicitly ignored SIGCHLD"
+    );
     let pid = launch_task(&["sleep".into(), "0.4".into()], None, None, None).unwrap();
     let target = id(pid);
     assert!(!is_managed(target));

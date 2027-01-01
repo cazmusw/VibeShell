@@ -8,6 +8,7 @@ use std::{
 pub struct Prefs {
     pub interval: u32,
     pub compact: bool,
+    pub full_navigation: bool,
     pub remember: bool,
     pub tcp: bool,
     pub drm: bool,
@@ -18,6 +19,7 @@ impl Default for Prefs {
         Self {
             interval: 2,
             compact: false,
+            full_navigation: false,
             remember: false,
             tcp: false,
             drm: false,
@@ -30,11 +32,15 @@ fn path() -> PathBuf {
 }
 impl Prefs {
     pub fn read() -> Self {
-        let mut p = Self::default();
+        let mut p = Self {
+            full_navigation: path().with_file_name("columns-v1").is_file(),
+            ..Self::default()
+        };
         let mut data = String::new();
         if let Ok(f) = fs::File::open(path())
             && f.take(4096).read_to_string(&mut data).is_ok()
         {
+            p.full_navigation = true; // Existing installations keep all 13 routes visible until they opt in.
             for line in data.lines() {
                 if let Some((k, v)) = line.split_once('=') {
                     match k {
@@ -46,6 +52,7 @@ impl Prefs {
                                 .unwrap_or(p.interval)
                         }
                         "compact" => p.compact = v == "true",
+                        "full-navigation" => p.full_navigation = v == "true",
                         "record" => p.remember = v == "true",
                         "tcp" => p.tcp = v == "true",
                         "drm" => p.drm = v == "true",
@@ -83,8 +90,14 @@ impl Prefs {
         let result = (|| {
             writeln!(
                 f,
-                "interval={}\ncompact={}\nrecord={}\ntcp={}\ndrm={}\nrepaint={}",
-                self.interval, self.compact, self.remember, self.tcp, self.drm, self.repaint
+                "interval={}\ncompact={}\nfull-navigation={}\nrecord={}\ntcp={}\ndrm={}\nrepaint={}",
+                self.interval,
+                self.compact,
+                self.full_navigation,
+                self.remember,
+                self.tcp,
+                self.drm,
+                self.repaint
             )?;
             f.sync_all()?;
             fs::rename(&tmp, path)

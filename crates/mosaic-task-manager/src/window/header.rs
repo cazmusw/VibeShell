@@ -15,6 +15,7 @@ pub(super) fn install(window: &gtk::ApplicationWindow) -> gtk::SearchEntry {
         .search_delay(35)
         .width_chars(18)
         .build();
+    search.set_tooltip_text(Some(t("Имя приложения или процесса, PID. Например: pid:42, uid:1000, unit:user:example.service. Escape очищает строку.","Application or process name, PID. Examples: pid:42, uid:1000, unit:user:example.service. Escape clears search.")));
     let weak = name.downgrade();
     let entry = search.downgrade();
     window.connect_realize(move |w| {

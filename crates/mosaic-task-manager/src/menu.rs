@@ -1,11 +1,11 @@
 use crate::{
     actions::{self, Op},
-    processes::Process,
     table::{self, Row},
 };
 use gtk::{glib, prelude::*};
-const OPS: [Op; 18] = [
+const OPS: [Op; 19] = [
     Op::Details,
+    Op::OtherView,
     Op::Service,
     Op::Gpu,
     Op::CopyPid,
@@ -25,12 +25,12 @@ const OPS: [Op; 18] = [
     Op::Tree,
 ];
 pub fn items(win: &gtk::ApplicationWindow, sel: &gtk::MultiSelection) -> gtk::Popover {
-    let pinned = std::rc::Rc::new(std::cell::RefCell::new(None::<Process>));
+    let pinned = std::rc::Rc::new(std::cell::RefCell::new(None::<Row>));
     let source = sel.downgrade();
     let target = pinned.clone();
     let pop = gtk::Popover::new();
     pop.connect_show(move |_| {
-        *target.borrow_mut() = source.upgrade().and_then(|s| table::selected_process(&s));
+        *target.borrow_mut() = source.upgrade().and_then(|s| table::selected_row(&s));
     });
     pop.add_css_class("task-menu");
     let box_ = gtk::Box::new(gtk::Orientation::Vertical, 2);
@@ -49,7 +49,7 @@ pub fn items(win: &gtk::ApplicationWindow, sel: &gtk::MultiSelection) -> gtk::Po
             if let Some(w) = w.upgrade()
                 && let Some(proc) = target.borrow().as_ref()
             {
-                actions::invoke(&w, proc, op);
+                actions::invoke_with_count(&w, &proc.process, op, proc.members);
             }
         });
         let weak = b.downgrade();

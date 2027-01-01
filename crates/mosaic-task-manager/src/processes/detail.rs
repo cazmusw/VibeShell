@@ -58,6 +58,34 @@ fn command_args(bytes: &[u8]) -> Option<Vec<String>> {
         .map(|part| std::str::from_utf8(part).ok().map(str::to_owned))
         .collect()
 }
+/// kB in procfs means KiB. Private_Clean + Private_Dirty excludes hugetlb; label precisely.
+fn rollup_memory(text: &str) -> (Option<u64>, Option<u64>) {
+    let kib = |key: &str| {
+        let mut v = super::status_field(text, key)?.split_ascii_whitespace();
+        let n = v.next()?.parse::<u64>().ok()?;
+        (v.next() == Some("kB") && v.next().is_none()).then_some(n)
+    };
+    (
+        kib("Pss:"),
+        kib("Private_Clean:")
+            .zip(kib("Private_Dirty:"))
+            .and_then(|(a, b)| a.checked_add(b)),
+    )
+}
+pub fn selected_memory(identity: Identity) -> io::Result<(Option<u64>, Option<u64>)> {
+    let files = ProcessFiles::open(identity.pid)?;
+    let check = || {
+        if Identity::from(&files.stat()?) == identity {
+            Ok(())
+        } else {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        }
+    };
+    check()?;
+    let data = files.read("smaps_rollup")?;
+    check()?;
+    Ok(rollup_memory(&String::from_utf8_lossy(&data)))
+}
 /// Read lazily for a selected/examined process, not in global telemetry or persisted history.
 pub fn properties(identity: Identity) -> io::Result<ProcessDetail> {
     let files = ProcessFiles::open(identity.pid)?;
@@ -107,6 +135,21 @@ pub fn properties(identity: Identity) -> io::Result<ProcessDetail> {
 #[cfg(test)]
 mod command_tests {
     use super::*;
+    #[test]
+    fn detailed_memory_never_invents_zero_for_missing_pss_or_private_data() {
+        assert_eq!(
+            rollup_memory("Pss: 44 kB\nPrivate_Clean: 3 kB\nPrivate_Dirty: 17 kB\n"),
+            (Some(44), Some(20))
+        );
+        assert_eq!(
+            rollup_memory("Pss: 0 kB\nPrivate_Clean: 3 kB\n"),
+            (Some(0), None)
+        );
+        assert_eq!(
+            rollup_memory("Pss: 44 MB\nPrivate_Dirty: xx kB\n"),
+            (None, None)
+        );
+    }
     #[test]
     fn clipboard_args_preserve_empty_values_and_never_report_truncated_or_lossy_commands() {
         assert_eq!(

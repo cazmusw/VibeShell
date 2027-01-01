@@ -344,3 +344,36 @@ fn enabling_an_old_minimal_mask_keeps_local_annotations_and_metadata() {
     assert!(result.contains("Exec=fixture\r\nTryExec=fixture\r\n"));
     assert!(!result.contains("Name=Vendor"));
 }
+#[test]
+fn service_columns_join_only_explicit_same_manager_ids_and_preserve_absence() {
+    let list = "x.service loaded active running Multi word description\ny.service loaded inactive dead Dormant\na.service loaded active running Independent";
+    let files = "x.service enabled enabled\ny.service static -\nz.service disabled -\n--bad.service enabled enabled";
+    let props = "MainPID=321\nId=x.service\n\nId=y.service\nMainPID=0\n\nId=other.service\nMainPID=44\n\nId=z.service\nMainPID=23\n";
+    let rows = service_rows(list, Some(files), Some(props));
+    let get = |id: &str| rows.iter().find(|r| r.unit == id).unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        (
+            get("x.service").main_pid,
+            get("x.service").file_state.as_deref()
+        ),
+        (Some(321), Some("enabled"))
+    );
+    assert_eq!(
+        (get("z.service").main_pid, get("z.service").sub.as_str()),
+        (None, "")
+    );
+    assert_eq!(
+        (
+            get("y.service").main_pid,
+            get("y.service").file_state.as_deref()
+        ),
+        (None, Some("static"))
+    );
+    assert_eq!(get("a.service").file_state, None);
+    assert!(
+        service_rows(list, None, None)
+            .iter()
+            .all(|r| r.main_pid.is_none() && r.file_state.is_none())
+    );
+}

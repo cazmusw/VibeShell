@@ -7,6 +7,9 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
+#[path = "catalog_columns.rs"]
+mod columns;
+use columns::Field;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Source {
     Startup,
@@ -15,6 +18,7 @@ pub enum Source {
 }
 #[derive(Clone)]
 struct Entry {
+    fields: Vec<Field>,
     key: String,
     icon: Option<String>,
     title: String,
@@ -29,7 +33,6 @@ pub struct Catalog {
     pub root: gtk::Box,
     source: Source,
     entries: Rc<RefCell<Vec<Entry>>>,
-    visible: Rc<RefCell<Vec<Entry>>>,
     list: gio::ListStore,
     select: gtk::SingleSelection,
     status: gtk::Label,
@@ -80,51 +83,7 @@ impl Catalog {
             tools.append(&add);
         }
         let list = gio::ListStore::new::<glib::BoxedAnyObject>();
-        let select = gtk::SingleSelection::new(Some(list.clone()));
-        select.set_autoselect(false);
-        select.set_can_unselect(true);
-        let factory = gtk::SignalListItemFactory::new();
-        factory.connect_setup(|_, item| {
-            let row = item.downcast_ref::<gtk::ListItem>().unwrap();
-            let l = gtk::Label::builder()
-                .xalign(0.)
-                .ellipsize(gtk::pango::EllipsizeMode::End)
-                .margin_top(7)
-                .margin_bottom(7)
-                .margin_start(8)
-                .build();
-            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let im = gtk::Image::new();
-            im.set_pixel_size(18);
-            line.append(&im);
-            line.append(&l);
-            row.set_child(Some(&line));
-        });
-        factory.connect_bind(|_, item| {
-            let row = item.downcast_ref::<gtk::ListItem>().unwrap();
-            if let (Some(item), Some(line)) = (
-                row.item().and_downcast::<glib::BoxedAnyObject>(),
-                row.child().and_downcast::<gtk::Box>(),
-            ) {
-                let e = item.borrow::<Entry>();
-                if let Some(l) = line.last_child().and_downcast::<gtk::Label>() {
-                    l.set_text(&e.title);
-                    l.set_tooltip_text(Some(&e.title));
-                }
-                if let Some(im) = line.first_child().and_downcast::<gtk::Image>() {
-                    if let Some(icon) = e
-                        .icon
-                        .as_deref()
-                        .and_then(|s| gio::Icon::for_string(s).ok())
-                    {
-                        im.set_from_gicon(&icon);
-                    } else {
-                        im.set_icon_name(Some("application-x-executable-symbolic"));
-                    }
-                }
-            }
-        });
-        let view = gtk::ListView::new(Some(select.clone()), Some(factory));
+        let (view, select) = columns::build(source, &list);
         root.append(
             &gtk::ScrolledWindow::builder()
                 .vexpand(true)
@@ -137,7 +96,6 @@ impl Catalog {
             root,
             source,
             entries: Default::default(),
-            visible: Default::default(),
             list,
             select,
             status,
@@ -191,29 +149,45 @@ impl Catalog {
         } else if source == Source::Startup {
             actions.push((t("Переключить автозапуск", "Toggle autostart"), "toggle"));
         }
+        let pinned = Rc::new(RefCell::new(None::<Entry>));
+        let capture = pinned.clone();
+        let this = obj.clone();
+        pop.connect_show(move |_| {
+            *capture.borrow_mut() = this.selected();
+        });
         for (text, key) in actions {
             let b = gtk::Button::with_label(text);
             box_.append(&b);
-            if key == "toggle" {
-                let obj = obj.clone();
-                let btn = b.downgrade();
-                pop.connect_show(move |_| {
-                    if let Some(b) = btn.upgrade() {
-                        b.set_sensitive(obj.selected().is_some_and(|e| {
-                            e.unit_file_state.as_deref().is_none_or(|s| {
-                                matches!(s, "enabled" | "enabled-runtime" | "disabled")
-                            })
-                        }));
-                    }
-                });
-            }
+            let capture = pinned.clone();
+            let btn = b.downgrade();
+            pop.connect_show(move |_| {
+                if let Some(b) = btn.upgrade() {
+                    let allowed = capture
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|e| available(source, e, key));
+                    b.set_sensitive(allowed);
+                    b.set_tooltip_text((!allowed).then(|| {
+                        t(
+                            "Для выбранной записи это действие недоступно",
+                            "This action is unavailable for this entry",
+                        )
+                    }));
+                }
+            });
+            let capture = pinned.clone();
             let this = obj.clone();
-            let popup = pop.downgrade();
+            let pop = pop.downgrade();
             b.connect_clicked(move |_| {
-                if let Some(p) = popup.upgrade() {
+                let target = capture.borrow().clone();
+                if let Some(p) = pop.upgrade() {
                     p.popdown();
                 }
-                this.act(key);
+                if let Some(entry) = target
+                    && available(source, &entry, key)
+                {
+                    this.act(key, entry);
+                }
             });
         }
         pop.set_child(Some(&box_));
@@ -228,7 +202,9 @@ impl Catalog {
         let this = obj.clone();
         view.connect_activate(move |_, pos| {
             this.select.set_selected(pos);
-            this.act("properties");
+            if let Some(e) = this.selected() {
+                this.act("properties", e);
+            }
         });
         obj
     }
@@ -247,39 +223,44 @@ impl Catalog {
                     || e.title.to_lowercase().contains(q.as_str())
                     || e.key.to_lowercase().contains(q.as_str())
                     || e.detail.to_lowercase().contains(q.as_str())
+                    || e.fields
+                        .iter()
+                        .any(|f| f.text.to_lowercase().contains(q.as_str()))
             })
             .cloned()
             .collect::<Vec<_>>();
-        let old = self.select.selected();
-        let selected = self
-            .visible
-            .borrow()
-            .get(old as usize)
-            .map(|e| (e.system_scope, e.key.clone()));
+        let selected = self.selected().map(|e| (e.system_scope, e.key));
         let arr = v
             .iter()
             .cloned()
             .map(glib::BoxedAnyObject::new)
             .collect::<Vec<_>>();
         self.list.splice(0, self.list.n_items(), &arr);
-        let target = self.target.borrow().clone();
-        let sel = target
-            .and_then(|key| {
-                v.iter()
-                    .position(|e| e.key == key && e.system_scope == self.system.is_active())
+        let target = self
+            .target
+            .borrow()
+            .clone()
+            .map(|key| (self.system.is_active(), key));
+        let find = |id: &(bool, String)| {
+            (0..self.select.n_items()).find(|&n| {
+                self.select
+                    .item(n)
+                    .and_downcast::<glib::BoxedAnyObject>()
+                    .is_some_and(|v| {
+                        let e = v.borrow::<Entry>();
+                        e.system_scope == id.0 && e.key == id.1
+                    })
             })
-            .or_else(|| {
-                selected.and_then(|(scope, key)| {
-                    v.iter()
-                        .position(|e| e.key == key && e.system_scope == scope)
-                })
-            })
-            .map_or(gtk::INVALID_LIST_POSITION, |idx| idx as u32);
-        self.select.set_selected(sel);
-        if sel != gtk::INVALID_LIST_POSITION {
+        };
+        let target_index = target.as_ref().and_then(find);
+        self.select.set_selected(
+            target_index
+                .or_else(|| selected.as_ref().and_then(find))
+                .unwrap_or(gtk::INVALID_LIST_POSITION),
+        );
+        if target_index.is_some() {
             self.target.borrow_mut().take();
         }
-        *self.visible.borrow_mut() = v;
     }
     pub fn focus_service(&self, system: bool, unit: &str) {
         self.system.set_active(system);
@@ -305,18 +286,32 @@ impl Catalog {
                 Ok(match source {
                     Source::Services => catalog::services(system)?
                         .into_iter()
-                        .map(|s| Entry {
-                            title: format!(
-                                "{}  ·  {} / {}  ·  {}",
-                                s.unit, s.active, s.sub, s.description
-                            ),
-                            uid: None,
-                            unit_file_state: None,
-                            icon: Some("system-run-symbolic".into()),
-                            key: s.unit,
-                            detail: s.description,
-                            enabled: true,
-                            system_scope: system,
+                        .map(|s| {
+                            let state = if s.sub.is_empty() {
+                                s.active.clone()
+                            } else {
+                                format!("{}/{}", s.active, s.sub)
+                            };
+                            Entry {
+                                fields: vec![
+                                    s.unit.as_str().into(),
+                                    Field::number(
+                                        s.main_pid.and_then(|pid| u64::try_from(pid).ok()),
+                                    ),
+                                    s.description.as_str().into(),
+                                    state.as_str().into(),
+                                    s.file_state.as_deref().unwrap_or("").into(),
+                                    manager_label(system).into(),
+                                ],
+                                title: format!("{} · {} · {}", s.unit, state, s.description),
+                                uid: None,
+                                unit_file_state: s.file_state,
+                                icon: Some("system-run-symbolic".into()),
+                                key: s.unit,
+                                detail: s.description,
+                                enabled: true,
+                                system_scope: system,
+                            }
                         })
                         .collect(),
                     Source::Startup if kind > 0 => {
@@ -344,6 +339,13 @@ impl Catalog {
                             .into_iter()
                             .filter(|(_, u)| kind != 3 || u.unit.starts_with("mosaic-"))
                             .map(|(system, u)| Entry {
+                                fields: vec![
+                                    u.unit.as_str().into(),
+                                    manager_label(system).into(),
+                                    u.state.as_str().into(),
+                                    Field::duration(u.activation_ms),
+                                    u.unit.as_str().into(),
+                                ],
                                 key: u.unit.clone(),
                                 icon: Some("system-run-symbolic".into()),
                                 title: format!(
@@ -391,6 +393,18 @@ impl Catalog {
                     Source::Startup => catalog::autostart()?
                         .into_iter()
                         .map(|s| Entry {
+                            fields: vec![
+                                s.name.as_str().into(),
+                                format!("XDG · {}", s.source.display()).as_str().into(),
+                                (if s.enabled {
+                                    t("Включено", "Enabled")
+                                } else {
+                                    t("Отключено", "Disabled")
+                                })
+                                .into(),
+                                Field::duration(None),
+                                s.command.as_str().into(),
+                            ],
                             title: format!(
                                 "{}  ·  {}",
                                 s.name,
@@ -420,6 +434,12 @@ impl Catalog {
                     Source::Sessions => catalog::sessions()?
                         .into_iter()
                         .map(|s| Entry {
+                            fields: vec![
+                                s.user.as_str().into(),
+                                Field::number(s.uid.parse().ok()),
+                                s.id.as_str().into(),
+                                s.seat.as_str().into(),
+                            ],
                             uid: Some(s.uid.clone()),
                             unit_file_state: None,
                             icon: Some("system-users-symbolic".into()),
@@ -524,13 +544,13 @@ impl Catalog {
         });
     }
     fn selected(&self) -> Option<Entry> {
-        self.visible
-            .borrow()
-            .get(self.select.selected() as usize)
-            .cloned()
+        let row = self
+            .select
+            .selected_item()
+            .and_downcast::<glib::BoxedAnyObject>()?;
+        Some(row.borrow::<Entry>().clone())
     }
-    fn act(&self, key: &'static str) {
-        let Some(e) = self.selected() else { return };
+    fn act(&self, key: &'static str, e: Entry) {
         let Some(win) = self.window.upgrade() else {
             return;
         };
@@ -662,5 +682,27 @@ impl Catalog {
                 ),
             }
         });
+    }
+}
+
+fn manager_label(system: bool) -> &'static str {
+    if system {
+        t("Система", "System")
+    } else {
+        t("Пользователь", "User")
+    }
+}
+fn available(source: Source, e: &Entry, key: &str) -> bool {
+    let state = e.unit_file_state.as_deref();
+    match key {
+        "main" => e.fields.get(1).is_some_and(|v| v.text != "—"),
+        "enable" => matches!(state, Some("disabled")),
+        "disable" => matches!(state, Some("enabled" | "enabled-runtime")),
+        "toggle" => {
+            source == Source::Startup
+                && (state.is_none()
+                    || matches!(state, Some("disabled" | "enabled" | "enabled-runtime")))
+        }
+        _ => true,
     }
 }

@@ -197,7 +197,22 @@ impl Charts {
             .xalign(0.)
             .css_classes(["mosaic-section-title"])
             .build();
-        card.append(&title);
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        title.set_hexpand(true);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        heading.append(&title);
+        let copy = gtk::Button::from_icon_name("edit-copy-symbolic");
+        let text = t("Копировать сводку графика", "Copy chart summary");
+        copy.set_tooltip_text(Some(text));
+        copy.update_property(&[gtk::accessible::Property::Label(text)]);
+        let compact = gtk::ToggleButton::new();
+        compact.set_icon_name("view-fullscreen-symbolic");
+        let text = t("Только выбранный график", "Show only this chart");
+        compact.set_tooltip_text(Some(text));
+        compact.update_property(&[gtk::accessible::Property::Label(text)]);
+        heading.append(&copy);
+        heading.append(&compact);
+        card.append(&heading);
         let canvas = gtk::DrawingArea::builder()
             .content_height(190)
             .hexpand(true)
@@ -241,12 +256,16 @@ impl Charts {
         let quick = super::quick::Quick::new(&picker, &data);
         // The resource picker exposes the same series when the shortcuts no longer fit.
         let rail = quick.root.downgrade();
+        let compact_state = compact.downgrade();
         window.connect_realize(move |win| {
             if let Some(surface) = win.surface() {
                 let rail = rail.clone();
+                let compact_state = compact_state.clone();
                 surface.connect_layout(move |_, width, _| {
                     if let Some(rail) = rail.upgrade() {
-                        rail.set_visible(width >= 630);
+                        rail.set_visible(
+                            width >= 630 && !compact_state.upgrade().is_some_and(|b| b.is_active()),
+                        );
                     }
                 });
             }
@@ -280,6 +299,39 @@ impl Charts {
         scroll.set_height_request(108);
         more.set_child(Some(&scroll));
         root.append(&more);
+        // Keep the toggle, picker and range available even on a narrow window; switching presentation never resets the sampled data.
+        let rail = quick.root.downgrade();
+        let deck = quick.deck.downgrade();
+        let low = lower.downgrade();
+        let advanced = more.downgrade();
+        let window_ref = window.downgrade();
+        compact.connect_toggled(move |b| {
+            let normal = !b.is_active();
+            if let Some(w) = rail.upgrade() {
+                w.set_visible(normal && window_ref.upgrade().is_some_and(|w| w.width() >= 630));
+            }
+            if let Some(w) = deck.upgrade() {
+                w.set_visible(normal);
+            }
+            if let Some(w) = low.upgrade() {
+                w.set_visible(normal);
+            }
+            if let Some(w) = advanced.upgrade() {
+                w.set_visible(normal);
+            }
+        });
+        let db = data.clone();
+        let source = picker.downgrade();
+        let span = range.downgrade();
+        copy.connect_clicked(move |b| {
+            if let (Some(source), Some(span)) = (source.upgrade(), span.upgrade()) {
+                b.clipboard().set_text(&summary_text(
+                    &db.borrow(),
+                    source.selected(),
+                    span.selected(),
+                ));
+            }
+        });
         // Keep every control reachable when the device gallery and hardware details are open
         // together. The chart can still fill a tall window.
         let scroller = gtk::ScrolledWindow::builder()
@@ -1022,6 +1074,12 @@ fn pair(key: &str) -> Option<String> {
     Some(format!("{p}:{alt}"))
 }
 fn summarize(label: &gtk::Label, d: &Data, sel: u32, range: u32) {
+    let text = summary_text(d, sel, range);
+    if label.text().as_str() != text {
+        label.set_text(&text);
+    }
+}
+fn summary_text(d: &Data, sel: u32, range: u32) -> String {
     let span = RANGES.get(range as usize).copied().unwrap_or(60_000);
     let text = d
         .keys
@@ -1062,7 +1120,7 @@ fn summarize(label: &gtk::Label, d: &Data, sel: u32, range: u32) {
             )
             .into()
         });
-    let text = if let Some((s, o)) = d
+    if let Some((s, o)) = d
         .keys
         .get(sel as usize)
         .and_then(|k| Some((d.all.get(k)?, d.all.get(&pair(k)?)?)))
@@ -1076,9 +1134,6 @@ fn summarize(label: &gtk::Label, d: &Data, sel: u32, range: u32) {
         )
     } else {
         text
-    };
-    if label.text().as_str() != text {
-        label.set_text(&text);
     }
 }
 
