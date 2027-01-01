@@ -6,7 +6,9 @@ use super::{
     tr,
 };
 use gtk::{gio, glib, prelude::*};
-use mosaic_archive::backend::{AddMode, Change};
+use mosaic_archive::backend::{
+    AddMode, Availability, Change, FormatOperation, opened_availability,
+};
 use std::{
     path::{Path, PathBuf},
     rc::Rc,
@@ -25,9 +27,52 @@ pub fn wire(w: &Rc<Window>) {
         w.win.add_action(&a);
     }
 }
+fn supports(ix: &Index, op: FormatOperation) -> bool {
+    !ix.directory && opened_availability(&ix.format, ix.update, op) == Availability::Available
+}
+pub(super) fn write_in_flight(path: &Path, jobs: &[mosaic_archive::scheduler::Job]) -> bool {
+    use mosaic_archive::scheduler::Kind;
+    jobs.iter().any(|j| {
+        j.status.active()
+            && matches!(
+                j.kind,
+                Kind::Create | Kind::Convert | Kind::Repair | Kind::Update
+            )
+            && j.archive_path.as_deref().is_none_or(|p| p == path)
+    })
+}
 pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) {
     let archive = ix.is_some_and(|i| !i.directory);
-    let writable = archive && ix.is_some_and(|i| i.update);
+    let temporary = t.source.borrow().as_ref().is_none_or(|s| s.temp.is_some());
+    let writable = ix.is_some_and(|i| {
+        super::classic::source_can_change(
+            supports(i, FormatOperation::Update),
+            i.writable_location,
+            temporary,
+            w.mutation_busy.get(),
+        )
+    });
+    let reason = if temporary {
+        tr(
+            "Временная копия доступна только для чтения",
+            "Temporary copies are read-only",
+        )
+    } else if w.mutation_busy.get() {
+        tr(
+            "Дождитесь завершения записи архива",
+            "Wait for the archive write to finish",
+        )
+    } else if ix.is_some_and(|i| !i.writable_location) {
+        tr(
+            "Нет права записи в файл или каталог",
+            "The file or its directory is not writable",
+        )
+    } else {
+        tr(
+            "Только чтение. Чтобы изменить файлы, конвертируйте их в отдельную копию ZIP.",
+            "Read-only. To edit the files, convert them to a separate ZIP copy.",
+        )
+    };
     let named = t.source.borrow().is_some();
     let single = rows.len() == 1 && !rows[0].folder;
     let parent_only = rows.is_empty() && w.table.parent_selected();
@@ -37,11 +82,8 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
     for c in commands::COMMANDS {
         let (ok, reason) = match c.0 {
             "add" => (
-                writable || !archive,
-                tr(
-                    "Формат архива не поддерживает изменение",
-                    "This format does not support editing",
-                ),
+                writable || !archive && (!named || ix.is_some_and(|i| i.directory)),
+                reason,
             ),
             "sfx" => (
                 false,
@@ -51,14 +93,10 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                 ),
             ),
             "comment" => (
-                archive
-                    && ix.is_some_and(|i| i.format.to_ascii_lowercase().starts_with("zip"))
-                    && mosaic_archive::backend::supports_comment(
-                        mosaic_archive::backend::Format::Zip,
-                    ),
+                writable && ix.is_some_and(|i| supports(i, FormatOperation::Comment)),
                 tr(
-                    "Комментарии поддерживаются для архивов ZIP",
-                    "Archive comments are supported for ZIP archives",
+                    "Для изменения комментария нужен обычный редактируемый ZIP",
+                    "Changing a comment requires an editable ZIP archive",
                 ),
             ),
             "paste" | "mkdir" | "sync" => (
@@ -98,7 +136,7 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                 tr("Выберите один файл архива", "Select one archived file"),
             ),
             "extract" => (
-                archive && !parent_only,
+                ix.is_some_and(|i| supports(i, FormatOperation::Extract)) && !parent_only,
                 tr(
                     "Выберите файлы архива, а не переход вверх",
                     "Select archive files, not the parent location",
@@ -108,17 +146,23 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                 named && !ix.is_some_and(|i| i.directory),
                 tr("Откройте архив", "Open an archive"),
             ),
-            "test" | "advanced" | "convert" | "compare" | "checksum" => (
+            "test" => (
+                ix.is_some_and(|i| supports(i, FormatOperation::Test)),
+                tr(
+                    "Нет доступного архивного движка или архива",
+                    "No available archive engine or archive",
+                ),
+            ),
+            "advanced" | "convert" | "compare" | "checksum" => (
                 archive,
                 tr("Сначала откройте архив", "Open an archive first"),
             ),
             "repair" => (
                 named
-                    && ix.is_none_or(|i| {
-                        !i.directory
-                            && (i.format.to_ascii_lowercase().starts_with("zip")
-                                || (mosaic_archive::backend::rar_writer_enabled()
-                                    && i.format.to_ascii_lowercase().starts_with("rar")))
+                    && !temporary
+                    && !w.mutation_busy.get()
+                    && ix.map_or(!t.loading.get() && !t.error.borrow().is_empty(), |i| {
+                        supports(i, FormatOperation::Repair)
                     }),
                 tr(
                     "Нужен ZIP или одиночный RAR с отдельно подключённым RARLAB CLI",
@@ -164,7 +208,13 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
             if let Some(b) = v.downcast_ref::<gtk::Button>()
                 && b.action_name().as_deref() == Some(&format!("win.{}", c.0))
             {
-                b.set_tooltip_text(Some(if ok { commands::title(c.0) } else { reason }));
+                let hint = if ok { commands::title(c.0) } else { reason };
+                b.set_tooltip_text(Some(hint));
+                b.update_property(&[gtk::accessible::Property::Description(if ok {
+                    ""
+                } else {
+                    hint
+                })]);
             }
         }
     }
@@ -212,6 +262,13 @@ pub fn tool(w: &Rc<Window>, key: &str, member: Option<PathBuf>) {
         move |tmp, file, label| {
             if let Some(w) = weak.upgrade() {
                 w.open(Source {
+                    nested_name: Some(
+                        Path::new(&label)
+                            .file_name()
+                            .unwrap_or(label.as_ref())
+                            .to_string_lossy()
+                            .into(),
+                    ),
                     file,
                     label: format!("{base} › {label}"),
                     depth: depth + 1,
@@ -305,9 +362,21 @@ pub fn confirm(
 }
 pub(super) fn identity(w: &Window) -> Option<(Rc<Tab>, PathBuf, Arc<Index>)> {
     let t = w.current()?;
-    let f = t.source.borrow().as_ref()?.file.clone();
+    let f = t
+        .source
+        .borrow()
+        .as_ref()
+        .filter(|s| s.temp.is_none())?
+        .file
+        .clone();
     let i = t.index.borrow().clone()?;
-    i.update.then_some((t, f, i))
+    let allowed = super::classic::source_can_change(
+        supports(&i, FormatOperation::Update),
+        i.writable_location && mosaic_archive::backend::writable_existing_archive(&f),
+        false,
+        write_in_flight(&f, &w.app().dialogs.scheduler.list()),
+    );
+    allowed.then_some((t, f, i))
 }
 pub(super) fn update(w: &Rc<Window>, snapshot: (Rc<Tab>, PathBuf, Arc<Index>), change: Change) {
     let (t, f, i) = snapshot;
@@ -318,9 +387,37 @@ pub(super) fn update(w: &Rc<Window>, snapshot: (Rc<Tab>, PathBuf, Arc<Index>), c
         .is_some_and(|ix| Arc::ptr_eq(ix, &i))
         || !i.matches(&f)
     {
+        let before = i
+            .bytes
+            .map(super::data::bytes)
+            .unwrap_or_else(|| "—".into());
+        let after = Index::fingerprint(&f)
+            .map(|p| super::data::bytes(p.2))
+            .unwrap_or_else(|| "—".into());
+        let detail = format!(
+            "{}: {before}\n{}: {after}\n{}",
+            tr("До", "Before"),
+            tr("Сейчас", "Now"),
+            tr(
+                "Состав или метаданные могли измениться даже при том же размере. Список будет перечитан. Выберите записи ещё раз.",
+                "Members or metadata may change even at the same size. The list will be reloaded. Select entries again."
+            )
+        );
+        w.load(&t);
+        gtk::AlertDialog::builder()
+            .message(tr("Архив изменился", "Archive changed"))
+            .detail(detail)
+            .modal(true)
+            .build()
+            .show(Some(w.base()));
+        return;
+    }
+    if !mosaic_archive::backend::writable_existing_archive(&f)
+        || write_in_flight(&f, &w.app().dialogs.scheduler.list())
+    {
         w.notice(tr(
-            "Архив изменился. Обновите список и повторите выбор.",
-            "The archive changed. Refresh and select the entries again.",
+            "Архив сейчас недоступен для изменения",
+            "This archive cannot currently be changed",
         ));
         return;
     }
@@ -332,16 +429,31 @@ pub(super) fn update(w: &Rc<Window>, snapshot: (Rc<Tab>, PathBuf, Arc<Index>), c
         .unwrap_or(f.as_os_str())
         .to_string_lossy()
         .into_owned();
+    // Bind member IDs to precisely the catalog reviewed in this window. A
+    // freshly captured stamp inside the worker cannot stand in for it.
+    let Some(reviewed) = i.fingerprint else {
+        w.notice(tr(
+            "Невозможно подтвердить версию архива",
+            "Cannot verify the reviewed archive version",
+        ));
+        return;
+    };
     let worker = Arc::new(move |ctx: &mosaic_archive::scheduler::Context| {
-        if !i.matches(&f) {
+        ctx.archive_path(&f);
+        if !i.matches(&f) || !mosaic_archive::backend::writable_existing_archive(&f) {
             return Err(std::io::Error::other(tr(
                 "Архив изменился",
                 "Archive changed",
             )));
         }
-        mosaic_archive::backend::update(&f, &change, None, &ctx.cancel, &mut |n| {
-            ctx.progress(n, None, 0, None)
-        })
+        mosaic_archive::backend::update_for_snapshot(
+            &f,
+            &change,
+            None,
+            &ctx.cancel,
+            &mut |n| ctx.progress(n, None, 0, None),
+            reviewed,
+        )
     });
     match dialogs.enqueue(
         mosaic_archive::scheduler::Kind::Update,
@@ -401,6 +513,17 @@ pub fn run(w: &Rc<Window>, id: &str) {
     let path = w.file();
     let files = path.clone().into_iter().collect::<Vec<_>>();
     let tab = w.current();
+    if matches!(
+        id,
+        "comment" | "paste" | "remove" | "rename" | "mkdir" | "sync"
+    ) && identity(w).is_none()
+    {
+        w.notice(tr(
+            "Архив сейчас недоступен для изменения",
+            "This archive cannot currently be changed",
+        ));
+        return;
+    }
     match id {
         "open" | "open-folder" => picks(w, id == "open-folder", |w, pp| {
             for p in pp {
@@ -473,11 +596,11 @@ pub fn run(w: &Rc<Window>, id: &str) {
             {
                 tool(w, "find", None);
             } else {
-                w.search.grab_focus();
+                w.focus_filter();
             }
         }
         "filter" => {
-            w.search.grab_focus();
+            w.focus_filter();
         }
         "address" => {
             w.address.set_visible(true);
@@ -648,7 +771,7 @@ pub fn run(w: &Rc<Window>, id: &str) {
             gtk::AboutDialog::builder()
                 .transient_for(w.base())
                 .modal(true)
-                .program_name("Mosaic Archive Manager")
+                .program_name(tr("Архиватор Mosaic", "Mosaic Archive Manager"))
                 .version(env!("CARGO_PKG_VERSION"))
                 .comments(tr(
                     "Нативный архиватор Mosaic для Linux.",

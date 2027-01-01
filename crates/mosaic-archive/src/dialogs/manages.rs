@@ -35,6 +35,69 @@ struct Row {
     prio: gtk::Button,
 }
 impl Dialogs {
+    /// Called only for the last archive browser window, before any of its
+    /// close handlers run. A background operation already owns a GApplication hold.
+    pub fn confirm_last_window(
+        self: &Rc<Self>,
+        parent: &gtk::Window,
+        confirmed: impl FnOnce() + 'static,
+    ) -> bool {
+        if let Some(window) = self.close_prompt.borrow().upgrade() {
+            window.present();
+            return true;
+        }
+        if !self
+            .scheduler
+            .list()
+            .iter()
+            .any(|j| pending_write(j.kind, j.status))
+        {
+            return false;
+        }
+        let (window, body) = dialog(
+            parent,
+            t(
+                "Операция ещё не завершена",
+                "Archive operation still active",
+            ),
+        );
+        window.set_default_size(440, 180);
+        body.append(&note(t("Операция с записью ещё не завершена. Оставить окно открытым или продолжить работу в фоне?","A write operation has not finished. Keep the window open or continue in the background?")));
+        let row = boxrow();
+        body.append(&row);
+        let stay = action(t("Оставить окно открытым", "Keep window open"));
+        let bg = action(t("Продолжить в фоне", "Continue in background"));
+        row.append(&stay);
+        row.append(&bg);
+        window.set_default_widget(Some(&stay));
+        let weak = window.downgrade();
+        stay.connect_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                window.close();
+            }
+        });
+        let close = RefCell::new(Some(confirmed));
+        let weak = window.downgrade();
+        bg.connect_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                window.close();
+            }
+            if let Some(confirmed) = close.take() {
+                glib::idle_add_local_once(confirmed);
+            }
+        });
+        *self.close_prompt.borrow_mut() = window.downgrade();
+        let owner = Rc::downgrade(self);
+        window.connect_close_request(move |_| {
+            if let Some(owner) = owner.upgrade() {
+                owner.close_prompt.borrow_mut().set(None);
+            }
+            glib::Propagation::Proceed
+        });
+        window.present();
+        stay.grab_focus();
+        true
+    }
     pub fn show_job(self: &Rc<Self>, p: &gtk::Window, focus: u64) {
         if let Some(w) = self.jobs.borrow().as_ref() {
             w.present();
@@ -189,7 +252,17 @@ impl Dialogs {
                         "This operation cannot pause safely",
                     )
                 }));
-                row.file_bar.set_visible(job.status.active());
+                let transferring = job.status == Status::Running
+                    && !matches!(
+                        job.phase,
+                        Some(
+                            crate::scheduler::Phase::Publishing
+                                | crate::scheduler::Phase::Verifying
+                        )
+                    );
+                row.file_bar.set_visible(
+                    transferring && job.current_bytes.is_some() && job.current_total.is_some(),
+                );
                 if let (Some(done), Some(total)) = (job.current_bytes, job.current_total) {
                     if total > 0 {
                         let f = (done as f64 / total as f64).clamp(0., 1.);
@@ -207,7 +280,7 @@ impl Dialogs {
                     )));
                     row.file_bar.set_fraction(0.);
                 }
-                row.bar.set_visible(job.status.active());
+                row.bar.set_visible(transferring && job.total.is_some());
                 if let Some(total) = job.total {
                     let fraction = (job.bytes as f64 / total as f64).clamp(0., 1.);
                     row.bar.set_fraction(fraction);
@@ -230,22 +303,32 @@ impl Dialogs {
                 );
                 let mut text = format!(
                     "{}: {:.1} s",
-                    t("Время", "Elapsed"),
+                    t("Время работы (без пауз)", "Active time (excluding pauses)"),
                     job.elapsed.as_secs_f64()
                 );
+                if let Some(phase) = job.phase {
+                    use crate::scheduler::Phase::*;
+                    let stage = match phase {
+                        Preparing => t("Подготовка", "Preparing"),
+                        Reading => t("Чтение", "Reading"),
+                        Writing => t("Создание архива", "Writing archive"),
+                        Verifying => t("Проверка", "Verifying"),
+                        Publishing => t("Публикация результата", "Publishing result"),
+                    };
+                    text.push_str(&format!("\n{}: {stage}", t("Этап", "Phase")));
+                }
                 if job.bytes > 0 {
                     text.push_str(&format!(
                         "\n{}: {} B",
                         t("Обработано", "Processed"),
                         job.bytes
                     ));
-                    if job.elapsed.as_millis() > 200 {
-                        let bps = job.bytes as f64 / job.elapsed.as_secs_f64();
+                    if let Some(bps) = job.rate_bytes_per_sec {
                         text.push_str(&format!(" · {:.2} MiB/s", bps / 1048576.));
-                        if let Some(total) = job.total {
+                        if let Some(total) = job.total.filter(|n| *n > job.bytes) {
                             text.push_str(&format!(
                                 " · {}: {:.0} s",
-                                t("Осталось", "ETA"),
+                                t("Осталось примерно", "Estimated remaining"),
                                 (total.saturating_sub(job.bytes)) as f64 / bps
                             ));
                         }
@@ -263,7 +346,10 @@ impl Dialogs {
                 };
                 text.push_str(&format!(
                     "\n{}: {ratio}",
-                    t("Коэффициент сжатия", "Compression ratio")
+                    t(
+                        "Размер архива / исходный размер",
+                        "Archive size / original size"
+                    )
                 ));
                 if let Some(path) = &job.archive_path {
                     text.push_str(&format!("\n{}: {}", t("Архив", "Archive"), path.display()));

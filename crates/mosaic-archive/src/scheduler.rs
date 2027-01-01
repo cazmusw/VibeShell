@@ -37,6 +37,72 @@ impl Status {
         matches!(self, Self::Queued | Self::Running | Self::Cancelling)
     }
 }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Preparing,
+    Reading,
+    Writing,
+    Verifying,
+    Publishing,
+}
+
+#[derive(Default)]
+struct ActiveTime {
+    started: Option<Instant>,
+    paused_since: Option<Instant>,
+    paused_total: Duration,
+}
+impl ActiveTime {
+    fn start(&mut self, now: Instant) {
+        self.started = Some(now);
+    }
+    fn pause(&mut self, pause: bool, now: Instant) {
+        if pause {
+            self.paused_since.get_or_insert(now);
+        } else if let Some(at) = self.paused_since.take() {
+            self.paused_total += now.saturating_duration_since(at);
+        }
+    }
+    fn elapsed(&self, now: Instant) -> Duration {
+        let until = self.paused_since.unwrap_or(now);
+        self.started.map_or(Duration::ZERO, |s| {
+            until
+                .saturating_duration_since(s)
+                .saturating_sub(self.paused_total)
+        })
+    }
+}
+#[derive(Default)]
+struct TransferRate {
+    sample: Option<(Duration, u64)>,
+    rate: Option<f64>,
+    samples: u32,
+}
+impl TransferRate {
+    fn record(&mut self, now: Duration, bytes: u64) {
+        let Some((then, previous)) = self.sample else {
+            self.sample = Some((now, bytes));
+            return;
+        };
+        let dt = now.saturating_sub(then);
+        if bytes < previous || dt > Duration::from_secs(5) {
+            *self = Self {
+                sample: Some((now, bytes)),
+                ..Self::default()
+            };
+        } else if bytes > previous && dt >= Duration::from_millis(500) {
+            let recent = (bytes - previous) as f64 / dt.as_secs_f64();
+            self.rate = Some(self.rate.map_or(recent, |old| old * 0.6 + recent * 0.4));
+            self.samples = self.samples.saturating_add(1);
+            self.sample = Some((now, bytes));
+        }
+    }
+    fn value(&self, now: Duration) -> Option<f64> {
+        (self.samples >= 2 && now.saturating_sub(self.sample?.0) <= Duration::from_secs(3))
+            .then_some(self.rate?)
+            .filter(|n| n.is_finite() && *n > 0.)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct Job {
     pub id: u64,
@@ -57,6 +123,8 @@ pub struct Job {
     pub paused: bool,
     pub message: Option<String>,
     pub elapsed: Duration,
+    pub rate_bytes_per_sec: Option<f64>,
+    pub phase: Option<Phase>,
     pub priority: i8,
     pub can_retry: bool,
 }
@@ -77,6 +145,26 @@ impl Context {
                     .take(2048)
                     .collect(),
             );
+        }
+    }
+    pub fn phase(&self, phase: Phase) {
+        if let Some(row) = self
+            .queue
+            .lock()
+            .items
+            .iter_mut()
+            .find(|r| r.job.id == self.id)
+            && row.job.phase != Some(phase)
+        {
+            row.job.phase = Some(phase);
+            row.rate = TransferRate::default();
+            if matches!(phase, Phase::Verifying | Phase::Publishing) {
+                row.job.current_bytes = None;
+                row.job.current_total = None;
+                row.job.current = None;
+                row.job.can_pause = false;
+                row.job.pause_requested = false;
+            }
         }
     }
     pub fn archive_path(&self, path: &std::path::Path) {
@@ -126,6 +214,7 @@ impl Context {
                 row.job.paused = row.job.can_pause
                     && row.job.pause_requested
                     && !self.cancel.load(Ordering::Acquire);
+                row.clock.pause(row.job.paused, Instant::now());
                 row.job.paused
             };
             if !wait {
@@ -137,6 +226,7 @@ impl Context {
     pub fn progress(&self, bytes: u64, total: Option<u64>, processed: u64, current: Option<&str>) {
         let mut g = self.queue.lock();
         if let Some(row) = g.items.iter_mut().find(|r| r.job.id == self.id) {
+            row.rate.record(row.clock.elapsed(Instant::now()), bytes);
             row.job.bytes = bytes;
             row.job.total = total.filter(|n| *n >= bytes && *n > 0);
             row.job.processed = processed;
@@ -151,7 +241,8 @@ pub type Task = Arc<dyn Fn(&Context) -> io::Result<()> + Send + Sync + 'static>;
 struct Row {
     job: Job,
     destination: Option<std::path::PathBuf>,
-    started: Option<Instant>,
+    clock: ActiveTime,
+    rate: TransferRate,
     cancel: Arc<AtomicBool>,
     work: Option<Task>,
     retry: Option<Task>,
@@ -247,12 +338,15 @@ impl Scheduler {
                     paused: false,
                     message: None,
                     elapsed: Duration::ZERO,
+                    rate_bytes_per_sec: None,
+                    phase: None,
                     priority: 0,
                     can_retry: retryable,
                 },
                 destination,
                 cancel: Arc::new(AtomicBool::new(false)),
-                started: None,
+                clock: ActiveTime::default(),
+                rate: TransferRate::default(),
                 retry: retryable.then(|| work.clone()),
                 work: Some(work),
             });
@@ -297,7 +391,7 @@ impl Scheduler {
                 };
                 let r = &mut g.items[i];
                 let Some(work) = r.work.take() else { return };
-                r.started = Some(Instant::now());
+                r.clock.start(Instant::now());
                 r.job.status = Status::Running;
                 (r.job.id, r.cancel.clone(), work)
             };
@@ -338,7 +432,7 @@ impl Scheduler {
                     Status::Failed
                 }
             };
-            r.job.elapsed = r.started.take().map_or(Duration::ZERO, |t| t.elapsed());
+            r.job.elapsed = r.clock.elapsed(Instant::now());
             r.job.current = None;
             r.job.paused = false;
             r.job.pause_requested = false;
@@ -375,6 +469,7 @@ impl Scheduler {
             row.job.pause_requested = pause;
             if !pause {
                 row.job.paused = false;
+                row.clock.pause(false, Instant::now());
             }
             true
         } else {
@@ -418,8 +513,13 @@ impl Scheduler {
             .iter()
             .map(|r| {
                 let mut job = r.job.clone();
-                if let Some(start) = r.started {
-                    job.elapsed = start.elapsed();
+                if job.status.active() {
+                    job.elapsed = r.clock.elapsed(Instant::now());
+                    job.rate_bytes_per_sec = (job.status == Status::Running
+                        && !job.paused
+                        && !matches!(job.phase, Some(Phase::Publishing | Phase::Verifying)))
+                    .then(|| r.rate.value(job.elapsed))
+                    .flatten();
                 }
                 job
             })
@@ -434,6 +534,7 @@ impl Scheduler {
             bytes: u64,
             total: Option<u64>,
             processed: u64,
+            elapsed_ms: u64,
         }
         #[derive(Serialize)]
         struct Snapshot {
@@ -441,6 +542,7 @@ impl Scheduler {
             jobs: Vec<Item>,
         }
         let g = self.lock();
+        let now = Instant::now();
         let jobs = g
             .items
             .iter()
@@ -451,6 +553,15 @@ impl Scheduler {
                 bytes: r.job.bytes,
                 total: r.job.total,
                 processed: r.job.processed,
+                elapsed_ms: u64::try_from(
+                    if r.job.status.active() {
+                        r.clock.elapsed(now)
+                    } else {
+                        r.job.elapsed
+                    }
+                    .as_millis(),
+                )
+                .unwrap_or(u64::MAX),
             })
             .collect();
         serde_json::to_string(&Snapshot { version: 1, jobs }).unwrap_or_default()
@@ -548,6 +659,26 @@ mod tests {
         let data = q.list();
         assert_eq!(data[0].status, Status::Completed);
         assert_eq!(data[1].status, Status::Cancelled);
+        // Finished duration is a bounded numeric metric, not private job metadata.
+        q.lock().items.front_mut().unwrap().job.elapsed = Duration::from_millis(1_234);
+        let public: serde_json::Value = serde_json::from_str(&q.public_json()).unwrap();
+        let j = public["jobs"][0].as_object().unwrap();
+        assert_eq!(j.get("elapsed_ms").and_then(|v| v.as_u64()), Some(1_234));
+        assert_eq!(j.len(), 7);
+        assert!(
+            [
+                "id",
+                "kind",
+                "state",
+                "bytes",
+                "total",
+                "processed",
+                "elapsed_ms"
+            ]
+            .iter()
+            .all(|k| j.contains_key(*k))
+        );
+
         assert!(!q.public_json().contains("private"));
     }
 }
@@ -599,5 +730,37 @@ mod pause_tests {
         }
         assert_eq!(q.list()[0].status, Status::Cancelled);
         assert!(!q.list()[0].paused);
+    }
+}
+
+#[cfg(test)]
+mod measurement_tests {
+    use super::*;
+    #[test]
+    fn only_acknowledged_pause_freezes_active_time() {
+        let start = Instant::now();
+        let mut clock = ActiveTime::default();
+        clock.start(start);
+        let at = |s| start + Duration::from_secs(s);
+        assert_eq!(clock.elapsed(at(3)), Duration::from_secs(3));
+        clock.pause(true, at(3));
+        clock.pause(true, at(6));
+        assert_eq!(clock.elapsed(at(7)), Duration::from_secs(3));
+        clock.pause(false, at(8));
+        assert_eq!(clock.elapsed(at(9)), Duration::from_secs(4));
+    }
+    #[test]
+    fn rate_needs_multiple_samples_and_hides_stale_or_reset_counters() {
+        let mut rate = TransferRate::default();
+        let at = Duration::from_secs;
+        for (s, n) in [(0, 0), (1, 1000)] {
+            rate.record(at(s), n);
+        }
+        assert!(rate.value(at(1)).is_none());
+        rate.record(at(2), 2000);
+        assert_eq!(rate.value(at(2)), Some(1000.));
+        assert!(rate.value(at(8)).is_none());
+        rate.record(at(8), 3);
+        assert!(rate.value(at(8)).is_none());
     }
 }

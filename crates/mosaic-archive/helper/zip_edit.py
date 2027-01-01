@@ -8,6 +8,52 @@ import native as n
 from writer import Progress, sources, safe_name
 from reader import CHUNK, MAX_ENTRIES
 SUPPORTED={zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED,zipfile.ZIP_BZIP2,zipfile.ZIP_LZMA}
+def supported_archive(archive):
+    """Can this container be rewritten by *this* editor? Never assess signer identity.
+
+    Use the already parsed, bounded central directory from the worker listing. Read
+    access is independent: a negative or unknown result simply means read-only.
+    """
+    keys = set()
+    if archive.infolist() and min(i.header_offset for i in archive.infolist()) != 0:
+        return False  # For example, a self-extracting stub would be lost.
+    if archive.start_dir >= 24:
+        archive.fp.seek(archive.start_dir - 24)
+        footer = archive.fp.read(24)
+        if footer[8:] == b"APK Sig Block 42":
+            # The magic alone can be ordinary stored member data. The APK block
+            # is framed by two identical uint64 sizes, excluding the first one.
+            length = int.from_bytes(footer[:8], 'little')
+            if 24 <= length <= archive.start_dir - 8:
+                archive.fp.seek(archive.start_dir - length - 8)
+                if archive.fp.read(8) == footer[:8]:
+                    return False
+    try:
+        for entry in archive.infolist():
+            key = safe_name(entry.filename)
+            if (key in keys or entry.orig_filename != entry.filename or entry.flag_bits & 1
+                    or entry.compress_type not in SUPPORTED
+                    or (entry.external_attr >> 16) & 0o170000 not in (0, stat.S_IFREG, stat.S_IFDIR)):
+                return False
+            keys.add(key)
+            upper = key.upper()
+            if (upper == 'APPXSIGNATURE.P7X' or upper.startswith('_XMLSIGNATURES/')
+                    or (upper.startswith('META-INF/') and upper.count('/') == 1 and (
+                        upper.startswith('META-INF/SIG-') or upper.endswith(('.SF','.RSA','.DSA','.EC'))))):
+                return False
+    except n.Failure:
+        return False
+    return True
+
+
+def require_editable(path):
+    # Re-check the actual input at execution, even if an earlier dialog enabled Edit.
+    eligible = []
+    from reader import extra_zip
+    extra_zip(path, lambda z: eligible.append(supported_archive(z)), metadata=False)
+    if eligible != [True]:
+        raise n.Failure('unsupported-edit')
+
 def copy(src,dst,pr):
     while data:=src.read(CHUNK):
         pr.add(len(data));dst.write(data)

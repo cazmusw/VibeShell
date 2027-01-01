@@ -59,8 +59,8 @@ impl Staging {
         &mut self,
         root: &Dir,
         cancel: &AtomicBool,
-        resolve: &mut dyn FnMut(&Path) -> io::Result<Conflict>,
-    ) -> io::Result<()> {
+        resolve: &mut dyn FnMut(&ConflictInfo<'_>) -> io::Result<Conflict>,
+    ) -> io::Result<(usize, usize)> {
         let mut dirs = BTreeSet::new();
         let same_parent = root.0.metadata()?.ino() == self.parent.0.metadata()?.ino();
         let private = self.storage.path().file_name().unwrap();
@@ -121,7 +121,16 @@ impl Staging {
                     continue;
                 }
                 Some(c) => match if self.conflict == Conflict::Ask {
-                    resolve(p)?
+                    let incoming =
+                        info(&self.staged, p)?.ok_or_else(|| invalid("staged file disappeared"))?;
+                    resolve(&ConflictInfo {
+                        member: Path::new(&m.path),
+                        relative: p,
+                        incoming_size: incoming.size,
+                        incoming_modified: m.modified,
+                        existing_size: c.size,
+                        existing_modified: c.mtime,
+                    })?
                 } else {
                     self.conflict
                 } {
@@ -150,6 +159,11 @@ impl Staging {
                 action,
             });
         }
+        let written = plans.len();
+        let renamed = plans
+            .iter()
+            .filter(|p| p.src != p.dst || matches!(p.action, Action::MoveAside(..)))
+            .count();
         let mut journal = Vec::new();
         let result = (|| -> io::Result<()> {
             for p in new_dirs {
@@ -174,7 +188,12 @@ impl Staging {
                 let (ddir, dname) = split(&plan.dst);
                 let parent = root.descend(ddir, false)?;
                 if let Action::Exchange(old) | Action::MoveAside(old, _) = &plan.action {
-                    ensure(parent.child(dname)?, *old)?;
+                    // The reviewed file can change in place without changing its inode.
+                    if parent.child(dname)? != Some(*old) {
+                        return Err(io::Error::other(
+                            "destination changed after preflight; review again",
+                        ));
+                    }
                 }
                 let swap = !matches!(plan.action, Action::New);
                 origin.put(sname, &parent, dname, swap)?;
@@ -228,7 +247,7 @@ impl Staging {
             }
             return Err(e);
         }
-        Ok(())
+        Ok((written, renamed))
     }
     fn revert(&self, root: &Dir, undo: Undo) -> io::Result<()> {
         match undo {

@@ -44,6 +44,13 @@ def run(verb, opts, target, cwd):
         raise native.Failure("rar-operation-failed")
 
 
+def require_rar5_output(target):
+    """The selected component cannot silently substitute RAR4 or another container."""
+    with open(target, 'rb') as result:
+        if result.read(8) != b'Rar!\x1a\x07\x01\x00':
+            raise native.Failure('rar-operation-failed')
+
+
 class Manifest:
     def __init__(self, expected, directories):
         self.files = dict(expected)
@@ -110,6 +117,7 @@ def create(paths, names, destination, opts, password, emit):
                 os.utime(path, ns=(st.st_mtime_ns, st.st_mtime_ns))
                 expected[key] = digest.digest()
         run("a", ["-r", *flags], target, root)
+        require_rar5_output(target)
         run("t", [], target, root)
         # Independently validate the path and bytes from RARLAB. Do not copy output
         # on omissions, duplicate/special members or a decoder mismatch.

@@ -35,7 +35,6 @@ impl Staging {
         if self.flatten {
             path = PathBuf::from(path.file_name().unwrap());
         }
-        meta.path = path.to_str().unwrap().to_string();
         self.name_budget = self
             .name_budget
             .saturating_add(meta.path.len() as u64 * 3 + 384);
@@ -81,7 +80,9 @@ impl Staging {
             self.reserve_node()?;
             Some(parent.new_file(path.file_name().unwrap())?)
         };
-        self.paths.insert(path, meta.clone());
+        // Keep the original member name for conflict review, even in flat mode.
+        self.paths.insert(path.clone(), meta.clone());
+        meta.path = path.to_str().unwrap().to_string();
         self.pending = Some(Pending {
             file,
             meta,

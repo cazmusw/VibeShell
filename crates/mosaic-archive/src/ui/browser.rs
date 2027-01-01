@@ -31,10 +31,31 @@ pub fn wire(w: &Rc<Window>) {
     w.search.connect_stop_search(move |s| {
         s.set_text("");
         if let Some(w) = weak.upgrade() {
+            if w.narrow.get() {
+                s.set_visible(false);
+                w.filter_button.set_visible(true);
+            }
             w.table.view.grab_focus();
         }
     });
     let weak = Rc::downgrade(w);
+    let decoration = gtk::EventControllerFocus::new();
+    let entry = w.address.downgrade();
+    decoration.connect_enter(move |_| {
+        if let Some(e) = entry.upgrade() {
+            e.set_attributes(&gtk::pango::AttrList::new());
+        }
+    });
+    let focus_done = Rc::downgrade(w);
+    decoration.connect_leave(move |_| {
+        let weak = focus_done.clone();
+        glib::idle_add_local_once(move || {
+            if let Some(w) = weak.upgrade() {
+                w.decorate_address();
+            }
+        });
+    });
+    w.address.add_controller(decoration);
     w.address.connect_activate(move |s| {
         if let Some(w) = weak.upgrade()
             && w.navigate_address(s.text().as_str())
@@ -141,15 +162,26 @@ pub fn wire(w: &Rc<Window>) {
         if paths.is_empty() {
             return false;
         }
-        if w.current()
-            .and_then(|t| t.index.borrow().clone())
-            .is_some_and(|i| i.update)
-        {
+        let Some(t) = w.current() else {
+            return false;
+        };
+        let inspected = t.index.borrow().clone();
+        if inspected.as_deref().is_some_and(|i| !i.directory) {
+            if actions::identity(&w).is_none() {
+                w.notice(tr(
+                    "Нельзя добавлять файлы в этот архив",
+                    "Files cannot be added to this archive",
+                ));
+                return false;
+            }
             actions::add_files(&w, paths);
-        } else {
+        } else if t.source.borrow().is_none() || inspected.as_deref().is_some_and(|i| i.directory) {
             for path in paths {
                 w.open(Source::plain(path));
             }
+        } else {
+            // A named but not yet inspected document is not a blank drop target.
+            return false;
         }
         true
     });
@@ -586,6 +618,8 @@ impl Window {
                     .and_then(|cat| {
                         let mut result = Index::archive(cat);
                         result.fingerprint = stamp;
+                        result.writable_location =
+                            mosaic_archive::backend::writable_existing_archive(&path);
                         if !result.matches(&path) {
                             return Err(std::io::Error::other(tr(
                                 "Файл изменился при чтении",
@@ -959,8 +993,12 @@ impl Window {
     }
     pub fn render(self: &Rc<Self>) {
         let Some(t) = self.current() else { return };
-        let title = t.source.borrow().as_ref().map(|s| s.label.clone());
-        let appname = "Mosaic Archive Manager";
+        let title = t
+            .source
+            .borrow()
+            .as_ref()
+            .map(|s| s.nested_name.as_ref().unwrap_or(&s.label).clone());
+        let appname = tr("Архиватор Mosaic", "Mosaic Archive Manager");
         self.win.set_title(Some(
             &title
                 .as_ref()
@@ -1047,6 +1085,33 @@ impl Window {
             }
         });
     }
+    fn decorate_address(&self) {
+        let attrs = gtk::pango::AttrList::new();
+        if !address_focused(self) {
+            let source = self.document.source.borrow();
+            if let Some(s) = &*source
+                && !s.file.is_dir()
+            {
+                let prefix = if s.temp.is_some() {
+                    s.label.clone()
+                } else {
+                    s.file.to_string_lossy().into_owned()
+                };
+                if self.address.text().starts_with(&prefix) {
+                    let name = if s.temp.is_some() {
+                        prefix.rsplit(" › ").next().unwrap_or(&prefix)
+                    } else {
+                        prefix.rsplit('/').next().unwrap_or(&prefix)
+                    };
+                    let mut weight = gtk::pango::AttrInt::new_weight(gtk::pango::Weight::Bold);
+                    weight.set_start_index((prefix.len() - name.len()) as u32);
+                    weight.set_end_index(prefix.len() as u32);
+                    attrs.insert(weight);
+                }
+            }
+        }
+        self.address.set_attributes(&attrs);
+    }
     fn refresh_address(self: &Rc<Self>) {
         let Some(t) = self.current() else {
             return;
@@ -1064,9 +1129,12 @@ impl Window {
         self.address
             .set_tooltip_text((!address.is_empty()).then_some(address.as_str()));
         self.updating.set(previous);
+        self.decorate_address();
         let source = t.source.borrow();
         let directory = t.index.borrow().as_ref().is_some_and(|i| i.directory)
             || source.as_ref().is_some_and(|s| s.file.is_dir());
+        self.address_icon
+            .set_tooltip_text((!address.is_empty()).then_some(address.as_str()));
         self.address_icon
             .set_icon_name(Some(if directory || source.is_none() {
                 "mosaic-files-folder"
@@ -1112,9 +1180,11 @@ impl Window {
         self.history.set_sensitive(!history.is_empty());
     }
     pub fn tree(&self) {
-        if !self.side.is_visible() {
-            return;
+        if self.side.is_visible() || self.peek.is_active() {
+            self.populate_tree();
         }
+    }
+    pub fn populate_tree(&self) {
         let Some(t) = self.current() else { return };
         let Some(index) = t.index.borrow().clone() else {
             self.dir_names.splice(0, self.dir_names.n_items(), &[]);
@@ -1150,6 +1220,9 @@ impl Window {
         }
         let refs = list.iter().map(String::as_str).collect::<Vec<_>>();
         self.dir_names.splice(0, self.dir_names.n_items(), &refs);
+        if let Some(i) = refs.iter().position(|path| *path == at) {
+            self.dir_selection.set_selected(i as u32);
+        }
     }
     pub fn summary(&self) {
         let Some(t) = self.current() else { return };
@@ -1183,10 +1256,7 @@ impl Window {
                 }
             ));
         }
-        let size = rows
-            .iter()
-            .filter(|r| !r.folder)
-            .try_fold(0u64, |sum, r| sum.checked_add(r.size?));
+        let size = ix.selection_bytes(&rows);
         let selected = format!(
             "{}: {} ({})",
             tr("Выбрано", "Selected"),
@@ -1207,20 +1277,38 @@ impl Window {
             tr("Архив", "Archive"),
             ix.bytes.map(bytes).unwrap_or_else(|| "—".into())
         );
-        let ratio = format!(
-            "{}: {}",
-            tr("Сжатие", "Ratio"),
-            ix.bytes
-                .zip(ix.unpacked.filter(|n| *n != 0))
-                .map(|(a, n)| format!("{:.1}%", 100. * a as f64 / n as f64))
-                .unwrap_or_else(|| "—".into())
-        );
-        let bits = vec![counts, selected, data, archive, ratio];
+        // Only whole-container measurements may be compared; selection is independent.
+        let change = if ix.directory {
+            String::new()
+        } else {
+            change_text(super::classic::size_change(
+                ix.unpacked,
+                ix.bytes,
+                ix.files == 0 && ix.dirs == 0,
+            ))
+        };
+        let temporary = t.source.borrow().as_ref().is_some_and(|s| s.temp.is_some());
+        let container = if ix.directory {
+            String::new()
+        } else {
+            let readonly = if temporary || !ix.writable_location || !ix.update {
+                tr(" · Только чтение", " · Read-only")
+            } else {
+                ""
+            };
+            format!("{} · {archive}{readonly}", ix.format)
+        };
+        let bits = vec![selected, counts, data, container, change];
+        let line = bits
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join("   ·   ");
         for (part, text) in self.status_parts.iter().zip(&bits) {
             part.set_text(text);
-            part.set_tooltip_text(Some(text));
+            part.set_tooltip_text(Some(&line));
         }
-        let line = bits.join("   ·   ");
         self.status.set_text(&line);
         self.status.set_tooltip_text(Some(&line));
         if !self.info.is_visible() {
@@ -1257,6 +1345,12 @@ impl Window {
                     .into(),
                 ));
             }
+            if !ix.directory {
+                // In a narrow window the summary cells are collapsed. Retain the
+                // archive-wide context even while inspecting a single member.
+                fields.push((tr("Весь архив", "Whole archive").into(), bits[3].clone()));
+                fields.push((String::new(), bits[4].clone()));
+            }
         } else {
             fields.push((tr("Формат", "Format").into(), ix.format.clone()));
             fields.extend(bits.into_iter().map(|s| (String::new(), s)));
@@ -1291,6 +1385,63 @@ impl Window {
                 .build();
             self.details.append(&l);
         }
+    }
+}
+
+fn change_text(change: super::classic::SizeChange) -> String {
+    use super::classic::SizeChange::*;
+    let decimal = |tenths: u128| {
+        if tenths.is_multiple_of(10) {
+            (tenths / 10).to_string()
+        } else {
+            format!("{}{}{}", tenths / 10, tr(",", "."), tenths % 10)
+        }
+    };
+    match change {
+        Saved {
+            bytes: n,
+            percent_tenths,
+        } => {
+            let percent = if percent_tenths == 0 {
+                tr("<0,1", "<0.1").to_owned()
+            } else {
+                decimal(percent_tenths)
+            };
+            format!("{} {percent}% · {}", tr("Экономия", "Saved"), bytes(n))
+        }
+        Grew {
+            bytes: n,
+            factor_tenths,
+        } => {
+            let growth = format!(
+                "{} {}",
+                tr("Размер вырос на", "Size increased by"),
+                bytes(n)
+            );
+            if factor_tenths <= 10 {
+                growth
+            } else if tr("ru", "en") == "ru" {
+                format!(
+                    "{growth} · в {} {}",
+                    decimal(factor_tenths),
+                    super::classic::times_ru(factor_tenths)
+                )
+            } else {
+                format!("{growth} · {}×", decimal(factor_tenths))
+            }
+        }
+        Equal => tr("Размер не изменился", "Size unchanged").into(),
+        NoData { container, empty } => format!(
+            "{} · {}: {}",
+            if empty {
+                tr("Пустой архив", "Empty archive")
+            } else {
+                tr("Нет данных для сжатия", "No payload bytes")
+            },
+            tr("Служебные данные", "Container overhead"),
+            bytes(container)
+        ),
+        Unknown => tr("Экономия недоступна", "Savings unavailable").into(),
     }
 }
 

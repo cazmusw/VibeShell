@@ -127,7 +127,9 @@ fn split_7z_reopens_from_middle_volume_and_checks_contiguity() {
     fs::write(&src, &bytes).unwrap();
     let out = t.path().join("set.7z");
     let c = AtomicBool::new(false);
-    create(
+    let mut verified = false;
+    let mut publishing = false;
+    create_checked(
         &[src],
         &out,
         &CreateOptions {
@@ -138,9 +140,21 @@ fn split_7z_reopens_from_middle_volume_and_checks_contiguity() {
         },
         None,
         &c,
-        &mut |_| {},
+        true,
+        &mut |event| match event {
+            CreateEvent::Verifying => {
+                assert!(!out.with_extension("7z.001").exists());
+                verified = true;
+            }
+            CreateEvent::Publishing => {
+                assert!(verified);
+                publishing = true;
+            }
+            _ => (),
+        },
     )
     .unwrap();
+    assert!(verified && publishing);
     let second = t.path().join("set.7z.002");
     let count = inspect(&second, None, &c).unwrap().entries.len();
     assert_eq!(count, 1);
@@ -267,4 +281,62 @@ fn crc_only_opt_in_exports_non_executable_partial_and_preserves_source() {
     );
     assert!(rows[0].path().join("README.txt").is_file());
     assert_eq!(fs::read(&archive).unwrap(), damaged);
+}
+
+#[test]
+fn read_only_archive_or_parent_prevents_edit_before_any_worker_or_publication() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let parent = t.path().join("approved");
+    fs::create_dir(&parent).unwrap();
+    let path = parent.join("document.zip");
+    zip::ZipWriter::new(fs::File::create(&path).unwrap())
+        .finish()
+        .unwrap();
+    let before = fs::read(&path).unwrap();
+    for (file_mode, dir_mode) in [(0o444, 0o700), (0o600, 0o500)] {
+        fs::set_permissions(&path, fs::Permissions::from_mode(file_mode)).unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(dir_mode)).unwrap();
+        let error = update(
+            &path,
+            &Change::SetComment {
+                comment: "must not write".into(),
+            },
+            None,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn a_member_update_stays_bound_to_the_catalog_that_supplied_its_ids() {
+    let t = tempfile::tempdir().unwrap();
+    let document = t.path().join("selected.zip");
+    let latest = t.path().join("other-save.zip");
+    for (p, label) in [(&document, "inspected"), (&latest, "different save")] {
+        let mut writer = zip::ZipWriter::new(fs::File::create(p).unwrap());
+        writer.set_comment(label).unwrap();
+        writer.finish().unwrap();
+    }
+    let selected = stamp(&document).unwrap();
+    let bytes = fs::read(&latest).unwrap();
+    fs::rename(latest, &document).unwrap();
+    let err = update_for_snapshot(
+        &document,
+        &Change::Remove { ids: vec![0] },
+        None,
+        &AtomicBool::new(false),
+        &mut |_| {},
+        selected,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("changed before update"), "{err}");
+    assert_eq!(fs::read(&document).unwrap(), bytes);
+    assert_eq!(fs::read_dir(t.path()).unwrap().count(), 1);
 }

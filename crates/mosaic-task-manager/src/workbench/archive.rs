@@ -17,6 +17,7 @@ struct Job {
     state: String,
     bytes: u64,
     count: u64,
+    elapsed_ms: Option<u64>,
 }
 fn jobs(value: &str) -> Option<Vec<Job>> {
     if value.len() > 256 * 1024 {
@@ -38,6 +39,7 @@ fn jobs(value: &str) -> Option<Vec<Job>> {
                 state: r["state"].as_str()?.to_owned(),
                 bytes: r["bytes"].as_u64().unwrap_or(0),
                 count: r["processed"].as_u64().unwrap_or(0),
+                elapsed_ms: r["elapsed_ms"].as_u64(),
             })
         })
         .collect()
@@ -282,14 +284,22 @@ impl ArchivePanel {
         let msg = if m.service.is_none() {
             t("Архиватор не запущен.", "Archive Manager is not running.").into()
         } else if let Some(j) = m.jobs.get(self.select.selected() as usize) {
-            format!(
+            let mut line = format!(
                 "{} · {}: {} · {}: {}",
                 state(&j.state),
                 t("файлов", "files"),
                 j.count,
                 t("байт обработано", "bytes processed"),
                 j.bytes
-            )
+            );
+            if let Some(ms) = j.elapsed_ms {
+                line.push_str(&format!(
+                    " · {}: {}",
+                    t("Прошло", "Elapsed"),
+                    fmt::elapsed(Some(ms / 1000))
+                ));
+            }
+            line
         } else {
             t("В архиваторе нет операций.", "The archive queue is empty.").into()
         };
@@ -354,5 +364,8 @@ mod tests {
         assert!(jobs(r#"{"version":1,"jobs":[{"path":"private-name"}]}"#).is_none());
         let r=jobs(r#"{"version":1,"jobs":[{"id":2,"kind":"create","state":"running","bytes":42,"processed":1}]}"#).unwrap();
         assert_eq!((r[0].id, r[0].bytes), (2, 42));
+        assert_eq!(r[0].elapsed_ms, None); // older v1 producer
+        let recent=jobs(r#"{"version":1,"jobs":[{"id":2,"kind":"create","state":"completed","elapsed_ms":1234}]}"#).unwrap();
+        assert_eq!(recent[0].elapsed_ms, Some(1234));
     }
 }

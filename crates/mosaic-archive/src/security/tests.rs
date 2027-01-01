@@ -233,7 +233,7 @@ fn individual_conflicts_preflight_before_any_overwrite() {
         .commit_resolving(&AtomicBool::new(false), &mut |p| {
             count += 1;
             assert_eq!(fs::read(dir.path().join("a.txt"))?, b"old");
-            Ok(if p == Path::new("a.txt") {
+            Ok(if p.relative == Path::new("a.txt") {
                 Conflict::Replace
             } else {
                 Conflict::Skip
@@ -243,4 +243,115 @@ fn individual_conflicts_preflight_before_any_overwrite() {
     assert_eq!(count, 2);
     assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"new");
     assert_eq!(fs::read(dir.path().join("b.txt")).unwrap(), b"old");
+}
+
+#[test]
+fn conflict_review_uses_the_staged_size_original_member_and_confirmed_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let dst = dir.path().join("отчёт.txt");
+    fs::write(&dst, b"old bytes").unwrap();
+    let before = fs::metadata(&dst).unwrap();
+    let mut stage = Staging::new(dir.path(), None, Conflict::Ask, true, Limits::default()).unwrap();
+    stage
+        .begin(EntryMeta {
+            size: None,
+            ..file("docs/отчёт.txt", 0)
+        })
+        .unwrap();
+    stage.write_chunk(b"new").unwrap();
+    stage.end().unwrap();
+    let result = stage.commit_resolving(&AtomicBool::new(false), &mut |info| {
+        assert_eq!(info.member, Path::new("docs/отчёт.txt"));
+        assert_eq!(info.relative, Path::new("отчёт.txt"));
+        assert_eq!((info.incoming_size, info.incoming_modified), (3, Some(42)));
+        assert_eq!(
+            (info.existing_size, info.existing_modified),
+            (before.len(), before.mtime())
+        );
+        Err(io::Error::from(io::ErrorKind::Interrupted))
+    });
+    assert_eq!(result.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    assert_eq!(fs::read(dst).unwrap(), b"old bytes");
+}
+
+#[test]
+fn destination_edited_after_conflict_review_is_not_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let dst = dir.path().join("note.txt");
+    fs::write(&dst, b"old").unwrap();
+    let mut stage = basic(dir.path(), Conflict::Ask);
+    put(&mut stage, "note.txt", b"from archive").unwrap();
+    let result = stage.commit_resolving(&AtomicBool::new(false), &mut |_| {
+        fs::write(&dst, b"edited meanwhile")?;
+        Ok(Conflict::Replace)
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(dst).unwrap(), b"edited meanwhile");
+}
+
+#[test]
+fn report_counts_successfully_published_files_skips_and_renames_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stage = basic(dir.path(), Conflict::Ask);
+    for name in ["a.txt", "b.txt"] {
+        fs::write(dir.path().join(name), b"old").unwrap();
+    }
+    for name in ["a.txt", "b.txt", "folder/c.txt"] {
+        put(&mut stage, name, b"new").unwrap();
+    }
+    let out = stage
+        .commit_resolving(&AtomicBool::new(false), &mut |p| {
+            Ok(if p.relative == Path::new("a.txt") {
+                Conflict::Skip
+            } else {
+                Conflict::RenameIncoming
+            })
+        })
+        .unwrap();
+    assert_eq!(out.destination, dir.path());
+    assert_eq!((out.written, out.skipped, out.renamed), (2, 1, 1));
+    assert_eq!(fs::read(dir.path().join("b (2).txt")).unwrap(), b"new");
+    assert_eq!(fs::read(dir.path().join("a.txt")).unwrap(), b"old");
+    assert_eq!(fs::read(dir.path().join("folder/c.txt")).unwrap(), b"new");
+}
+#[test]
+fn explicitly_new_folder_never_falls_back_to_merging_with_a_late_new_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut stage = Staging::new(
+        dir.path(),
+        Some("separate"),
+        Conflict::Replace,
+        false,
+        Limits::default(),
+    )
+    .unwrap();
+    stage.require_new_folder = true;
+    put(&mut stage, "note", b"new").unwrap();
+    let out = dir.path().join("separate");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("note"), b"created while working").unwrap();
+    assert_eq!(
+        stage.commit().unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert_eq!(
+        fs::read(out.join("note")).unwrap(),
+        b"created while working"
+    );
+}
+
+#[test]
+fn explicit_destination_subfolder_creates_only_one_new_private_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = create_destination_folder(dir.path(), "Новая папка").unwrap();
+    assert_eq!(out, dir.path().join("Новая папка"));
+    assert_eq!(fs::metadata(&out).unwrap().mode() & 0o777, 0o700);
+    assert_eq!(
+        create_destination_folder(dir.path(), "Новая папка")
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    assert!(create_destination_folder(dir.path(), "two/components").is_err());
+    assert!(!dir.path().join("two").exists());
 }

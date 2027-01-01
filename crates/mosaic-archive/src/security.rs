@@ -74,6 +74,14 @@ pub fn validate_name(name: &str, depth: usize) -> io::Result<&Path> {
     }
     Ok(Path::new(name))
 }
+/// Explicit user-created destination. No implicit ancestors, no reuse of an
+/// existing name and no traversal through links.
+pub fn create_destination_folder(parent: &Path, name: &str) -> io::Result<PathBuf> {
+    let leaf = validate_name(name, 1)?;
+    let parent = std::path::absolute(parent)?;
+    Dir::host(&parent)?.new_dir(leaf.as_os_str())?;
+    Ok(parent.join(leaf))
+}
 fn timestamp(t: i64) -> io::Result<std::time::SystemTime> {
     let d = Duration::from_secs(t.unsigned_abs());
     (if t < 0 {
@@ -103,12 +111,32 @@ struct Pending {
     meta: EntryMeta,
     bytes: u64,
 }
+/// These fields describe the exact staged member and destination file examined by
+/// the publisher. They are for local review only (not logs or public job data).
+pub struct ConflictInfo<'a> {
+    pub member: &'a Path,
+    pub relative: &'a Path,
+    pub incoming_size: u64,
+    pub incoming_modified: Option<i64>,
+    pub existing_size: u64,
+    pub existing_modified: i64,
+}
+/// Counts refer to files, not folders. Renamed is a subset of written; counts
+/// are returned only after the complete publication succeeds.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ExtractOutcome {
+    pub destination: PathBuf,
+    pub written: usize,
+    pub skipped: usize,
+    pub renamed: usize,
+}
 pub struct Staging {
     storage: TempDir,
     staged: Dir,
     parent: Dir,
     directory: PathBuf,
     folder: Option<String>,
+    require_new_folder: bool,
     conflict: Conflict,
     update: UpdateMode,
     flatten: bool,
@@ -142,6 +170,7 @@ impl Staging {
         let parent = Dir::host(directory)?;
         let storage = tempfile::Builder::new()
             .prefix(".mosaic-archive-")
+            .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(parent.proc_path())?;
         let root = Dir::from_private(storage.path())?;
         let staged = root.mkdir("payload")?;
@@ -151,6 +180,7 @@ impl Staging {
             parent,
             directory: directory.to_owned(),
             folder: folder.map(str::to_owned),
+            require_new_folder: false,
             conflict,
             update: UpdateMode::Replace,
             flatten,
@@ -256,18 +286,23 @@ impl Staging {
         self.commit_with(&AtomicBool::new(false))
     }
     fn commit_with(self, cancel: &AtomicBool) -> io::Result<PathBuf> {
-        self.commit_resolving(cancel, &mut |p| Err(clash(p)))
+        self.commit_resolving(cancel, &mut |p| Err(clash(p.relative)))
+            .map(|out| out.destination)
     }
     fn commit_resolving(
         mut self,
         cancel: &AtomicBool,
-        resolve: &mut dyn FnMut(&Path) -> io::Result<Conflict>,
-    ) -> io::Result<PathBuf> {
+        resolve: &mut dyn FnMut(&ConflictInfo<'_>) -> io::Result<Conflict>,
+    ) -> io::Result<ExtractOutcome> {
         self.clock()?;
         check_cancel(cancel)?;
         if self.pending.is_some() {
             return Err(invalid("incomplete archive entry"));
         }
+        if self.require_new_folder && (self.folder.is_none() || self.update == UpdateMode::Fresh) {
+            return Err(invalid("a separate folder requires a new directory"));
+        }
+        let count = self.paths.values().filter(|m| !m.directory).count();
         let fresh = if self.update != UpdateMode::Fresh
             && let Some(name) = self.folder.as_deref()
         {
@@ -286,27 +321,40 @@ impl Staging {
             check_cancel(cancel)?;
             match stage_root.put("payload", &self.parent, name, false) {
                 Ok(()) => Some(self.directory.join(name)),
-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => None,
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !self.require_new_folder => {
+                    None
+                }
                 Err(e) => return Err(e),
             }
         } else {
             None
         };
         if let Some(out) = fresh {
-            return Ok(out);
+            return Ok(ExtractOutcome {
+                destination: out,
+                written: count,
+                skipped: 0,
+                renamed: 0,
+            });
         }
         let target = match &self.folder {
             Some(n) => self.parent.sub(n)?,
             None => self.parent.dup()?,
         };
-        self.publish_into(&target, cancel, resolve)?;
-        Ok(self
-            .folder
-            .map_or(self.directory.clone(), |n| self.directory.join(n)))
+        let (written, renamed) = self.publish_into(&target, cancel, resolve)?;
+        Ok(ExtractOutcome {
+            destination: self
+                .folder
+                .map_or(self.directory.clone(), |n| self.directory.join(n)),
+            written,
+            skipped: count - written,
+            renamed,
+        })
     }
 }
 #[derive(Clone, Debug)]
 pub struct ExtractProgress {
+    pub publishing: bool,
     pub bytes: u64,
     pub processed: u64,
     pub current: Option<String>,
@@ -352,6 +400,26 @@ pub fn extract_with_conflicts(
     progress: &mut dyn FnMut(&ExtractProgress),
     resolve: &mut dyn FnMut(&Path) -> io::Result<Conflict>,
 ) -> io::Result<PathBuf> {
+    extract_reviewing_conflicts(
+        path,
+        destination,
+        options,
+        password,
+        cancel,
+        progress,
+        &mut |info| resolve(info.relative),
+    )
+    .map(|out| out.destination)
+}
+pub fn extract_reviewing_conflicts(
+    path: &Path,
+    destination: &Path,
+    options: &ExtractOptions,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(&ExtractProgress),
+    resolve: &mut dyn FnMut(&ConflictInfo<'_>) -> io::Result<Conflict>,
+) -> io::Result<ExtractOutcome> {
     check_cancel(cancel)?;
     let mut stage = Staging::new(
         destination,
@@ -361,6 +429,7 @@ pub fn extract_with_conflicts(
         options.limits.clone(),
     )?;
     stage.update = options.update;
+    stage.require_new_folder = options.require_new_folder;
     stage.preserve_times = options.preserve_times;
     stage.preserve_permissions = options.preserve_permissions;
     let inputs = backend::source_parts(path)?;
@@ -428,6 +497,7 @@ pub fn extract_with_conflicts(
             let (b, n) = stage.counters();
             let active = stage.pending.as_ref();
             progress(&ExtractProgress {
+                publishing: false,
                 bytes: b,
                 processed: n.saturating_sub(u64::from(active.is_some())),
                 current: active.map(|p| p.meta.path.clone()),
@@ -465,6 +535,17 @@ pub fn extract_with_conflicts(
             }
         }
         Err(e) => Err(e),
-        Ok(()) => stage.commit_resolving(cancel, resolve),
+        Ok(()) => {
+            let (bytes, processed) = stage.counters();
+            progress(&ExtractProgress {
+                publishing: true,
+                bytes,
+                processed,
+                current: None,
+                current_bytes: None,
+                current_total: None,
+            });
+            stage.commit_resolving(cancel, resolve)
+        }
     }
 }

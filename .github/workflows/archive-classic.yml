@@ -1,0 +1,54 @@
+name: Classic archive window
+on:
+  push:
+    paths:
+      - 'crates/mosaic-archive/**'
+      - 'tests/platform/archive_window_smoke.py'
+      - 'tests/platform/archive_dialog_check.py'
+      - 'nix/archive-classic-check.nix'
+      - 'nix/archive-sandbox.nix'
+      - 'nix/package.nix'
+      - 'flake.nix'
+      - 'flake.lock'
+      - '.github/workflows/archive-classic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: archive-classic-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  archive:
+    name: Packaged Archive on a private Labwc seat
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Run archive window and worker
+        shell: bash
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/archive-classic.log"
+          path="$RUNNER_TEMP/archive-classic.path"
+          if nix build .#checks.x86_64-linux.archive-classic --no-link --no-write-lock-file \
+              --print-build-logs --print-out-paths --max-jobs 1 --cores 2 >"$path" 2>"$log"; then
+            report=$(cat "$path")
+            for dir in "$report"/classic-{ru-light-1128x749-1,en-dark-640x600-2}; do
+              (cd "$dir" && sha256sum --check SHA256SUMS)
+            done
+            {
+              echo 'Both packaged GUI fixtures passed; captures verified by SHA-256.'
+              grep -E 'GTK native frame extent|GTK row geometry|PASS 5-byte|PASS GUI Fresh|Functional checks complete' "$log" | tail -14 | cut -c1-480 || :
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            code=$?
+            echo "Archive GUI check failed (nix exit $code)." >> "$GITHUB_STEP_SUMMARY"
+            tail -90 "$log" | cut -c1-480
+            exit "$code"
+          fi

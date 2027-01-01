@@ -34,6 +34,7 @@ pub fn value(r: &Item, key: &str) -> Option<String> {
         "modified" => r.modified.and_then(stamp),
         "created" => r.created.and_then(stamp),
         "method" => r.method.clone(),
+        "crc" if r.folder => None,
         "crc" => r.crc.map(|x| format!("{x:08X}")),
         "mode" => r.mode.map(|x| format!("{:04o}", x & 0o7777)),
         "owner" => r.owner.clone(),
@@ -93,7 +94,10 @@ fn factory(k: &'static str, size: i32, tile: bool) -> gtk::SignalListItemFactory
         }
         let l = label("");
         l.set_hexpand(true);
-        if matches!(k, "size" | "packed" | "ratio" | "crc" | "mode") {
+        if matches!(
+            k,
+            "size" | "packed" | "ratio" | "crc" | "mode" | "modified" | "created"
+        ) {
             l.set_xalign(1.);
             l.add_css_class("archive-number");
         }
@@ -120,7 +124,7 @@ fn factory(k: &'static str, size: i32, tile: bool) -> gtk::SignalListItemFactory
         let r = row(&o);
         b.set_widget_name(&format!("archive-row-{}", i.position()));
         let text = value(&r, k).unwrap_or_else(|| {
-            if r.is_parent() {
+            if r.is_parent() || (r.folder && k == "crc") {
                 String::new()
             } else {
                 "—".into()
@@ -185,8 +189,13 @@ impl Table {
         }
         // The synthetic parent belongs above every sortable column in both
         // directions. It is not reversed when a column changes sort direction.
-        let priority =
-            gtk::CustomSorter::new(|a, b| row(b).is_parent().cmp(&row(a).is_parent()).into());
+        let priority = gtk::CustomSorter::new(|a, b| {
+            let (a, b) = (row(a), row(b));
+            b.is_parent()
+                .cmp(&a.is_parent())
+                .then_with(|| b.folder.cmp(&a.folder))
+                .into()
+        });
         let combined = gtk::MultiSorter::new();
         combined.append(priority);
         if let Some(column_sort) = view.sorter() {

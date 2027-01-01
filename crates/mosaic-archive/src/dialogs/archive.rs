@@ -19,6 +19,145 @@ fn generated_secret() -> io::Result<Zeroizing<String>> {
     }
     Ok(result)
 }
+fn suggested_name_change(stem: &str, previous: &str, next: &str, current: &str) -> Option<String> {
+    (current == format!("{stem}.{previous}")).then(|| format!("{stem}.{next}"))
+}
+fn protection_available(
+    encrypt: bool,
+    names: bool,
+    can_encrypt: bool,
+    can_names: bool,
+) -> io::Result<()> {
+    if encrypt && (!can_encrypt || (names && !can_names)) {
+        Err(io::Error::other(t(
+            "Выбранный формат не поддерживает запрошенную защиту. Измените формат или явно измените параметры пароля.",
+            "The selected format cannot provide the requested protection. Change format or explicitly change password settings.",
+        )))
+    } else {
+        Ok(())
+    }
+}
+fn capability_reason(status: backend::Availability) -> Option<&'static str> {
+    use backend::Availability::*;
+    match status {
+        Available => None,
+        ReadOnly => Some(t(
+            "Для этого формата доступно только чтение.",
+            "This format is read-only for this operation.",
+        )),
+        NeedsComponent => Some(t(
+            "В этой сборке отсутствует необходимый компонент.",
+            "This build does not provide the required component.",
+        )),
+        Unsupported => Some(t(
+            "Этот формат или движок не поддерживает параметр.",
+            "This format or engine does not support this option.",
+        )),
+    }
+}
+fn validate_writer(p: &Preset) -> io::Result<()> {
+    p.validate()?;
+    let f = key(&p.format).ok_or_else(|| io::Error::other("Unknown format"))?;
+    let cap = backend::capabilities(f);
+    protection_available(p.encrypt, p.encrypt_names, cap.encrypt, cap.encrypt_names)
+}
+#[derive(Clone, Default)]
+struct PasswordDraft {
+    committed: Rc<RefCell<Option<Zeroizing<String>>>>,
+    names: Rc<Cell<bool>>,
+}
+fn password_dialog(
+    parent: &gtk::Window,
+    draft: PasswordDraft,
+    encrypt: &gtk::CheckButton,
+    allow_names: bool,
+    status: &gtk::Label,
+) {
+    let (modal, root) = dialog(parent, t("Установить пароль", "Set password"));
+    modal.set_destroy_with_parent(true);
+    modal.set_default_size(420, 300);
+    let pass = passentry();
+    let confirm = passentry();
+    field(&root, t("Пароль", "Password"), &pass);
+    field(&root, t("Повторите пароль", "Confirm password"), &confirm);
+    let names = gtk::CheckButton::with_label(t("Шифровать имена", "Encrypt filenames"));
+    names.set_active(allow_names && draft.names.get());
+    names.set_visible(allow_names);
+    root.append(&names);
+    if !allow_names && draft.names.get() {
+        root.append(&note(t(
+            "Этот формат не скрывает имена. Нажатие ОК применит защиту только содержимого.",
+            "This format cannot hide names. Choosing OK will encrypt only the contents.",
+        )));
+    }
+    let indicator = note(t(
+        "Оценка: пароль не введён.",
+        "Estimate: no password entered.",
+    ));
+    let strength = indicator.clone();
+    pass.connect_changed(move |p| {
+            let value = p.text();
+            let n = value.chars().count();
+            let repeated = value
+                .chars()
+                .next()
+                .is_some_and(|c| value.chars().all(|other| other == c));
+            strength.set_text(match n {
+                0 => t("Оценка: пароль не введён.", "Estimate: no password entered."),
+                _ if repeated || n < 12 => t("Простая проверка: короткий или повторяющийся пароль.", "Basic check: short or repetitive password."),
+                12..=15 => t("Простая проверка: умеренная длина. Используйте уникальную фразу.", "Basic check: moderate length. Use a unique passphrase."),
+                _ => t("Простая проверка: достаточная длина. Повторное использование и утечки не проверяются.", "Basic check: sufficient length. Reuse and breaches are not checked."),
+            });
+        });
+    root.append(&indicator);
+    let generate = action(t("Создать случайный пароль", "Generate random password"));
+    root.append(&generate);
+    let first = pass.clone();
+    let second = confirm.clone();
+    let top = modal.clone();
+    generate.connect_clicked(move |_| match generated_secret() {
+        Ok(value) => {
+            first.set_text(&value);
+            second.set_text(&value);
+        }
+        Err(e) => notify_error(&top, &e.to_string()),
+    });
+    let ok = footer(
+        &root,
+        &modal,
+        t(
+            "ОК запоминает пароль только до конца этой операции. Отмена сохраняет прежний выбор.",
+            "OK keeps the password for this operation only. Cancel keeps the previous choice.",
+        ),
+    );
+    let enabled = encrypt.clone();
+    let status = status.clone();
+    let weak = modal.downgrade();
+    ok.connect_clicked(move |_| {
+        let Some(modal) = weak.upgrade() else { return };
+        match guarded_secret(&pass, Some(&confirm)) {
+            Ok(secret) => {
+                draft.committed.replace(Some(secret));
+                draft.names.set(allow_names && names.is_active());
+                enabled.set_active(true);
+                status.set_text(if draft.names.get() {
+                    t(
+                        "Пароль задан; имена зашифрованы.",
+                        "Password set; filenames encrypted.",
+                    )
+                } else {
+                    t(
+                        "Пароль задан для содержимого архива.",
+                        "Password set for archive contents.",
+                    )
+                });
+                modal.close();
+            }
+            Err(e) => notify_error(&modal, &e.to_string()),
+        }
+    });
+    modal.present();
+}
 fn name_template(pattern: &str, p: &Path, n: usize, format: &str) -> io::Result<String> {
     let result = pattern
         .replace("{name}", &display_name(p))
@@ -81,13 +220,13 @@ impl Dialogs {
         tabs.set_scrollable(true);
         root.append(&tabs);
         tabs.set_vexpand(true);
-        let general_page = page(&tabs, t("Основные", "General"));
+        let general_page = page(&tabs, t("Общие", "General"));
         let advanced_page = page(&tabs, t("Дополнительно", "Advanced"));
         let options_page = page(&tabs, t("Параметры", "Options"));
         let files = page(&tabs, t("Файлы", "Files"));
-        let backup = page(&tabs, t("Резервирование", "Backup"));
-        let comment_page = page(&tabs, t("Комментарий", "Comment"));
         let time_page = page(&tabs, t("Время", "Time"));
+        let backup = page(&tabs, t("Резервное копирование", "Backup"));
+        let comment_page = page(&tabs, t("Комментарий", "Comment"));
         let selection = super::selection::SelectionForm::new(&files, &time_page);
         let memory = gtk::SpinButton::with_range(64., 16384., 64.);
         memory.set_value(f64::from(preferences.memory_mib));
@@ -129,8 +268,6 @@ impl Dialogs {
         let options = group(&general_page, t("Параметры архивации", "Archiving options"));
         let password = action(t("Установить пароль…", "Set password…"));
         general.append(&password);
-        let n = tabs.clone();
-        password.connect_clicked(move |_| n.set_current_page(Some(2)));
         let preset_button = action(t("Профили…", "Profiles…"));
         general.append(&preset_button);
         let owner = self.clone();
@@ -165,7 +302,7 @@ impl Dialogs {
             .and_then(|p| p.parent())
             .unwrap_or_else(|| Path::new("."));
         outdir.set_text(base.to_str().unwrap_or("."));
-        let default_stem = if inputs.len() == 1 {
+        let default_stem: String = if inputs.len() == 1 {
             display_name(&inputs[0])
         } else {
             t("Архив", "Archive").into()
@@ -334,50 +471,55 @@ impl Dialogs {
         let encrypt = gtk::CheckButton::with_label(t("Защитить паролем", "Encrypt with password"));
         protection.append(&encrypt);
         encrypt.set_active(saved.encrypt);
-        let pass = passentry();
-        let confirm = passentry();
-        field(&protection, t("Пароль", "Password"), &pass);
-        field(
-            &protection,
-            t("Повторите пароль", "Confirm password"),
-            &confirm,
-        );
-        let indicator = note(t(
-            "Оценка: пароль не введён.",
-            "Estimate: no password entered.",
-        ));
-        let strength = indicator.clone();
-        pass.connect_changed(move |p| {
-            let value = p.text();
-            let n = value.chars().count();
-            let repeated = value
-                .chars()
-                .next()
-                .is_some_and(|c| value.chars().all(|other| other == c));
-            strength.set_text(match n {
-                0 => t("Оценка: пароль не введён.", "Estimate: no password entered."),
-                _ if repeated || n < 12 => t("Простая проверка: короткий или повторяющийся пароль.", "Basic check: short or repetitive password."),
-                12..=15 => t("Простая проверка: умеренная длина. Используйте уникальную фразу.", "Basic check: moderate length. Use a unique passphrase."),
-                _ => t("Простая проверка: достаточная длина. Повторное использование и утечки не проверяются.", "Basic check: sufficient length. Reuse and breaches are not checked."),
-            });
+        let draft = PasswordDraft::default();
+        draft.names.set(saved.encrypt_names);
+        let pass_status = note(if saved.encrypt {
+            t(
+                "Для этой операции требуется пароль.",
+                "This operation requires a password.",
+            )
+        } else {
+            t("Без шифрования.", "Not encrypted.")
         });
-        protection.append(&indicator);
-        let generate = action(t("Создать случайный пароль", "Generate random password"));
-        protection.append(&generate);
-        let first = pass.clone();
-        let second = confirm.clone();
+        general.append(&pass_status);
+        protection.append(&note(t(
+            "Пароль вводится в отдельном окне и не сохраняется в профиле или журнале.",
+            "Enter the password in a separate window. It is not stored in profiles or logs.",
+        )));
         let top = win.clone();
-        generate.connect_clicked(move |_| match generated_secret() {
-            Ok(value) => {
-                first.set_text(&value);
-                second.set_text(&value);
+        let dr = draft.clone();
+        let en = encrypt.clone();
+        let f = format.clone();
+        let label = pass_status.clone();
+        password.connect_clicked(move |_| {
+            let Some(fmt) = key(&choice(&f)) else { return };
+            let cap = backend::capabilities(fmt);
+            if cap.encrypt {
+                password_dialog(&top, dr.clone(), &en, cap.encrypt_names, &label);
+            } else {
+                notify_error(
+                    &top,
+                    t(
+                        "Движок не поддерживает шифрование этого формата.",
+                        "The writer cannot encrypt this format.",
+                    ),
+                );
             }
-            Err(e) => notify_error(&top, &e.to_string()),
         });
-        let names = gtk::CheckButton::with_label(t("Шифровать имена", "Encrypt filenames"));
-        names.set_active(saved.encrypt_names);
-        protection.append(&names);
-        protection.append(&note(t("Секрет не записывается в профиль или журнал. Шифрование предоставляется выбранным backend.", "Credentials are never written to profiles or logs. Encryption is supplied by the selected backend.")));
+        let dr = draft.clone();
+        let label = pass_status.clone();
+        encrypt.connect_toggled(move |check| {
+            if !check.is_active() {
+                dr.committed.replace(None);
+                dr.names.set(false);
+                label.set_text(t("Без шифрования.", "Not encrypted."));
+            } else if dr.committed.borrow().is_none() {
+                label.set_text(t(
+                    "Для этой операции требуется пароль.",
+                    "This operation requires a password.",
+                ));
+            }
+        });
         let volume = gtk::SpinButton::with_range(0., 65536., 1.);
         let unit = gtk::DropDown::from_strings(&["KiB", "MiB", "GiB"]);
         unit.set_selected(1);
@@ -426,17 +568,18 @@ impl Dialogs {
                 });
             })
         };
+        let availability_note = note("");
+        advanced_page.append(&availability_note);
         let refresh = {
             let f = format.clone();
             let m = method.clone();
             let v = volume.clone();
             let u = unit.clone();
             let e = encrypt.clone();
-            let nm = names.clone();
+            let pw = password.clone();
             let so = solid.clone();
             let th = thread.clone();
             let cm = comment_page.clone();
-            let verify = verify.clone();
             let rr = recovery.clone();
             let b = bind.clone();
             Rc::new(move || {
@@ -449,22 +592,68 @@ impl Dialogs {
                 m.set_sensitive(!opts.is_empty());
                 v.set_sensitive(cap.volumes && !share_after);
                 u.set_sensitive(cap.volumes && !share_after);
-                e.set_sensitive(cap.encrypt);
-                nm.set_sensitive(cap.encrypt_names && e.is_active());
-                so.set_sensitive((id == "7z" && cap.encrypt_names) || id == "rar");
-                th.set_sensitive(so.is_sensitive());
+                e.set_sensitive(cap.encrypt || e.is_active());
+                pw.set_sensitive(cap.encrypt);
+                use backend::FormatOperation as Op;
+                let choices = [
+                    (
+                        Op::Solid,
+                        t("Непрерывное сжатие", "Solid compression"),
+                        so.upcast_ref::<gtk::Widget>(),
+                    ),
+                    (
+                        Op::Threads,
+                        t("Потоки сжатия", "Compression threads"),
+                        th.upcast_ref(),
+                    ),
+                    (
+                        Op::RecoveryRecord,
+                        t("Запись восстановления", "Recovery record"),
+                        rr.upcast_ref(),
+                    ),
+                    (Op::Comment, t("Комментарий", "Comment"), cm.upcast_ref()),
+                ];
+                let mut restrictions = Vec::new();
+                for (op, label, widget) in choices {
+                    let why = capability_reason(backend::format_availability(fmt, op));
+                    widget.set_sensitive(why.is_none());
+                    widget.set_tooltip_text(why);
+                    if let Some(why) = why {
+                        restrictions.push(format!("{label}: {why}"));
+                    }
+                }
+                for (op, label, widget) in [
+                    (
+                        Op::EncryptData,
+                        t("Защита паролем", "Password protection"),
+                        pw.upcast_ref::<gtk::Widget>(),
+                    ),
+                    (
+                        Op::Volumes,
+                        t("Разделение на тома", "Split volumes"),
+                        v.upcast_ref(),
+                    ),
+                ] {
+                    let why = if op == Op::Volumes && share_after {
+                        Some(t(
+                            "Для отправки создаётся один файл.",
+                            "Sharing creates one archive file.",
+                        ))
+                    } else {
+                        capability_reason(backend::format_availability(fmt, op))
+                    };
+                    widget.set_tooltip_text(why);
+                    if let Some(why) = why {
+                        restrictions.push(format!("{label}: {why}"));
+                    }
+                }
+                availability_note.set_text(&restrictions.join("\n"));
+                availability_note.set_visible(!restrictions.is_empty());
                 th.set_range(0., if id == "rar" { 64. } else { 128. });
-                rr.set_sensitive(id == "rar");
-                cm.set_sensitive(backend::supports_comment(fmt));
-                verify.set_sensitive(!cap.volumes || v.value_as_int() == 0);
                 b();
             })
         };
         refresh();
-        let verify_choice = verify.clone();
-        volume.connect_value_changed(move |spin| {
-            verify_choice.set_sensitive(!spin.is_sensitive() || spin.value_as_int() == 0)
-        });
         if let Some(m) = &saved.method {
             let vals = backend::methods(key(&choice(&format)).unwrap());
             pos(&method, &vals, m);
@@ -476,39 +665,51 @@ impl Dialogs {
         profile.connect_selected_notify(move |_| b());
         let b = bind.clone();
         method.connect_selected_notify(move |_| b());
+        let name_notice = note("");
+        general.append(&name_notice);
         let old = Rc::new(RefCell::new(choice(&format)));
         let n = name.clone();
         let b = refresh.clone();
         format.connect_selected_notify(move |f| {
             let now = choice(f);
-            let ext = old.replace(now.clone());
-            let text = n.text();
-            if let Some(stem) = text.strip_suffix(&format!(".{ext}")) {
-                n.set_text(&format!("{stem}.{now}"));
+            let previous = old.replace(now.clone());
+            if let Some(new_name) = suggested_name_change(&default_stem, &previous, &now, &n.text())
+            {
+                n.set_text(&new_name);
+                name_notice.set_text("");
+            } else {
+                name_notice.set_text(&format!(
+                    "{}: {now}. {}",
+                    t("Формат", "Format"),
+                    t(
+                        "Введённое имя сохранено. Проверьте расширение перед созданием.",
+                        "Your filename was kept. Review its extension before creating the archive."
+                    )
+                ));
             }
             b();
         });
-        let f = format.clone();
-        let na = names.clone();
-        let p = pass.clone();
-        let c = confirm.clone();
-        let redraw_pass = Rc::new(move |e: &gtk::CheckButton| {
-            let active = e.is_sensitive() && e.is_active();
-            generate.set_sensitive(active);
-            p.set_sensitive(active);
-            c.set_sensitive(active);
-            if !active {
-                p.set_text("");
-                c.set_text("");
-            }
-            na.set_sensitive(
-                active && key(&choice(&f)).is_some_and(|f| backend::capabilities(f).encrypt_names),
-            );
-        });
-        redraw_pass(&encrypt);
-        let ep = redraw_pass.clone();
-        encrypt.connect_toggled(move |e| ep(e));
-        encrypt.connect_sensitive_notify(move |e| redraw_pass(e));
+        if (saved.format != choice(&format) && edit.is_some())
+            || !formats.contains(&saved.format.as_str())
+        {
+            general.append(&note(&format!(
+                "{}: {}. {}: {}.",
+                t("Формат профиля", "Preset format"),
+                saved.format,
+                t("Выбранный доступный формат", "Available selected format"),
+                choice(&format)
+            )));
+        }
+        if let Some(ref requested) = saved.method
+            && choice(&method) != *requested
+        {
+            compression.append(&note(&format!(
+                "{}: {requested}. {}: {}.",
+                t("Метод профиля", "Preset method"),
+                t("Доступный метод", "Available method"),
+                choice(&method)
+            )));
+        }
         let gather = {
             let f = format.clone();
             let m = method.clone();
@@ -516,7 +717,7 @@ impl Dialogs {
             let l = level.clone();
             let v = volume.clone();
             let unit = unit.clone();
-            let n = names.clone();
+            let n = draft.names.clone();
             let en = encrypt.clone();
             let th = thread.clone();
             let so = solid.clone();
@@ -530,7 +731,7 @@ impl Dialogs {
                         .copied()
                         .unwrap_or(1048576),
                 );
-                let enc = en.is_active() && en.is_sensitive();
+                let enc = en.is_active();
                 Preset {
                     format: fmt,
                     intent: profiles::PRESETS
@@ -551,7 +752,7 @@ impl Dialogs {
                     volume_bytes: (v.is_sensitive() && vbytes > 0).then_some(vbytes),
                     solid: so.is_sensitive().then(|| so.is_active()),
                     encrypt: enc,
-                    encrypt_names: enc && n.is_sensitive() && n.is_active(),
+                    encrypt_names: enc && n.get(),
                 }
             })
         };
@@ -579,12 +780,12 @@ impl Dialogs {
         let xs = inputs.clone();
         let locked = encrypt.clone();
         let vs = volume.clone();
-        let names_locked = names.clone();
+        let names_locked = draft.names.clone();
         auto.connect_clicked(move |button| {
             let goal = goal.selected();
             let entries = xs.borrow().clone();
-            let need_encryption = locked.is_active() && locked.is_sensitive();
-            let need_header = names_locked.is_active() && names_locked.is_sensitive();
+            let need_encryption = locked.is_active();
+            let need_header = need_encryption && names_locked.get();
             let need_volume = vs.is_sensitive() && vs.value_as_int() > 0;
             let allowed = formats
                 .iter()
@@ -709,7 +910,7 @@ impl Dialogs {
                 return;
             }
             let updated = g();
-            if let Err(e) = updated.validate() {
+            if let Err(e) = validate_writer(&updated) {
                 notify_error(&w, &e.to_string());
                 return;
             }
@@ -780,7 +981,7 @@ impl Dialogs {
                 let memory_mib=Some(memory.value_as_int() as u32);
                 let selection = selection.get()?;
                 let preset = gather();
-                preset.validate()?;
+                validate_writer(&preset)?;
                 let format = key(&preset.format).ok_or_else(|| io::Error::other("Format"))?;
 
                 let single = mode.selected() == 0;
@@ -789,7 +990,7 @@ impl Dialogs {
                 }
 
                 let secret = if preset.encrypt {
-                    Some(guarded_secret(&pass, Some(&confirm))?)
+                    Some(draft.committed.borrow().clone().ok_or_else(|| io::Error::other(t("Нажмите «Установить пароль» и подтвердите пароль для этой операции.", "Choose Set password and confirm a password for this operation.")))?)
                 } else {
                     None
                 };
@@ -837,12 +1038,13 @@ impl Dialogs {
                     let selection = selection.clone();
                     let label = display_name(&dst);
                     let comment = if comment_page.is_sensitive() {super::comments::value(&comment)?} else {String::new()};
-                    let test_after = verify.is_active() && verify.is_sensitive();
+                    let test_after = verify.is_active();
                     s.submit(
                         Kind::Create,
                         &label,
                         Arc::new(move |c: &Context| {
                             c.archive_path(&dst);
+                            c.phase(crate::scheduler::Phase::Preparing);
                             let secret = pass.lock().map_err(|_| io::Error::other("Password unavailable"))?.take();
                             let mut method = data.method.clone();
                             let mut level = data.level;
@@ -884,32 +1086,29 @@ impl Dialogs {
                                 sum.checked_add(md.len())
                             });
 
-                            let r = backend::create(
+                            let r = backend::create_checked(
                                 &files,
                                 &dst,
                                 &opts,
                                 secret.as_ref().map(|p| p.as_str()),
                                 &c.cancel,
-                                &mut |bytes| c.progress(bytes, total, 0, None),
+                                test_after || share_after,
+                                &mut |event| match event {
+                                    backend::CreateEvent::Writing => c.phase(crate::scheduler::Phase::Writing),
+                                    backend::CreateEvent::Bytes(bytes) => c.progress(bytes, total, 0, None),
+                                    backend::CreateEvent::Verifying => c.phase(crate::scheduler::Phase::Verifying),
+                                    backend::CreateEvent::Publishing => c.phase(crate::scheduler::Phase::Publishing),
+                                },
                             );
 
-                            let r = r.and_then(|()| {
+                            let r = r.inspect(|()| {
                                 if opts.volume_bytes.is_none()
                                     && let Ok(cat) = backend::inspect(&dst, secret.as_ref().map(|p| p.as_str()), &c.cancel) {
                                     c.compression_sizes(Some(cat.archive_size), cat.total_size);
                                 }
-                                if test_after || share_after {
-                                    let verified_path = if opts.volume_bytes.is_some() {dst.with_extension("7z.001")} else {dst.clone()};
-                                    backend::test(&verified_path, secret.as_ref().map(|p| p.as_str()), &c.cancel)?;
-                                    if share_after {super::share::ready(verified_path);}
-                                }
-                                Ok(())
+                                if share_after { super::share::ready(dst.clone()); }
                             });
-                            if data.encrypt && r.is_err() {
-                                Err(io::Error::other(t("Защищённая операция не завершена. Проверьте пароль, возможности формата и доступ к файлам.", "Encrypted operation did not complete. Check the credential, format capabilities and file access.")))
-                            } else {
-                                r
-                            }
+                            if data.encrypt {r.map_err(|e|private_operation_error(e,t("Защищённая операция не завершена. Проверьте формат и доступ к файлам.", "Encrypted operation did not complete. Check format capabilities and file access.")))} else {r}
                         }),
                         retryable,
                     )?;
@@ -919,8 +1118,7 @@ impl Dialogs {
 
             match run() {
                 Ok(()) => {
-                    pass.set_text("");
-                    confirm.set_text("");
+                    draft.committed.replace(None);
                     w.close();
                     s.show_jobs(&parent);
                 }
@@ -935,11 +1133,50 @@ impl Dialogs {
 mod tests {
     use super::*;
     #[test]
+    fn format_changes_preserve_typed_names_even_when_old_suffix_matches() {
+        assert_eq!(
+            suggested_name_change("папка", "zip", "7z", "папка.zip"),
+            Some("папка.7z".into())
+        );
+        assert_eq!(
+            suggested_name_change("папка", "zip", "7z", "свой архив.zip"),
+            None
+        );
+        assert_eq!(
+            suggested_name_change("папка", "tar.gz", "zip", "резерв.tar.gz"),
+            None
+        );
+        assert_eq!(suggested_name_change("папка", "tar.gz", "zip", ""), None);
+    }
+    #[test]
+    fn changing_format_does_not_silently_drop_requested_protection() {
+        assert!(protection_available(true, true, true, false).is_err());
+        assert!(protection_available(true, false, false, false).is_err());
+        assert!(protection_available(true, false, true, false).is_ok());
+        assert!(protection_available(false, false, false, false).is_ok());
+    }
+    #[test]
     fn safe_names() {
         assert_eq!(
             name_template("{n}-{name}.{ext}", Path::new("x.txt"), 2, "zip").unwrap(),
             "2-x.txt.zip"
         );
         assert!(name_template("../{name}", Path::new("x"), 1, "zip").is_err());
+    }
+}
+
+#[cfg(test)]
+mod capability_reasons_tests {
+    use super::*;
+    use backend::Availability::*;
+    #[test]
+    fn disabled_controls_distinguish_missing_components_from_format_limits() {
+        assert!(capability_reason(Available).is_none());
+        assert_ne!(
+            capability_reason(NeedsComponent),
+            capability_reason(Unsupported)
+        );
+        assert_ne!(capability_reason(ReadOnly), capability_reason(Unsupported));
+        assert!(capability_reason(Unsupported).is_some());
     }
 }

@@ -13,7 +13,7 @@ MAX_STREAM = 16 << 30
 CHUNK = 64 << 10
 ZIP_METHODS = {0:"Store",8:"Deflate",9:"Deflate64",12:"BZIP2",14:"LZMA",93:"Zstandard",98:"PPMd"}
 
-def extra_zip(path):
+def extra_zip(path, assess=None, *, metadata=True):
     # Optional central-directory properties from Python's mature ZIP implementation. Bound the
     # input and native count first; do not allocate an enormous central directory for a listing.
     try:
@@ -22,6 +22,8 @@ def extra_zip(path):
             if not end or end[zipfile._ECD_ENTRIES_TOTAL]>MAX_ENTRIES or end[zipfile._ECD_SIZE]>32<<20:
                 return None
         with zipfile.ZipFile(path) as archive:
+            if assess is not None: assess(archive)
+            if not metadata: return None
             unique={};duplicate=set()
             for item in archive.infolist():
                 key=item.filename

@@ -356,7 +356,7 @@ pub fn show(
             let read = button(&p.buttons, t("Прочитать", "Read"));
             let save = button(&p.buttons, t("Сохранить комментарий", "Save comment"));
             save.set_sensitive(false);
-            let original = Rc::new(RefCell::new(None::<Option<String>>));
+            let original = Rc::new(RefCell::new(None::<(Option<String>, backend::Stamp)>));
             let q = p.clone();
             let source = a.clone();
             let original_read = original.clone();
@@ -377,13 +377,26 @@ pub fn show(
                 let can_save = enabled.clone();
                 let status = q.status.clone();
                 q.run(
-                    move |c| backend::inspect(&path, pw(&credential), c),
-                    move |cat| {
-                        let allowed = cat.capabilities.update
-                            && cat.format.to_ascii_uppercase().starts_with("ZIP")
+                    move |c| {
+                        let stamp = backend::stamp(&path)?;
+                        let cat = backend::inspect(&path, pw(&credential), c)?;
+                        if stamp != backend::stamp(&path)? {
+                            return Err(io::Error::other(t(
+                                "Архив изменился. Прочитайте комментарий ещё раз.",
+                                "Archive changed. Read the comment again.",
+                            )));
+                        }
+                        Ok((cat, stamp))
+                    },
+                    move |(cat, stamp)| {
+                        let allowed = backend::opened_availability(
+                            &cat.format,
+                            cat.capabilities.update,
+                            backend::FormatOperation::Comment,
+                        ) == backend::Availability::Available
                             && !cat.comment_lossy;
                         report(&out, cat.comment.as_deref().unwrap_or(""));
-                        *state.borrow_mut() = Some(cat.comment);
+                        *state.borrow_mut() = Some((cat.comment, stamp));
                         edit.set_editable(allowed);
                         can_save.set_sensitive(allowed);
                         status.set_text(if cat.comment_lossy {
@@ -407,11 +420,12 @@ pub fn show(
             });
             let q = p.clone();
             let source = a;
-            save.connect_clicked(move |_| {
+            let editable = text.clone();
+            save.connect_clicked(move |button| {
                 if q.active.borrow().is_some() {
                     return;
                 }
-                let Some(old) = original.borrow().clone() else {
+                let Some((old, reviewed)) = original.borrow().clone() else {
                     return;
                 };
                 let new = q
@@ -428,20 +442,27 @@ pub fn show(
                 let path = source.clone();
                 let credential = secret(&q.password);
                 let state = original.clone();
+                let editor = editable.clone();
+                let save = button.clone();
                 let status = q.status.clone();
                 q.run(
                     move |c| {
                         let cat = backend::inspect(&path, pw(&credential), c)?;
-                        if cat.comment != old
+                        if backend::stamp(&path)? != reviewed
+                            || cat.comment != old
                             || cat.comment_lossy
-                            || !cat.capabilities.update
-                            || !cat.format.to_ascii_uppercase().starts_with("ZIP")
+                            || backend::opened_availability(
+                                &cat.format,
+                                cat.capabilities.update,
+                                backend::FormatOperation::Comment,
+                            ) != backend::Availability::Available
                         {
-                            return Err(io::Error::other(
-                                "Archive comment or capabilities changed; read again.",
-                            ));
+                            return Err(io::Error::other(t(
+                                "Архив или права изменились. Прочитайте комментарий ещё раз.",
+                                "Archive or permissions changed. Read the comment again.",
+                            )));
                         }
-                        backend::update(
+                        backend::update_for_snapshot(
                             &path,
                             &backend::Change::SetComment {
                                 comment: new.clone(),
@@ -449,12 +470,17 @@ pub fn show(
                             pw(&credential),
                             c,
                             &mut |_| {},
-                        )?;
-                        Ok((!new.is_empty()).then_some(new))
+                            reviewed,
+                        )
                     },
-                    move |new| {
-                        *state.borrow_mut() = Some(new);
-                        status.set_text(t("Комментарий сохранён.", "Comment saved."));
+                    move |()| {
+                        state.borrow_mut().take();
+                        editor.set_editable(false);
+                        save.set_sensitive(false);
+                        status.set_text(t(
+                            "Комментарий сохранён. Для следующей правки нажмите «Прочитать».",
+                            "Comment saved. Choose Read before editing again.",
+                        ));
                     },
                 );
             });

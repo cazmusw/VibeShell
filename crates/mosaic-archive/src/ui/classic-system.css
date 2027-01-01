@@ -6,7 +6,7 @@
     --archive-panel: @theme_bg_color;
     --archive-text: @theme_fg_color;
     --archive-secondary: @theme_fg_color;
-    --archive-disabled: alpha(@theme_fg_color, 0.65);
+    --archive-disabled: @theme_fg_color;
     --archive-divider: mix(@theme_bg_color, @theme_fg_color, 0.23);
     --archive-control-line: mix(@theme_bg_color, @theme_fg_color, 0.56);
     --archive-hover: mix(@theme_base_color, @theme_fg_color, 0.09);

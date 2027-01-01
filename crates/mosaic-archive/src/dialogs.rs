@@ -126,16 +126,21 @@ fn boxrow() -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, 6)
 }
 fn dialog(parent: &gtk::Window, title: &str) -> (gtk::Window, gtk::Box) {
+    dialog_for(parent.application().as_ref(), Some(parent), title)
+}
+fn dialog_for(
+    app: Option<&gtk::Application>,
+    parent: Option<&gtk::Window>,
+    title: &str,
+) -> (gtk::Window, gtk::Box) {
     let win = gtk::Window::builder()
-        .transient_for(parent)
         .modal(true)
         .title(title)
         .default_width(650)
         .default_height(530)
         .build();
-    if let Some(app) = parent.application() {
-        win.set_application(Some(&app));
-    }
+    win.set_application(app);
+    win.set_transient_for(parent);
     win.add_css_class("archive-dialog");
     escape_closes(&win);
     let b = panel();
@@ -252,6 +257,50 @@ fn passentry() -> gtk::PasswordEntry {
     p.set_show_peek_icon(true);
     p
 }
+fn pending_write(kind: Kind, status: Status) -> bool {
+    status.active()
+        && matches!(
+            kind,
+            Kind::Create | Kind::Extract | Kind::Convert | Kind::Repair | Kind::Update
+        )
+}
+// Only exact, fixed worker diagnostics may cross into the private job report;
+// never echo free-form codec output or credentials back to the user.
+fn private_operation_error(e: io::Error, fallback: &'static str) -> io::Error {
+    use io::ErrorKind as K;
+    let kind = e.kind();
+    let message = match kind {
+        K::Interrupted => t("Операция отменена.", "Operation cancelled."),
+        K::PermissionDenied => t(
+            "Нет доступа к файлу или каталогу.",
+            "File or directory access denied.",
+        ),
+        K::StorageFull => t(
+            "Недостаточно места для операции.",
+            "Not enough free space for this operation.",
+        ),
+        _ => match e.to_string().as_str() {
+            "Password required or not accepted" => t(
+                "Требуется пароль или введённый пароль не принят.",
+                "A password is required or the supplied password was not accepted.",
+            ),
+            "ZIP CRC mismatch" => t(
+                "Контрольная сумма ZIP не совпадает. Целостность данных не подтверждена.",
+                "ZIP checksum mismatch. Data integrity is not verified.",
+            ),
+            "This encryption method is not supported" => t(
+                "Этот метод шифрования не поддерживается.",
+                "This encryption method is not supported.",
+            ),
+            "One or more archive volumes are missing" => t(
+                "Не хватает части архива. Предоставьте недостающий том.",
+                "Archive volume missing. Provide the missing part.",
+            ),
+            _ => fallback,
+        },
+    };
+    io::Error::new(kind, message)
+}
 pub struct Dialogs {
     app: gtk::Application,
     pub scheduler: Scheduler,
@@ -259,8 +308,10 @@ pub struct Dialogs {
     config_error: RefCell<Option<String>>,
     hold: RefCell<Option<gio::ApplicationHoldGuard>>,
     jobs: RefCell<Option<gtk::Window>>,
+    close_prompt: RefCell<glib::WeakRef<gtk::Window>>,
     watch: Cell<bool>,
     opened: RefCell<Vec<(u64, PathBuf)>>,
+    destination_history: RefCell<Vec<PathBuf>>,
     done: Cell<u64>,
 }
 impl Dialogs {
@@ -276,8 +327,10 @@ impl Dialogs {
             config_error: RefCell::new(err),
             hold: Default::default(),
             jobs: Default::default(),
+            close_prompt: Default::default(),
             watch: Cell::new(false),
             opened: Default::default(),
+            destination_history: Default::default(),
             done: Cell::new(0),
         })
     }
@@ -466,4 +519,47 @@ fn scroll(p: &gtk::Box, b: &gtk::Box) {
             .child(b)
             .build(),
     );
+}
+
+#[cfg(test)]
+mod guarded_jobs_tests {
+    use super::*;
+    #[test]
+    fn protected_archive_failures_keep_known_causes_but_not_raw_diagnostic_text() {
+        for kind in [
+            io::ErrorKind::Interrupted,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::StorageFull,
+        ] {
+            let error = private_operation_error(io::Error::new(kind, "private phrase"), "fallback");
+            assert_eq!(error.kind(), kind);
+            assert!(!error.to_string().contains("private phrase"));
+        }
+        let known = private_operation_error(
+            io::Error::other("Password required or not accepted"),
+            "fallback",
+        );
+        assert_ne!(known.to_string(), "fallback");
+        let damage = private_operation_error(
+            io::Error::new(io::ErrorKind::InvalidData, "ZIP CRC mismatch"),
+            "fallback",
+        );
+        assert_ne!(known.to_string(), damage.to_string());
+        assert_eq!(
+            private_operation_error(io::Error::other("private phrase"), "fallback").to_string(),
+            "fallback"
+        );
+    }
+    #[test]
+    fn last_window_prompt_only_covers_active_writing_operations() {
+        assert!(pending_write(Kind::Extract, Status::Queued));
+        assert!(pending_write(Kind::Create, Status::Running));
+        assert!(pending_write(Kind::Repair, Status::Cancelling));
+        for k in [Kind::Search, Kind::Test, Kind::Benchmark, Kind::Checksum] {
+            assert!(!pending_write(k, Status::Running));
+        }
+        for state in [Status::Cancelled, Status::Failed, Status::Completed] {
+            assert!(!pending_write(Kind::Update, state));
+        }
+    }
 }

@@ -301,19 +301,16 @@ pub fn settings(w: &Rc<Window>, page: u32) {
         let sizes = dropdown(
             &appearance,
             tr("Размер значков", "Icon size"),
-            &["32 px", "36 px", "40 px"],
-            if initial.toolbar_icon_size <= 32 {
-                0
-            } else if initial.toolbar_icon_size >= 40 {
-                2
-            } else {
-                1
-            },
+            &["24 px", "32 px", "36 px", "40 px", "48 px"],
+            [24, 32, 36, 40, 48]
+                .iter()
+                .position(|v| *v == initial.toolbar_icon_size)
+                .unwrap_or(2) as u32,
         );
         let d = draft.clone();
         sizes.connect_selected_notify(move |s| {
             let mut p = d.borrow_mut();
-            p.toolbar_icon_size = [32, 36, 40][s.selected().min(2) as usize];
+            p.toolbar_icon_size = [24, 32, 36, 40, 48][s.selected().min(4) as usize];
             p.small = false;
         });
         let d = draft.clone();

@@ -162,12 +162,14 @@ pub struct Index {
     pub fingerprint: Option<(u64, u64, u64, i64, i64, i64, i64)>,
     pub items: Vec<Arc<Item>>,
     pub children: HashMap<String, Vec<usize>>,
+    folder_totals: HashMap<String, Option<u64>>,
     pub format: String,
     pub bytes: Option<u64>,
     pub unpacked: Option<u64>,
     pub dirs: usize,
     pub files: usize,
     pub update: bool,
+    pub writable_location: bool,
     pub methods: Vec<String>,
     pub crypt: Option<bool>,
     pub directory: bool,
@@ -332,8 +334,62 @@ impl Index {
             .push(i);
         self.items.push(Arc::new(e));
     }
+    /// Compute from member sizes in the inspected catalog, not by walking the host filesystem.
+    /// A selected directory covers its descendants once even in a recursive search result.
+    pub fn selection_bytes(&self, rows: &[Arc<Item>]) -> Option<u64> {
+        if rows.iter().all(|r| !r.folder) {
+            return rows
+                .iter()
+                .try_fold(0u64, |sum, r| sum.checked_add(r.size?));
+        }
+        if self.directory {
+            return None;
+        } // host subtrees have not been scanned
+        let folders: std::collections::HashSet<_> = rows
+            .iter()
+            .filter(|r| r.folder)
+            .map(|r| clean(&r.path))
+            .collect();
+        rows.iter().try_fold(0u64, |sum, r| {
+            let path = clean(&r.path);
+            let mut up = parent(&path);
+            while !up.is_empty() {
+                if folders.contains(up) {
+                    return Some(sum);
+                }
+                up = parent(up);
+            }
+            let size = if r.folder {
+                self.folder_totals.get(&path).copied().unwrap_or(Some(0))
+            } else {
+                r.size
+            };
+            sum.checked_add(size?)
+        })
+    }
     fn finish(&mut self) {
         let items = &self.items;
+        if !self.directory {
+            // Child keys are necessarily longer than their parents. One bottom-up
+            // pass off the GTK thread handles empty directories and missing sizes.
+            let mut dirs: Vec<_> = self.children.keys().collect();
+            dirs.sort_unstable_by_key(|dir| std::cmp::Reverse(dir.len()));
+            for dir in dirs {
+                let total = self.children[dir].iter().try_fold(0u64, |sum, &i| {
+                    let r = &items[i];
+                    let bytes = if r.folder {
+                        self.folder_totals
+                            .get(&clean(&r.path))
+                            .copied()
+                            .unwrap_or(Some(0))
+                    } else {
+                        r.size
+                    };
+                    sum.checked_add(bytes?)
+                });
+                self.folder_totals.insert(dir.clone(), total);
+            }
+        }
         for ids in self.children.values_mut() {
             ids.sort_unstable_by(|a, b| {
                 items[*b]
@@ -640,6 +696,7 @@ pub fn resolve_address(
     }
 }
 pub struct Source {
+    pub nested_name: Option<String>,
     pub file: PathBuf,
     pub label: String,
     pub depth: usize,
@@ -650,6 +707,7 @@ pub struct Source {
 impl Source {
     pub fn plain(file: PathBuf) -> Self {
         Self {
+            nested_name: None,
             label: file
                 .file_name()
                 .unwrap_or(file.as_os_str())
@@ -690,6 +748,36 @@ pub fn stamp(t: i64) -> Option<String> {
 mod tests {
     use super::*;
     use mosaic_archive::backend::{Catalog, Entry};
+    #[test]
+    fn selected_folder_size_is_recursive_without_counting_a_selected_child_twice() {
+        use mosaic_archive::backend::{Catalog, Entry};
+        let index = Index::archive(Catalog {
+            entries: [("a/b/one", Some(5)), ("a/two", Some(6)), ("z", None)]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (p, size))| Entry {
+                    id: i as u64,
+                    path: p.into(),
+                    kind: "file".into(),
+                    size,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        });
+        let picked = |p: &str| index.items.iter().find(|r| r.path == p).unwrap().clone();
+        assert_eq!(
+            index.selection_bytes(&[picked("a"), picked("a/b"), picked("a/b/one")]),
+            Some(11)
+        );
+        assert_eq!(index.selection_bytes(&[picked("a"), picked("z")]), None);
+        assert_eq!(index.selection_bytes(&[picked("a/b")]), Some(5));
+        assert_eq!(index.selection_bytes(&[]), Some(0));
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir(folder.path().join("not scanned")).unwrap();
+        let fs = Index::folder(folder.path()).unwrap();
+        assert_eq!(fs.selection_bytes(&fs.items), None);
+    }
     #[test]
     fn nonempty_directories_have_no_invented_attributes_and_keep_member_identity() {
         let entries = vec![

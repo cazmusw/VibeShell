@@ -28,13 +28,25 @@
         } ];
       };
     in {
+      # Local opt-in factory, not a distributable flake package. The caller supplies
+      # an already authorised fixed RARLAB derivation; the default evaluation stays free.
+      lib.mkDesktopWithRar = { rarPackage }:
+        assert lib.assertMsg (lib.isDerivation rarPackage) "mkDesktopWithRar requires a fixed local RAR package";
+        import ./nix/package.nix { inherit pkgs lib src system rarPackage; withFixtures = false; };
       packages.${system} = platform.packages // { default = tools; shellctl = tools; desktop-fast = desktopFast; };
       apps.${system} = {
         verify-desktop = { type = "app"; program = "${verifyDesktop}/bin/mosaic-verify-desktop"; };
         archive-manager = { type = "app"; program = "${desktopFast}/bin/mosaic-archive"; };
         verify-archive = { type = "app"; program = "${verifyArchive}/bin/mosaic-verify-archive"; };
       };
-      checks.${system} = platform.checks // { home-manager = homeConfig.activationPackage; };
+      checks.${system} = platform.checks // {
+        home-manager = homeConfig.activationPackage;
+        archive-classic = import ./nix/archive-classic-check.nix {
+          inherit pkgs src;
+          desktop = desktopFast;
+          labwc = platform.packages.labwc-headless;
+        };
+      };
       homeManagerModules.default = { config, lib, pkgs, ... }: import ./nix/home-manager.nix { inherit config lib pkgs; defaultPackage = tools; };
       devShells.${system}.default = pkgs.mkShell {
         packages = [ pkgs.rustc pkgs.cargo pkgs.rustfmt pkgs.clippy pkgs.pkg-config pkgs.wayland-utils ];

@@ -85,7 +85,7 @@ pub fn icon(id: &str, size: i32) -> gtk::DrawingArea {
                 l(&[(10., 10.), (10., 16.)]);
                 l(&[(14., 10.), (14., 16.)]);
             }
-            "find" | "advanced" => {
+            "find" | "filter" | "advanced" => {
                 ring(c, 10., 10., 6.);
                 l(&[(15., 15.), (21., 21.)]);
                 if key == "advanced" {
@@ -173,7 +173,9 @@ pub fn icon(id: &str, size: i32) -> gtk::DrawingArea {
 /// used for the extra commands users may add to the default toolbar.
 pub fn toolbar_icon(id: &str, fallback: &str, size: i32) -> gtk::Widget {
     let size = match size {
+        n if n <= 24 => 24,
         n if n <= 32 => 32,
+        n if n >= 48 => 48,
         n if n >= 40 => 40,
         _ => 36,
     };
@@ -211,8 +213,11 @@ pub fn toolbar_icon(id: &str, fallback: &str, size: i32) -> gtk::Widget {
         let scale = picture.scale_factor().max(1);
         let resource_scale = scale.min(2);
         let suffix = if resource_scale > 1 { "@2" } else { "" };
+        // The bundled 48px artwork supplies 24px at HiDPI exactly. At 1x GTK
+        // downsamples it; IconPaintable still has the requested logical size.
+        let (asset, asset_suffix) = if size == 24 { (48, "") } else { (size, suffix) };
         let uri = format!(
-            "resource:///org/mosaic/Archive/artwork/{size}x{size}{suffix}/actions/mosaic-archive-{id}.png"
+            "resource:///org/mosaic/Archive/artwork/{asset}x{asset}{asset_suffix}/actions/mosaic-archive-{id}.png"
         );
         let file = gtk::gio::File::for_uri(&uri);
         let icon = gtk::IconPaintable::for_file(&file, size, resource_scale);
@@ -233,7 +238,7 @@ mod tests {
             "add", "extract", "test", "preview", "remove", "find", "wizard", "info", "repair",
             "comment", "sfx",
         ] {
-            for size in [32, 36, 40] {
+            for size in [32, 36, 40, 48] {
                 for (scale, suffix) in [(1, ""), (2, "@2")] {
                     let path = format!(
                         "/org/mosaic/Archive/artwork/{size}x{size}{suffix}/actions/mosaic-archive-{id}.png"

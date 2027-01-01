@@ -54,20 +54,49 @@ fn base_name(p: &Path) -> String {
     }
     format!("{name}-files")
 }
+fn describe_conflict(
+    archive: &Path,
+    destination: &Path,
+    info: &security::ConflictInfo<'_>,
+) -> String {
+    fn when(value: Option<i64>) -> String {
+        value
+            .and_then(|n| glib::DateTime::from_unix_utc(n).ok())
+            .and_then(|d| d.format("%Y-%m-%d %H:%M:%S UTC").ok())
+            .map_or_else(|| t("неизвестно", "unknown").into(), |v| v.to_string())
+    }
+    let archive = std::path::absolute(archive).unwrap_or_else(|_| archive.to_owned());
+    format!(
+        "{}: {}\n{}: {}\n{}: {} B · {}: {}\n\n{}: {}\n{}: {} B · {}: {}",
+        t("Архив", "Archive"),
+        archive.display(),
+        t("Файл в архиве", "Member in archive"),
+        info.member.display(),
+        t("Размер", "Size"),
+        info.incoming_size,
+        t("Изменён", "Modified"),
+        when(info.incoming_modified),
+        t("Существующий файл", "Existing file"),
+        destination.join(info.relative).display(),
+        t("Размер", "Size"),
+        info.existing_size,
+        t("Изменён", "Modified"),
+        when(Some(info.existing_modified))
+    )
+}
 struct Ask {
-    msg: String,
+    details: String,
     reply: mpsc::SyncSender<Option<(Conflict, bool)>>,
 }
-async fn conflict_dialog(parent: &gtk::Window, name: &str) -> Option<(Conflict, bool)> {
-    let (win, root) = dialog(parent, t("Конфликт имён", "Name conflict"));
-    root.append(&note(&format!(
-        "{}: {}",
-        t(
-            "В папке назначения уже есть файл",
-            "Destination already contains this file"
-        ),
-        name
-    )));
+async fn conflict_dialog(
+    app: &gtk::Application,
+    parent: Option<&gtk::Window>,
+    details: &str,
+) -> Option<(Conflict, bool)> {
+    let (win, root) = dialog_for(Some(app), parent, t("Конфликт имён", "Name conflict"));
+    let description = note(details);
+    description.set_selectable(true);
+    root.append(&description);
     let all = gtk::CheckButton::with_label(t(
         "Применить к оставшимся конфликтам этого архива",
         "Apply to remaining conflicts in this archive",
@@ -174,6 +203,67 @@ fn directory_branch(path: PathBuf, destination: &gtk::Entry) -> gtk::Box {
     b.append(&exp);
     b
 }
+fn remember_destination(history: &mut Vec<PathBuf>, chosen: PathBuf) {
+    history.retain(|p| p != &chosen);
+    history.insert(0, chosen);
+    history.truncate(10);
+}
+fn new_directory_dialog(parent: &gtk::Window, destination: &gtk::Entry) {
+    let dir = PathBuf::from(destination.text().as_str());
+    let (window, body) = dialog(parent, t("Создать папку", "Create folder"));
+    window.set_default_size(440, 190);
+    let place = note(&dir.to_string_lossy());
+    place.set_selectable(true);
+    body.append(&place);
+    let leaf = gtk::Entry::new();
+    leaf.set_max_length(255);
+    field(&body, t("Имя новой папки", "New folder name"), &leaf);
+    let ok = footer(
+        &body,
+        &window,
+        t(
+            "ОК создаст одну новую папку. Существующая папка не изменится.",
+            "OK creates a single new folder. An existing folder will not be changed.",
+        ),
+    );
+    let weak = window.downgrade();
+    let dest = destination.downgrade();
+    ok.connect_clicked(move |button| {
+        let name = leaf.text().to_string();
+        let dir = dir.clone();
+        let weak = weak.clone();
+        let dest = dest.clone();
+        let button = button.clone();
+        button.set_sensitive(false);
+        glib::spawn_future_local(async move {
+            let result =
+                gio::spawn_blocking(move || security::create_destination_folder(&dir, &name)).await;
+            let Some(win) = weak.upgrade().filter(|w| w.is_visible()) else {
+                return;
+            };
+            match result {
+                Ok(Ok(new)) => {
+                    if let Some(d) = dest.upgrade() {
+                        d.set_text(&new.to_string_lossy());
+                    }
+                    win.close();
+                }
+                Ok(Err(e)) => {
+                    button.set_sensitive(true);
+                    notify_error(&win, &e.to_string());
+                }
+                Err(_) => {
+                    button.set_sensitive(true);
+                    notify_error(
+                        &win,
+                        t("Не удалось создать папку.", "Could not create the folder."),
+                    );
+                }
+            }
+        });
+    });
+    window.present();
+}
 impl Dialogs {
     pub fn extract_preset(
         self: &Rc<Self>,
@@ -201,8 +291,10 @@ impl Dialogs {
         let dir = archives[0].parent().unwrap_or_else(|| Path::new("."));
         let cfg = self.prefs.borrow().clone();
         dest.set_text(
-            cfg.extraction_destination
-                .as_deref()
+            (mode != "here")
+                .then_some(cfg.extraction_destination.as_ref())
+                .flatten()
+                .map(PathBuf::as_path)
                 .filter(|p| p.is_dir())
                 .unwrap_or(dir)
                 .to_str()
@@ -220,6 +312,50 @@ impl Dialogs {
         let w = win.clone();
         let d = dest.clone();
         browse.connect_clicked(move |_| browse_dir(&w, &d));
+        let history = gtk::MenuButton::builder()
+            .label(t("История", "History"))
+            .build();
+        history.set_tooltip_text(Some(t(
+            "До десяти последних назначений в этом сеансе. На диск не записываются.",
+            "Up to ten recent destinations for this session, never written to disk.",
+        )));
+        let pop = gtk::Popover::new();
+        let box_ = panel();
+        let prior = self.destination_history.borrow().clone();
+        for path in &prior {
+            let choice = action(&path.to_string_lossy());
+            let selected = path.clone();
+            let d = dest.clone();
+            let menu = pop.downgrade();
+            choice.connect_clicked(move |_| {
+                d.set_text(&selected.to_string_lossy());
+                if let Some(menu) = menu.upgrade() {
+                    menu.popdown();
+                }
+            });
+            box_.append(&choice);
+        }
+        let clear = action(t("Очистить историю сеанса", "Clear session history"));
+        box_.append(&clear);
+        let owner = Rc::downgrade(self);
+        let menu = pop.downgrade();
+        let button = history.downgrade();
+        clear.connect_clicked(move |_| {
+            if let Some(owner) = owner.upgrade() {
+                owner.destination_history.borrow_mut().clear();
+            }
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+                menu.set_child(None::<&gtk::Widget>);
+            }
+            if let Some(b) = button.upgrade() {
+                b.set_sensitive(false);
+            }
+        });
+        pop.set_child(Some(&box_));
+        history.set_popover(Some(&pop));
+        history.set_sensitive(!prior.is_empty());
+        dest_row.append(&history);
         let panes = gtk::Paned::new(gtk::Orientation::Horizontal);
         panes.set_vexpand(true);
         panes.set_position(340);
@@ -232,6 +368,20 @@ impl Dialogs {
         panes.set_start_child(Some(&left));
         let tree = panel();
         tree.append(&note(t("Диски и каталоги", "Drives and directories")));
+        let here = action(t("Папка текущего архива", "Current archive folder"));
+        let d = dest.clone();
+        let directory = dir.to_path_buf();
+        here.connect_clicked(move |_| d.set_text(&directory.to_string_lossy()));
+        tree.append(&here);
+        let create = action(t("Новая папка…", "New folder…"));
+        let d = dest.clone();
+        let form_window = win.downgrade();
+        create.connect_clicked(move |_| {
+            if let Some(p) = form_window.upgrade() {
+                new_directory_dialog(&p, &d);
+            }
+        });
+        tree.append(&create);
         tree.append(&directory_branch(PathBuf::from("/"), &dest));
         if dir.is_absolute() && dir != Path::new("/") {
             tree.append(&directory_branch(dir.to_path_buf(), &dest));
@@ -399,15 +549,14 @@ impl Dialogs {
                 // Use a single bounded GTK channel; modal conflict decisions apply to the current job only.
                 let (sender, receiver) = async_channel::bounded::<Ask>(8);
                 let owner = p.downgrade();
+                let app = s.app.clone();
 
                 glib::spawn_future_local(async move {
                     while let Ok(ask) = receiver.recv().await {
-                        let Some(w) = owner.upgrade() else {
-                            let _ = ask.reply.send(None);
-                            continue;
-                        };
-
-                        let result = conflict_dialog(&w, &ask.msg).await;
+                        // Even after the last browser window closes deliberately,
+                        // background extraction still requires a genuine conflict decision.
+                        let parent=owner.upgrade().filter(|w| w.is_visible()).or_else(||app.active_window().filter(|w| w.is_visible()));
+                        let result = conflict_dialog(&app,parent.as_ref(), &ask.details).await;
                         let _ = ask.reply.send(result);
                     }
                 });
@@ -438,6 +587,7 @@ impl Dialogs {
                     let secret = Mutex::new(sec.clone());
                     let no_secret = sec.is_none();
                     let tx = sender.clone();
+                    let reservation_dir = reservation.clone();
                     let fl = flat.is_active();
                     let pt = times.is_active();
                     let pp = perms.is_active();
@@ -448,9 +598,11 @@ impl Dialogs {
                         &label,
                         Arc::new(move |c: &Context| {
                             c.archive_path(&src);
+                            c.phase(crate::scheduler::Phase::Preparing);
                             let key = secret.lock().map_err(|_| io::Error::other("Password unavailable"))?.take();
 
                             let opt = ExtractOptions {
+                                require_new_folder: folder.is_some(),
                                 folder: folder.clone(),
                                 selected: selected.clone(),
                                 flatten: fl,
@@ -477,11 +629,11 @@ impl Dialogs {
                                 else { c.compression_sizes(None, None); }
                                 let mut checked = std::time::Instant::now();
                                 let mut remaining=None;
-                                let mut resolve=|relative:&Path| -> io::Result<Conflict> {
+                                let mut resolve=|conflict: &security::ConflictInfo<'_>| -> io::Result<Conflict> {
                                     if let Some(policy)=remaining {return Ok(policy);}
                                     let (reply, rx) = mpsc::sync_channel(1);
                                     tx.send_blocking(Ask {
-                                        msg: relative.display().to_string(),
+                                        details: describe_conflict(&src, &reservation_dir, conflict),
                                         reply,
                                     })
                                     .map_err(|_| io::Error::other("Conflict prompt unavailable"))?;
@@ -506,13 +658,15 @@ impl Dialogs {
                                     if apply {remaining=Some(policy);}
                                     Ok(policy)
                                 };
-                                let result = security::extract_with_conflicts(
+                                c.phase(crate::scheduler::Phase::Reading);
+                                let result = security::extract_reviewing_conflicts(
                                     &src,
                                     &path,
                                     o,
                                     key.as_ref().map(|p| p.as_str()),
                                     &c.cancel,
                                     &mut |p| {
+                                        if p.publishing { c.phase(crate::scheduler::Phase::Publishing); }
                                         if checked.elapsed() >= Duration::from_secs(1) {
                                             if stamp.is_some_and(|expected| source_stamp(&src).as_ref() != Some(expected)) {
                                                 total = None;
@@ -523,7 +677,7 @@ impl Dialogs {
                                         c.progress_detail(p.bytes, total, p.processed, p.current.as_deref(), p.current_bytes, p.current_total)
                                     },
                                     &mut resolve,
-                                ).map(drop);
+                                ).map(|out| c.report(&format!("{}: {} · {}: {} · {}: {}", t("Записано файлов","Files written"),out.written,t("Пропущено","Skipped"),out.skipped,t("Из записанных с переименованием","Of those written, with rename"),out.renamed)));
                                 if stamp.is_some_and(|expected| source_stamp(&src).as_ref() != Some(expected)) {
                                     c.compression_sizes(None,None);
                                 }
@@ -531,11 +685,7 @@ impl Dialogs {
                             };
 
                             let r = extract(&opt);
-                            if !no_secret && r.is_err() {
-                                Err(io::Error::other(t("Не удалось извлечь защищённый архив.", "Encrypted extraction failed.")))
-                            } else {
-                                r
-                            }
+                            if !no_secret {r.map_err(|e| private_operation_error(e,t("Не удалось извлечь защищённый архив.", "Encrypted extraction failed.")))} else {r}
                         }),
                         no_secret,
                         Some(reservation),
@@ -545,7 +695,7 @@ impl Dialogs {
                         s.opened.borrow_mut().push((id, out));
                     }
                 }
-
+                remember_destination(&mut s.destination_history.borrow_mut(),canonical_dir);
                 Ok(())
             };
 
@@ -662,6 +812,7 @@ impl Dialogs {
                                     .lock()
                                     .map_err(|_| io::Error::other("Password unavailable"))?
                                     .take();
+                                c.phase(crate::scheduler::Phase::Verifying);
                                 if let Some((cat, _)) =
                                     observed_catalog(&src, sec.as_ref().map(|v| v.as_str()), c)
                                 {
@@ -684,10 +835,13 @@ impl Dialogs {
                                         ));
                                         Ok(())
                                     }
-                                    Err(_) if sec.is_some() => Err(io::Error::other(t(
-                                        "Не удалось проверить защищённый архив.",
-                                        "Encrypted integrity test failed.",
-                                    ))),
+                                    Err(e) if sec.is_some() => Err(private_operation_error(
+                                        e,
+                                        t(
+                                            "Не удалось проверить защищённый архив.",
+                                            "Encrypted integrity test failed.",
+                                        ),
+                                    )),
                                     Err(e) => Err(e),
                                 }
                             }
@@ -741,5 +895,28 @@ mod progress_tests {
         assert_eq!(extraction_total(&c, Some(&[1, 2])), Some(12));
         assert_eq!(extraction_total(&c, Some(&[2])), Some(0));
         assert_eq!(extraction_total(&c, None), None);
+    }
+}
+
+#[cfg(test)]
+mod destinations_tests {
+    use super::*;
+    #[test]
+    fn current_session_destinations_are_unique_recent_and_bounded() {
+        let mut history = Vec::new();
+        for n in 0..15 {
+            remember_destination(&mut history, PathBuf::from(format!("/fixture/{n}")));
+        }
+        remember_destination(&mut history, PathBuf::from("/fixture/12"));
+        assert_eq!(history.len(), 10);
+        assert_eq!(history[0], Path::new("/fixture/12"));
+        assert_eq!(
+            history
+                .iter()
+                .filter(|p| *p == Path::new("/fixture/12"))
+                .count(),
+            1
+        );
+        assert!(!history.contains(&PathBuf::from("/fixture/1")));
     }
 }

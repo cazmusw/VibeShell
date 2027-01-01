@@ -5,14 +5,23 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
 };
+mod capability_matrix;
+mod edit_access;
+pub use edit_access::writable_existing_archive;
 #[path = "backend/jobs.rs"]
 mod jobs;
 mod paged;
+pub use capability_matrix::{
+    Availability, FormatOperation, format_availability, opened_availability,
+};
 pub use paged::{HeaderPage, PAGE_ROWS, PagedCatalog};
 #[path = "backend/protocol.rs"]
 mod protocol;
-pub(crate) use jobs::{Stamp, stamp, update_if_unchanged};
-pub use jobs::{create, inspect, repair_rar, sync_plan, test, update, visit, visit_with_limits};
+pub use jobs::{
+    CreateEvent, Stamp, create, create_checked, inspect, repair_rar, sync_plan, test, update,
+    update_for_snapshot, visit, visit_with_limits,
+};
+pub(crate) use jobs::{stamp, update_if_unchanged};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,19 +147,10 @@ pub enum Change {
 /// Packaged engine summary. An individual member may expose fewer fields than its container.
 pub const FORMATS_AND_LICENSES: &str = "libarchive (BSD family): ZIP, 7z, TAR+gzip/bzip2/xz/zstd/lz4; read-only RAR/RAR5, CAB, CPIO, AR/DEB, ISO, LHA, XAR and supported compressed streams. JAR/APK are ZIP containers, never installed. Official 7-Zip (LGPL and BSD components; free Nix build without unRAR): 7z solid compression, encrypted headers, ARJ/WIM reading. Python ZIP (PSF): plain ZIP member editing. ZIP AES uses libarchive and its packaged cryptographic provider. RARLAB writing is optional: an explicitly configured official CLI can write and test single RAR5 files with optional solid mode and a recovery record. No proprietary executable is bundled. Checksums are not signatures.";
 pub fn rar_writer_enabled() -> bool {
-    option_env!("MOSAIC_ARCHIVE_RAR") == Some("1") && protocol::available()
+    format_availability(Format::Rar, FormatOperation::Create) == Availability::Available
 }
 pub fn capabilities(f: Format) -> Capabilities {
-    let ready = protocol::available();
-    let seven = option_env!("MOSAIC_ARCHIVE_SEVENZIP") == Some("1");
-    Capabilities {
-        read: ready,
-        create: ready && (f != Format::Rar || rar_writer_enabled()),
-        update: ready && f == Format::Zip,
-        encrypt: ready && (f == Format::Zip || (f == Format::SevenZip && seven)),
-        encrypt_names: ready && seven && f == Format::SevenZip,
-        volumes: ready && f == Format::SevenZip,
-    }
+    capability_matrix::project(f)
 }
 pub fn supports_dictionary(f: Format, method: Option<&str>) -> bool {
     f == Format::SevenZip
@@ -159,7 +159,7 @@ pub fn supports_dictionary(f: Format, method: Option<&str>) -> bool {
         && matches!(method, None | Some("lzma1" | "lzma2"))
 }
 pub fn supports_comment(f: Format) -> bool {
-    f == Format::Zip && protocol::available()
+    format_availability(f, FormatOperation::Comment) == Availability::Available
 }
 pub fn methods(f: Format) -> Vec<&'static str> {
     match f {

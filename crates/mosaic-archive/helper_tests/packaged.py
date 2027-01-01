@@ -98,6 +98,15 @@ def rar(w,d,upstream):
             actual=hashlib.sha256(b"".join(v for k,v in frames if k=="D")).hexdigest()
             assert n==count and actual==expected
             run(w,parts,{"op":"test"});print(f"{inputs[0]}: {count} regular members, {len(parts)} volume(s); SHA-256 verified")
+            if len(parts) > 1:
+                for op in ('list', 'test', 'visit'):
+                    try:
+                        run(w, parts[:-1], {'op':op})
+                    except Exception as error:
+                        assert str(error) == 'missing-volume', (op, str(error))
+                    else:
+                        raise AssertionError(f'{op} accepted the missing final volume of {inputs[0]}')
+                print(f'{inputs[0]}: missing final volume identified before listing/testing/streaming')
 
 def bounded_index(worker,root):
     source=root/"paged-test.zip"

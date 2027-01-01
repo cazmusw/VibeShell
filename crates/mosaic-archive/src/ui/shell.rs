@@ -38,6 +38,8 @@ pub struct Window {
     pub win: gtk::ApplicationWindow,
     pub document: Rc<Tab>,
     pub toolbar: gtk::Box,
+    pub viewport: gtk::ScrolledWindow,
+    pub filter_button: gtk::Button,
     pub menu: gtk::PopoverMenuBar,
     pub address: gtk::Entry,
     pub address_icon: gtk::Image,
@@ -46,6 +48,8 @@ pub struct Window {
     pub table: Table,
     pub right: gtk::Paned,
     pub side: gtk::ScrolledWindow,
+    pub peek: gtk::MenuButton,
+    pub dir_selection: gtk::SingleSelection,
     pub dirs: gtk::ListView,
     pub dir_names: gtk::StringList,
     pub info: gtk::ScrolledWindow,
@@ -57,6 +61,7 @@ pub struct Window {
     pub updating: Cell<bool>,
     pub generation: Cell<u64>,
     pub narrow: Cell<bool>,
+    pub mutation_busy: Cell<bool>,
     toolbar_width: Cell<i32>,
     pub mode: gtk::DropDown,
 }
@@ -178,6 +183,25 @@ impl Window {
         Some(self.document.clone())
     }
     pub fn toolbar(&self) {
+        // Keep keyboard context across resizes; if a focused command moves to
+        // overflow, focus its new container rather than returning to the window.
+        let focused = gtk::prelude::GtkWindowExt::focus(&self.win);
+        let mut focus_action = None;
+        let mut was_more = false;
+        let mut child = self.toolbar.first_child();
+        while let Some(w) = child {
+            child = w.next_sibling();
+            if focused
+                .as_ref()
+                .is_some_and(|f| f == &w || f.is_ancestor(&w))
+            {
+                if let Some(b) = w.downcast_ref::<gtk::Button>() {
+                    focus_action = b.action_name();
+                }
+                was_more = w.is::<gtk::MenuButton>();
+                break;
+            }
+        }
         wipe(&self.toolbar);
         let app = self.app();
         let prefs = app.prefs.borrow();
@@ -190,6 +214,11 @@ impl Window {
             _ => 3,
         };
         for id in &prefs.toolbar {
+            // The product has no SFX writer: keep it in Formats/Tools for explanation,
+            // not as a misleading default main-window operation.
+            if id == "sfx" {
+                continue;
+            }
             if let Some(meta) = commands::meta(id) {
                 let separator = previous.filter(|last| *last != group(id)).map(|_| {
                     let sep = gtk::Separator::new(gtk::Orientation::Vertical);
@@ -207,8 +236,7 @@ impl Window {
                 body.append(&image);
                 if !prefs.icons {
                     let label = gtk::Label::new(Some(commands::title(id)));
-                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    label.set_max_width_chars(10);
+                    // Measure the full translated label; GTK must never ellipsize an action.
                     body.append(&label);
                 }
                 button.set_child(Some(&body));
@@ -229,25 +257,32 @@ impl Window {
             .build();
         more.update_property(&[gtk::accessible::Property::Label(name)]);
         self.toolbar.append(&more);
-        let budget = (self.win.width() - 12).max(0);
+        // Position the prefix inside the actual scrolling viewport, in logical pixels.
+        // The extra six pixels are the toolbar's own two 3px CSS insets.
+        let budget = (self.viewport.width().max(0) - 6).max(0);
         let spacing = self.toolbar.spacing();
-        let overflow_width = more.measure(gtk::Orientation::Horizontal, -1).1 + spacing;
+        let more_width = more.measure(gtk::Orientation::Horizontal, -1).1;
         let widths = items
             .iter()
             .map(|(_, b, sep)| {
                 b.measure(gtk::Orientation::Horizontal, -1).1
-                    + spacing
                     + sep.as_ref().map_or(0, |s| {
                         s.measure(gtk::Orientation::Horizontal, -1).1 + spacing
                     })
             })
             .collect::<Vec<_>>();
-        let needs_overflow = budget > 0 && widths.iter().sum::<i32>() > budget;
-        let available = budget - overflow_width;
-        let mut used = 0;
-        for ((id, b, sep), width) in items.into_iter().zip(widths) {
-            used += width;
-            if needs_overflow && used > available {
+        let count = super::classic::visible_prefix(&widths, spacing, more_width, budget);
+        let needs_overflow = count < items.len();
+        let mut restore_focus = None;
+        for (i, (id, b, sep)) in items.into_iter().enumerate() {
+            if focus_action.is_some() && focus_action == b.action_name() {
+                restore_focus = Some(if i < count {
+                    b.clone().upcast::<gtk::Widget>()
+                } else {
+                    more.clone().upcast::<gtk::Widget>()
+                });
+            }
+            if i >= count {
                 b.set_visible(false);
                 if let Some(sep) = sep {
                     sep.set_visible(false);
@@ -256,6 +291,15 @@ impl Window {
             }
         }
         more.set_visible(needs_overflow);
+        if let Some(target) = restore_focus {
+            target.grab_focus();
+        } else if was_more {
+            if needs_overflow {
+                more.grab_focus();
+            } else if let Some(first) = self.toolbar.first_child() {
+                first.grab_focus();
+            }
+        }
         self.menu.set_visible(true);
         drop(prefs);
         if let Some(tab) = self.current() {
@@ -271,7 +315,7 @@ impl Window {
         let p = app.prefs.borrow();
         let win = gtk::ApplicationWindow::builder()
             .application(&app.gtk)
-            .title("Mosaic Archive Manager")
+            .title(tr("Архиватор Mosaic", "Mosaic Archive Manager"))
             .default_width(1090)
             .default_height(690)
             .build();
@@ -296,6 +340,15 @@ impl Window {
         for k in ["back", "forward", "up", "select-drive"] {
             nav.append(&action_button(k, false));
         }
+        let peek = gtk::MenuButton::builder()
+            .icon_name("view-list-tree-symbolic")
+            .tooltip_text(tr("Показать дерево папок", "Show folder tree"))
+            .build();
+        peek.update_property(&[gtk::accessible::Property::Label(tr(
+            "Показать дерево папок",
+            "Show folder tree",
+        ))]);
+        nav.append(&peek);
         let address_icon = gtk::Image::from_icon_name("mosaic-files-folder");
         address_icon.set_pixel_size(16);
         nav.append(&address_icon);
@@ -331,6 +384,9 @@ impl Window {
             "Фильтр содержимого",
             "Filter archive contents",
         ))]);
+        let filter_button = action_button("filter", false);
+        filter_button.set_visible(false);
+        sb.append(&filter_button);
         sb.append(&search);
         sb.append(&action_button("advanced", false));
         location.append(&sb);
@@ -377,7 +433,23 @@ impl Window {
                 l.set_tooltip_text(Some(&s));
             }
         });
-        let dirs = gtk::ListView::new(Some(select), Some(df));
+        let dirs = gtk::ListView::new(Some(select.clone()), Some(df.clone()));
+        let peek_dirs = gtk::ListView::new(Some(select.clone()), Some(df));
+        peek_dirs.set_single_click_activate(true);
+        peek_dirs.update_property(&[gtk::accessible::Property::Label(tr(
+            "Дерево каталогов",
+            "Directory tree",
+        ))]);
+        let popup = gtk::Popover::new();
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&peek_dirs)
+            .min_content_width(185)
+            .min_content_height(120)
+            .max_content_height(340)
+            .propagate_natural_height(true)
+            .build();
+        popup.set_child(Some(&scroll));
+        peek.set_popover(Some(&popup));
         dirs.set_single_click_activate(true);
         dirs.update_property(&[gtk::accessible::Property::Label(tr(
             "Дерево каталогов",
@@ -396,7 +468,7 @@ impl Window {
         side.add_css_class("archive-side");
         left.set_start_child(Some(&side));
         left.set_end_child(Some(&right));
-        left.set_position(180);
+        left.set_position(p.tree_width);
         let table = Table::new(&p);
         right.set_start_child(Some(&table.stack));
         let details = gtk::Box::new(gtk::Orientation::Vertical, 6);
@@ -416,9 +488,6 @@ impl Window {
         status.set_visible(false);
         bottom.append(&status);
         let status_parts = std::array::from_fn(|i| {
-            if i > 0 {
-                bottom.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-            }
             let part = label("");
             part.set_hexpand(i == 0);
             part.add_css_class("archive-status-part");
@@ -451,6 +520,8 @@ impl Window {
             win,
             document: Rc::new(Tab::default()),
             toolbar,
+            viewport: sc,
+            filter_button,
             menu,
             address,
             address_icon,
@@ -460,6 +531,8 @@ impl Window {
             right,
             side,
             dirs,
+            peek,
+            dir_selection: select,
             dir_names,
             info,
             details,
@@ -471,7 +544,54 @@ impl Window {
             generation: Cell::new(0),
             narrow: Cell::new(false),
             toolbar_width: Cell::new(0),
+            mutation_busy: Cell::new(false),
             mode,
+        });
+        let weak = Rc::downgrade(&w);
+        peek_dirs.connect_activate(move |_, i| {
+            if let Some(w) = weak.upgrade()
+                && let Some(s) = w.dir_names.string(i)
+            {
+                w.peek.popdown();
+                w.go(s.into());
+                w.table.view.grab_focus();
+            }
+        });
+        let weak = Rc::downgrade(&w);
+        popup.connect_show(move |_| {
+            if let Some(w) = weak.upgrade() {
+                w.populate_tree();
+            }
+        });
+        let bypass = Rc::new(Cell::new(false));
+        let owner = Rc::downgrade(&w);
+        w.win.connect_close_request(move |_| {
+            let Some(w) = owner.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if !bypass.replace(false) && w.app().windows.borrow().len() == 1 {
+                let owner = Rc::downgrade(&w);
+                let bypass = bypass.clone();
+                if w.app().dialogs.confirm_last_window(w.base(), move || {
+                    if let Some(w) = owner.upgrade() {
+                        bypass.set(true);
+                        w.win.close();
+                    }
+                }) {
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        let weak = Rc::downgrade(&w);
+        w.win.connect_close_request(move |_| {
+            if let Some(w) = weak.upgrade()
+                && w.side.is_visible()
+                && left.position() >= 130
+            {
+                w.app().prefs.borrow_mut().tree_width = left.position().min(1200);
+            }
+            glib::Propagation::Proceed
         });
         w.toolbar();
         actions::wire(&w);
@@ -485,12 +605,19 @@ impl Window {
             if w.win.is_mapped() {
                 let small = w.win.width() < 780;
                 if w.narrow.replace(small) != small {
-                    location.set_orientation(if small {
-                        gtk::Orientation::Vertical
-                    } else {
-                        gtk::Orientation::Horizontal
+                    // Keep the address row on one line. The narrow filter still opens
+                    // from its keyboard accelerator and remains visible while in use.
+                    let editing = gtk::prelude::GtkWindowExt::focus(&w.win).is_some_and(|f| {
+                        f.eq(w.search.upcast_ref::<gtk::Widget>()) || f.is_ancestor(&w.search)
                     });
-                    location.set_spacing(if small { 4 } else { 12 });
+                    w.search
+                        .set_visible(!small || editing || !w.search.text().is_empty());
+                    w.filter_button.set_visible(small && !w.search.is_visible());
+                    if small && editing {
+                        w.search.grab_focus();
+                    }
+                    location.set_spacing(if small { 2 } else { 8 });
+                    w.compact_status();
                     w.right.set_orientation(if small {
                         gtk::Orientation::Vertical
                     } else {
@@ -502,7 +629,7 @@ impl Window {
                         (w.win.width() - 245).max(250)
                     });
                 }
-                if w.toolbar_width.replace(w.win.width()) != w.win.width() {
+                if w.toolbar_width.replace(w.viewport.width()) != w.viewport.width() {
                     w.toolbar();
                 }
             }
@@ -537,6 +664,16 @@ impl Window {
         self.message.set_text(s);
         self.message.set_visible(!s.is_empty())
     }
+    pub fn focus_filter(&self) {
+        self.filter_button.set_visible(false);
+        self.search.set_visible(true);
+        self.search.grab_focus();
+    }
+    pub fn compact_status(&self) {
+        for (i, label) in self.status_parts.iter().enumerate() {
+            label.set_visible(i < 3 || !self.narrow.get());
+        }
+    }
     pub fn file(&self) -> Option<PathBuf> {
         self.current()?
             .source
@@ -570,6 +707,12 @@ impl Window {
     }
     pub fn jobs_state(&self, jobs: &[mosaic_archive::scheduler::Job]) {
         use mosaic_archive::scheduler::{Kind, Status};
+        let busy = self
+            .file()
+            .is_some_and(|path| actions::write_in_flight(&path, jobs));
+        if self.mutation_busy.replace(busy) != busy {
+            self.summary();
+        }
         let active = jobs
             .iter()
             .filter(|j| j.status.active())

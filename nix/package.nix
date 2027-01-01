@@ -1,5 +1,6 @@
 { pkgs, lib, src, system, withFixtures ? true, rarPackage ? null }:
 let
+  archiveLib = import ./archive-library.nix { inherit pkgs; };
   nixosEditor = import ./nixos-editor.nix { inherit pkgs; };
 in pkgs.rustPlatform.buildRustPackage {
   pname = "mosaic-shell-tools";
@@ -9,6 +10,10 @@ in pkgs.rustPlatform.buildRustPackage {
     inherit src;
     filter = path: _: !(lib.hasInfix "/tests/platform" path || lib.hasSuffix "/nix/platform-checks.nix" path);
   };
+  # A PATH command or a derivation without the fixed executable cannot enable RAR.
+  preBuild = lib.optionalString (rarPackage != null) ''
+    test -x ${rarPackage}/bin/rar || { echo "Missing fixed RARLAB executable" >&2; exit 1; }
+  '';
   cargoLock.lockFile = ../Cargo.lock;
   nativeBuildInputs = [ pkgs.rustfmt pkgs.clippy pkgs.pkg-config ];
   nativeCheckInputs = [ pkgs.python3 pkgs.util-linux pkgs.gitMinimal ];
@@ -27,7 +32,7 @@ in pkgs.rustPlatform.buildRustPackage {
   MOSAIC_WLR_RANDR = "${pkgs.wlr-randr}/bin/wlr-randr";
   MOSAIC_WORKSHOP_BROWSER = "${import ./workshop-browser.nix { inherit pkgs; }}/bin/mosaic-workshop-browser";
   MOSAIC_WALLPAPER_LIVE = "${import ./wallpaper-live.nix { inherit pkgs; }}/bin/mosaic-wallpaper-live";
-  MOSAIC_ARCHIVE_COMPONENTS = "libarchive ${(import ./archive-library.nix { inherit pkgs; }).version} (BSD); 7-Zip ${pkgs._7zz.version} (LGPL/BSD, free build); Python ${pkgs.python3.version} (PSF); Poppler ${pkgs.poppler-utils.version} (GPL); Info-ZIP ${pkgs.zip.version} (Info-ZIP); Bubblewrap ${pkgs.bubblewrap.version} (LGPL); BLAKE3 ${pkgs.b3sum.version} (CC0/Apache-2.0)";
+  MOSAIC_ARCHIVE_COMPONENTS = "libarchive ${archiveLib.version} (BSD); 7-Zip ${pkgs._7zz.version} (LGPL/BSD, free build); Python ${pkgs.python3.version} (PSF); Poppler ${pkgs.poppler-utils.version} (GPL); Info-ZIP ${pkgs.zip.version} (Info-ZIP); Bubblewrap ${pkgs.bubblewrap.version} (LGPL); BLAKE3 ${pkgs.b3sum.version} (CC0/Apache-2.0)";
   MOSAIC_ARCHIVE_RAR = if rarPackage == null then "0" else "1";
   MOSAIC_ARCHIVE_SEVENZIP = "1";
   MOSAIC_ARCHIVE_SCHEMA_DIR = pkgs.runCommand "mosaic-archive-schemas" {} ''
@@ -93,6 +98,7 @@ in pkgs.rustPlatform.buildRustPackage {
     test -x $out/bin/mosaic-share-picker
   '';
   postCheck = ''
+    MOSAIC_LIBARCHIVE=${lib.getLib archiveLib}/lib/libarchive.so.13 python3 -B crates/mosaic-archive/helper_tests/operation_matrix.py
     python3 tests/architecture.py
     python3 tests/desktop_boundaries.py
     python3 tests/session_entry.py

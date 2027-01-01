@@ -143,10 +143,10 @@ pub const COMMANDS: &[Command] = &[
         "folder-download-symbolic",
         "",
     ),
-    ("test", "Проверить", "Test", "emblem-ok-symbolic", ""),
+    ("test", "Тест", "Test", "emblem-ok-symbolic", ""),
     (
         "preview",
-        "Просмотреть",
+        "Просмотр",
         "View",
         "document-preview-symbolic",
         "F3",
@@ -438,16 +438,16 @@ pub fn menu() -> gtk::gio::Menu {
     let menu = gtk::gio::Menu::new();
     for (ru, en, sections) in [
         (
-            "Файл",
-            "File",
+            "_Файл",
+            "_File",
             &[
                 "open open-folder select-drive close recent create unlock",
                 "exit",
             ][..],
         ),
         (
-            "Команды",
-            "Commands",
+            "_Команды",
+            "_Commands",
             &[
                 "add extract test preview remove rename find select-all invert-selection",
                 "mkdir open-default copy-member drag-copy sync paged refresh",
@@ -456,8 +456,8 @@ pub fn menu() -> gtk::gio::Menu {
             ][..],
         ),
         (
-            "Инструменты",
-            "Tools",
+            "_Инструменты",
+            "_Tools",
             &[
                 "wizard info convert repair benchmark comment sfx",
                 "batch batch-extract compare checksum",
@@ -465,19 +465,19 @@ pub fn menu() -> gtk::gio::Menu {
             ][..],
         ),
         (
-            "Избранное",
-            "Favorites",
+            "И_збранное",
+            "F_avorites",
             &["bookmark favorites saved-locations"][..],
         ),
         (
-            "Настройки",
-            "Options",
+            "_Настройки",
+            "_Options",
             &[
                 "settings themes toolbar-options file-list-options associations",
                 "profiles interface tree details",
             ][..],
         ),
-        ("Справка", "Help", &["help shortcuts formats about"][..]),
+        ("_Справка", "_Help", &["help shortcuts formats about"][..]),
     ] {
         let sub = gtk::gio::Menu::new();
         for group in sections {

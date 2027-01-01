@@ -46,6 +46,7 @@ pub struct Prefs {
     pub column_order: Vec<String>,
     pub mode: u32,
     pub tree: bool,
+    pub tree_width: i32,
     pub details: bool,
     pub restore: bool,
     pub recent_on: bool,
@@ -77,6 +78,7 @@ impl Default for Prefs {
             column_order: Vec::new(),
             mode: 0,
             tree: false,
+            tree_width: 180,
             details: false,
             restore: false,
             recent_on: false,
@@ -106,11 +108,14 @@ impl Prefs {
             32
         } else {
             match self.toolbar_icon_size {
+                n if n <= 27 => 24,
                 n if n <= 34 => 32,
+                n if n >= 45 => 48,
                 n if n >= 38 => 40,
                 _ => 36,
             }
         };
+        self.tree_width = self.tree_width.clamp(130, 1200);
         if self.toolbar
             == [
                 "add", "extract", "test", "preview", "remove", "find", "wizard", "info", "convert",

@@ -1,5 +1,6 @@
 mod actions;
 mod browser;
+mod classic;
 mod commands;
 mod customize;
 mod data;

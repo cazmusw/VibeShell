@@ -1,5 +1,6 @@
 """Real synthetic ZIP smoke: python3 tests/platform/archive_window_smoke.py OUT_DIR BINARY en|ru [light|dark|system|files].
-Set MOSAIC_TEST_ARCHIVE_SCALE=2 to use a real HiDPI headless output.
+Set MOSAIC_TEST_ARCHIVE_SCALE to 1, 1.25, 1.5 or 2 for a real scaled headless output.
+MOSAIC_TEST_ARCHIVE_SIZE accepts the requested 900x600, 1128x749, 1366x768 and 1920x1080.
 Set MOSAIC_TEST_ARCHIVE_ENGINE=1 on the English fixture to edit a synthetic
 ZIP comment and exercise Fresh extraction with actual file contents.
 Uses private HOME/XDG, Wayland Labwc, D-Bus, registryd, PID/network namespaces and
@@ -15,7 +16,11 @@ root = Path(tempfile.mkdtemp(prefix='mosaic-archive-smoke-' + locale + '-', dir=
 base = Path('/run/current-system/sw/bin')
 for d in ['home', 'runtime', 'config', 'cache', 'share', 'state', 'empty', 'labwc']:
     (root / d).mkdir(mode=448)
-(root / 'labwc/rc.xml').write_text('<labwc_config><windowRules><windowRule identifier="org.mosaic.Archive"><action name="ResizeTo" width="' + ('1050' if locale == 'ru' else '640') + '" height="600"/></windowRule></windowRules></labwc_config>')
+# Geometry is requested from the real compositor, not GTK environment scaling.
+size=os.environ.get('MOSAIC_TEST_ARCHIVE_SIZE','1050x600' if locale=='ru' else '640x600')
+assert size in {'640x600','1050x600','900x600','1128x749','1366x768','1920x1080'}
+width,height=map(int,size.split('x'))
+(root / 'labwc/rc.xml').write_text(f'<labwc_config><windowRules><windowRule identifier="org.mosaic.Archive"><action name="ResizeTo" width="{width}" height="{height}"/></windowRule></windowRules></labwc_config>')
 if len(sys.argv)>5:
     cfg=root/'labwc/rc.xml'
     cfg.write_text(cfg.read_text().replace('</windowRules>','<windowRule title="File transfer"><action name="MoveTo" x="45" y="45"/><action name="ResizeTo" width="370" height="205"/></windowRule><windowRule identifier="org.mosaic.TransferReceiver"><action name="MoveTo" x="920" y="365"/><action name="ToggleAlwaysOnTop"/></windowRule></windowRules>'))
@@ -33,7 +38,7 @@ archive_cfg=root/'config/mosaic-archive/interface.json'
 archive_cfg.parent.mkdir()
 archive_cfg.write_text(json.dumps({'theme':theme,'show_single_tab':False}))
 scale=os.environ.get('MOSAIC_TEST_ARCHIVE_SCALE','1')
-assert scale in {'1','2'}
+assert scale in {'1','1.25','1.5','2'}
 procs = []
 logs = []
 
@@ -83,6 +88,13 @@ with zipfile.ZipFile(backup,'w',compression=zipfile.ZIP_DEFLATED) as z:
 original=backup.read_bytes()
 def action(path,method,name, *tail):
     return call([base/'gdbus','call','--session','--dest','org.mosaic.Archive','--object-path',path,'--method','org.gtk.Actions.'+method,name,*tail])
+def window_actions():
+    import xml.etree.ElementTree as ET
+    parent='/org/mosaic/Archive/window'
+    result=call([base/'gdbus','introspect','--session','--dest','org.mosaic.Archive','--object-path',parent,'--xml'])
+    assert result.returncode==0,result.stderr
+    return {f"{parent}/{node.attrib['name']}" for node in ET.fromstring(result.stdout).findall('node')
+            if node.attrib.get('name','').isdecimal()}
 def enabled(name):
     p=action(path,'Describe',name)
     return p.returncode==0 and '(true,' in p.stdout
@@ -104,11 +116,12 @@ try:
     launch([registry],'registry')
     launch([base/'labwc','-C',root/'labwc'],'labwc')
     wait(lambda:(root/'runtime/wayland-0').is_socket())
-    if scale=='2':
+    if scale!='1' or 'MOSAIC_TEST_ARCHIVE_SIZE' in os.environ:
         randr=lookup_tool('wlr-randr','*-wlr-randr-*/bin/wlr-randr')
-        result=call([randr,'--output','HEADLESS-1','--custom-mode','2560x1440@60Hz','--scale','2'])
+        result=call([randr,'--output','HEADLESS-1','--custom-mode',f'{round(max(1280,width+80)*float(scale))}x{round(max(800,height+80)*float(scale))}@60Hz','--scale',scale])
         assert result.returncode==0,result.stderr
-        assert 'Scale: 2' in call([randr]).stdout
+        measured_scale=re.search(r'Scale:\s*([0-9.]+)',call([randr]).stdout)
+        assert measured_scale and abs(float(measured_scale[1])-float(scale))<0.001
     launch([*sandbox,bin,'--',backup],'archive')
     path='/org/mosaic/Archive/window/1'
     wait(lambda:enabled('extract'));wait(atspi_owner);owner=atspi_owner()
@@ -229,8 +242,41 @@ try:
             assert dominant_surface==tuple(bytes.fromhex(colors['canvas'])), dominant_surface
     if theme=='files_dark':
         verify_files_dark('initial-files-dark')
-    assert find('Fixture archive.zip — Mosaic Archive Manager',23), 'incorrect native title'
-    assert find('CRC32') and find(search), 'missing default CRC32 or real filter'
+    frame=find(local('Fixture archive.zip — Mosaic Archive Manager','Fixture archive.zip — Архиватор Mosaic'),23)
+    assert frame, 'incorrect native title'
+    frame_extents=atspi(owner,frame[0][0][1],'org.a11y.atspi.Component.GetExtents','1')
+    assert frame_extents.returncode==0,frame_extents.stderr
+    # Preserve the measured client area separately from the compositor request;
+    # neither measures reference WinRAR or a physical screen.
+    measured=ast.literal_eval(frame_extents.stdout)[0]
+    assert measured[2]>0 and measured[3]>0,measured
+    print('GTK native frame extent:',measured,'requested:',size,'scale:',scale,flush=True)
+    # Measure accessible buttons and their text in the actual GTK tree, not
+    # CSS constants or a reimplemented layout. GtkMenuButton uses a child
+    # toggle; only actual visible toolbar command buttons enter this check.
+    controls=nodes()
+    by_id={e[0][1]:e for e in controls}
+    toolbar_names={local(en,ru) for en,ru in [('Add','Добавить'),('Extract To','Извлечь'),
+        ('Test','Тест'),('View','Просмотр'),('Delete','Удалить'),('Find','Найти')]}
+    buttons=[e for e in controls if e[7]==43 and e[6] in toolbar_names]
+    assert buttons,'no native toolbar buttons found'
+    def extents(node):
+        p=atspi(owner,node[0][1],'org.a11y.atspi.Component.GetExtents','1')
+        assert p.returncode==0,p.stderr
+        return ast.literal_eval(p.stdout)[0]
+    for button in buttons:
+        box=extents(button)
+        assert box[2]>0 and box[3]>0,(button[6],box)
+        labels=[e for e in controls if e[7]==29 and e[6]==button[6] and child_of(e,button[0][1],by_id)]
+        for label in labels:
+            rect=extents(label)
+            assert rect[0]>=box[0]-1 and rect[0]+rect[2]<=box[0]+box[2]+1, (button[6],box,rect)
+    print('GTK measured toolbar buttons:',[(e[6],extents(e)[2]) for e in buttons],flush=True)
+    assert find('CRC32'), 'missing default CRC32'
+    if not find(search):
+        invoke('filter')
+        wait(lambda:find(search))
+        keys('-k','Escape')
     with zipfile.ZipFile(backup) as z:
         crc=f"{z.getinfo('Root notes.txt').CRC:08X}"
     assert crc in row('Root notes.txt')[6], 'CRC32 cell does not match ZIP member'
@@ -277,7 +323,7 @@ try:
         # Apply toolbar size/order and visibility and then restore defaults so
         # subsequent checks still use the user's original control layout.
         invoke('settings');wait(lambda:modal(settings_title))
-        choose_dropdown('36 px','40 px',2,'Icon size')
+        choose_dropdown('36 px','40 px',3,'Icon size')
         action_on(wait(lambda:next(iter(find('Later',43)),None)))
         action_on(wait(lambda:next(iter(find('OK',43)),None)))
         wait(lambda:closed(settings_title))
@@ -291,7 +337,7 @@ try:
         assert 'add' not in json.loads(archive_cfg.read_text())['toolbar']
         assert not find('Add',43), 'hidden toolbar command still visible'
         invoke('settings');wait(lambda:modal(settings_title))
-        choose_dropdown('40 px','36 px',1,'Icon size')
+        choose_dropdown('40 px','36 px',2,'Icon size')
         action_on(wait(lambda:next(iter(find('Reset',43)),None)))
         action_on(wait(lambda:next(iter(find('OK',43)),None)))
         wait(lambda:closed(settings_title))
@@ -317,7 +363,13 @@ try:
     invoke('select-all');wait(lambda:selected(4))
     invoke('invert-selection');wait(lambda:selected(0))
     assert find(local('Files: 5 · Folders: 2','Файлы: 5 · Папки: 2'))
-    assert any(e[6].startswith(local('Ratio: ','Сжатие: ')) and '%' in e[6] for e in nodes())
+    # The ZIP fixture is larger than its payload; do not mistake overhead for savings.
+    with zipfile.ZipFile(backup) as z:
+        payload = sum(i.file_size for i in z.infolist())
+    assert len(original) > payload
+    if width >= 780:  # wide, savings cell shown (otherwise available in tooltip)
+        assert any(e[6].startswith(local('Size increased by ','Размер вырос на ')) for e in nodes())
+    assert not any(e[6].startswith(local('Ratio: ','Сжатие: ')) for e in nodes())
     # Independently toggle optional panes, then return to the default table.
     invoke('details');invoke('tree')
     wait(lambda:row('Root notes.txt'))
@@ -368,15 +420,19 @@ try:
     other=root/'Another.zip'
     with zipfile.ZipFile(other,'w') as z:z.writestr('other.txt','synthetic')
     v=call([*sandbox,bin,'--',other]);assert v.returncode==0
-    wait(lambda:find('Another.zip — Mosaic Archive Manager',23))
+    wait(lambda:find(local('Another.zip — Mosaic Archive Manager','Another.zip — Архиватор Mosaic'),23))
     assert row('other.txt') and not close_buttons()
     keys('-M','ctrl','-k','w','-m','ctrl')
-    wait(lambda:not find('Another.zip — Mosaic Archive Manager',23) and address()==root_address)
+    wait(lambda:not find(local('Another.zip — Mosaic Archive Manager','Another.zip — Архиватор Mosaic'),23) and address()==root_address)
     status=action('/org/mosaic/Archive','Describe','archive-jobs')
     assert status.returncode==0 and 'version' in status.stdout and str(backup) not in status.stdout
     sample=call([base/'grim','-o','HEADLESS-1',root/'window.png'])
     assert sample.returncode==0 and (root/'window.png').stat().st_size>5000
     bad=call([*sandbox,bin,'--unsupported']);assert bad.returncode!=0
+    from archive_dialog_check import check as check_dialogs
+    check_dialogs(root=root,binary=bin,sandbox=sandbox,call=call,wait=wait,modal=modal,closed=closed,
+                  nodes=nodes,child_of=child_of,action_on=action_on,keys=keys,atspi=atspi,owner=owner,
+                  local=local,read_text=read_text,choose_dropdown=choose_dropdown)
     # Trigger both Files integrations on explicit targets. Inspect the actual modal result,
     # not cached text from the underlying archive window, then dismiss the modal first.
     target=root/'CLI target.zip'
@@ -406,8 +462,12 @@ try:
         target=root/'Comment fixture.zip'
         with zipfile.ZipFile(target,'w') as z:
             z.writestr('kept.txt','fixture content');z.comment=b'old comment'
-        v=call([*sandbox,bin,'--',target]);assert v.returncode==0
-        wait(lambda:place(str(target)+'!/','kept.txt') and enabled('comment'))
+        previous=window_actions()
+        v=call([*sandbox,bin,'--new-window','--',target]);assert v.returncode==0
+        # The D-Bus action must belong to this exact synthetic document;
+        # taking the first window would edit and verify different ZIPs.
+        path=wait(lambda:next(iter(ids)) if len(ids:=window_actions()-previous)==1 else None)
+        wait(lambda:row('kept.txt') and enabled('comment'))
         invoke('comment')
         wait(lambda:modal('Archive comment') and path_has('Archive comment',target))
         wait(lambda:text_of('Operation result')=='old comment')
@@ -433,7 +493,7 @@ try:
                 z.writestr(zipfile.ZipInfo(name,date_time=(2025,1,1,12,0,0)),value)
         dest=root/'destination';dest.mkdir()
         for name,value,date in [('old.txt','old destination',946684800),('newer.txt','newer destination',1893456000)]:
-            path=dest/name;path.write_text(value);os.utime(path,(date,date))
+            item=dest/name;item.write_text(value);os.utime(item,(date,date))
         v=call([*sandbox,bin,'--extract-here','--',target]);assert v.returncode==0
         wait(lambda:modal('Extraction path and options'))
         e=next((e for e in find('Destination directory') if 'org.a11y.atspi.EditableText' in e[5]),None)
@@ -449,6 +509,44 @@ try:
         print('PASS GUI Fresh only existing older file updated; newer and absent preserved')
         assert backup.read_bytes()==original
 
+    # Real byte-for-byte regression for the five-byte, 375-byte-container report.
+    # Open a separate GUI window, do not add a fixture endpoint to the product.
+    growth=root/'Growth.zip'
+    with zipfile.ZipFile(growth,'w',compression=zipfile.ZIP_STORED) as z:
+        z.writestr('x','12345')
+    with zipfile.ZipFile(growth,'a') as z:
+        z.comment=b'p'*(375-growth.stat().st_size)
+    assert growth.stat().st_size==375
+    grow_original=growth.read_bytes()
+    opened=call([*sandbox,bin,'--',growth]);assert opened.returncode==0,opened.stderr
+    wait(lambda:find(local('Growth.zip — Mosaic Archive Manager','Growth.zip — Архиватор Mosaic'),23))
+    if width < 780:
+        # Full size details are available in the inspector even on a narrow window.
+        keys('-k','F8')
+    expected=local('Size increased by 370 bytes · 75×','Размер вырос на 370 Б · в 75 раз')
+    wait(lambda:find(expected))
+    print('PASS 5-byte payload, 375-byte container:',expected,flush=True)
+    if width < 780:
+        # Keep the whole-container figure available even while one member is selected.
+        item=row('x')
+        assert item
+        pick=atspi(owner,item[2][1],'org.a11y.atspi.Selection.SelectChild',str(item[3]))
+        assert pick.returncode==0 and 'true' in pick.stdout
+        wait(lambda:find(local('Member details','Сведения об элементе')) and find(expected))
+    assert growth.read_bytes()==grow_original
+    # A mode-0444 regular file within a writable directory remains readable
+    # but must not advertise any in-place write. No operation on it is attempted.
+    protected=root/'Read-only.zip'
+    with zipfile.ZipFile(protected,'w') as z: z.writestr('readonly-file','contents')
+    protection_bytes=protected.read_bytes()
+    protected.chmod(0o444)
+    before=window_actions()
+    opened=call([*sandbox,bin,'--new-window','--',protected]);assert opened.returncode==0,opened.stderr
+    path=wait(lambda:next(iter(ids)) if len(ids:=window_actions()-before)==1 else None)
+    wait(lambda:enabled('test') and enabled('extract'))
+    assert not any(enabled(op) for op in ('comment','add','mkdir','paste','sync','remove','rename'))
+    assert protected.read_bytes()==protection_bytes and (protected.stat().st_mode & 0o777)==0o444
+    print('PASS readable mode-0444 archive has no in-place write commands',flush=True)
     assert backup.read_bytes()==original
     config=root/'config/mosaic-archive/interface.json'
     if config.exists():

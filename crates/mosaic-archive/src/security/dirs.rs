@@ -13,6 +13,8 @@ pub(super) struct Child {
     pub id: (u64, u64),
     pub directory: bool,
     pub mtime: i64,
+    pub mtime_nsec: i64,
+    pub size: u64,
 }
 impl Dir {
     pub fn host(path: &Path) -> io::Result<Self> {
@@ -105,6 +107,8 @@ impl Dir {
             id: (m.dev(), m.ino()),
             directory: m.is_dir(),
             mtime: m.mtime(),
+            mtime_nsec: m.mtime_nsec(),
+            size: m.len(),
         }))
     }
     pub fn put(

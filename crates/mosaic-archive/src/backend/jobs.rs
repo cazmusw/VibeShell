@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use std::{
     fs,
     io::{Read, Write},
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     sync::atomic::Ordering,
 };
 use tempfile::NamedTempFile;
@@ -31,6 +31,7 @@ pub fn inspect(path: &Path, password: Option<&str>, cancel: &AtomicBool) -> io::
     };
     let mut bytes = 0usize;
     let mut meta = false;
+    let mut worker_editable = false;
     protocol::call(
         &paths,
         None,
@@ -64,6 +65,7 @@ pub fn inspect(path: &Path, password: Option<&str>, cancel: &AtomicBool) -> io::
                         .ok_or_else(|| error("No archive format"))?
                         .into();
                     c.filters = serde_json::from_value(x["filters"].clone())?;
+                    worker_editable = x["editable"].as_bool() == Some(true);
                     meta = true;
                 }
                 _ => return Err(error("Unexpected archive response")),
@@ -82,7 +84,9 @@ pub fn inspect(path: &Path, password: Option<&str>, cancel: &AtomicBool) -> io::
     let zip = c.format.starts_with("ZIP");
     c.capabilities = Capabilities {
         read: true,
-        update: zip
+        update: worker_editable
+            && writable_existing_archive(path)
+            && zip
             && paths.len() == 1
             && c.entries.iter().all(|e| {
                 e.encrypted != Some(true)
@@ -245,6 +249,36 @@ pub fn create(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> io::Result<()> {
+    create_checked(
+        sources,
+        target,
+        options,
+        password,
+        cancel,
+        false,
+        &mut |event| {
+            if let CreateEvent::Bytes(n) = event {
+                progress(n);
+            }
+        },
+    )
+}
+pub enum CreateEvent {
+    Writing,
+    Bytes(u64),
+    Verifying,
+    Publishing,
+}
+/// Verification (when requested) sees the complete private file *before* publication.
+pub fn create_checked(
+    sources: &[PathBuf],
+    target: &Path,
+    options: &CreateOptions,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+    verify: bool,
+    event: &mut dyn FnMut(CreateEvent),
+) -> io::Result<()> {
     if sources.is_empty() {
         return Err(invalid("No source files"));
     }
@@ -253,7 +287,17 @@ pub fn create(
     }
     let dir = parent(target)?;
     overlap(sources, &dir)?;
-    let mut tmp = stage(&dir)?;
+    let private = if verify {
+        Some(
+            tempfile::Builder::new()
+                .prefix(".mosaic-check-")
+                .permissions(fs::Permissions::from_mode(0o700))
+                .tempdir_in(&dir)?,
+        )
+    } else {
+        None
+    };
+    let mut tmp = stage(private.as_ref().map_or(dir.as_path(), |d| d.path()))?;
     let names = sources
         .iter()
         .map(|p| basename(p))
@@ -269,20 +313,86 @@ pub fn create(
             "7z volumes require a .7z target and at least 1 KiB",
         ));
     }
+    event(CreateEvent::Writing);
     protocol::call(
         sources,
         Some(tmp.path()),
         json!({"op":"create","inputs":sources.len(),"names":names,"options":options,"password":password}),
         cancel,
         None,
-        |t, b| progress_tag(t, b, progress),
+        |t, b| progress_tag(t, b, &mut |n| event(CreateEvent::Bytes(n))),
     )?;
     tmp.as_file().sync_all()?;
     ensure_active(cancel)?;
     if let Some(volume) = options.volume_bytes {
-        return publish_volumes(&mut tmp, target, volume, cancel);
+        return publish_volumes(&mut tmp, target, volume, cancel, |first| {
+            if verify {
+                event(CreateEvent::Verifying);
+                test(first, password, cancel)?;
+            }
+            event(CreateEvent::Publishing);
+            Ok(())
+        });
     }
+    if verify {
+        event(CreateEvent::Verifying);
+    }
+    check_and_publish(
+        tmp,
+        target,
+        cancel,
+        |path| {
+            if verify {
+                test(path, password, cancel).map(drop)
+            } else {
+                Ok(())
+            }
+        },
+        || event(CreateEvent::Publishing),
+    )
+}
+fn check_and_publish(
+    tmp: NamedTempFile,
+    target: &Path,
+    cancel: &AtomicBool,
+    check: impl FnOnce(&Path) -> io::Result<()>,
+    publishing: impl FnOnce(),
+) -> io::Result<()> {
+    ensure_active(cancel)?;
+    check(tmp.path())?;
+    ensure_active(cancel)?;
+    publishing();
     tmp.persist_noclobber(target).map_err(|e| e.error)?;
+    Ok(())
+}
+fn verify_visible_parts(dir: &Path, prefix: &str, ours: &[(PathBuf, u64, u64)]) -> io::Result<()> {
+    let mut expected = ours
+        .iter()
+        .map(|(p, d, i)| (p.as_path(), (*d, *i)))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    for row in fs::read_dir(dir)? {
+        let row = row?;
+        let name = row.file_name();
+        let matches = name
+            .to_str()
+            .and_then(|n| n.strip_prefix(prefix))
+            .is_some_and(|s| s.len() == 3 && s.bytes().all(|c| c.is_ascii_digit()));
+        if matches {
+            let path = row.path();
+            // Reject unknown entries without following them. Existing foreign
+            // parts must never enter or be cleaned up with this publication.
+            let Some(wanted) = expected.remove(path.as_path()) else {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            };
+            let m = fs::symlink_metadata(&path)?;
+            if !m.is_file() || (m.dev(), m.ino()) != wanted {
+                return Err(error("Volume set changed during publication"));
+            }
+        }
+    }
+    if !expected.is_empty() {
+        return Err(error("A published volume is no longer present"));
+    }
     Ok(())
 }
 fn publish_volumes(
@@ -290,6 +400,7 @@ fn publish_volumes(
     target: &Path,
     volume: u64,
     cancel: &AtomicBool,
+    before_publish: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let size = tmp.as_file().metadata()?.len();
     let count = size.div_ceil(volume);
@@ -300,17 +411,11 @@ fn publish_volumes(
     let name = basename(target)?;
     // An orphaned extra .00N would otherwise be mistaken for part of the new set.
     let prefix = format!("{name}.");
-    for row in fs::read_dir(&dir)? {
-        let row = row?;
-        let file = row.file_name();
-        if file
-            .to_str()
-            .and_then(|n| n.strip_prefix(&prefix))
-            .is_some_and(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return Err(io::Error::from(io::ErrorKind::AlreadyExists));
-        }
-    }
+    verify_visible_parts(&dir, &prefix, &[])?;
+    let private = tempfile::Builder::new()
+        .prefix(".mosaic-volumes-")
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir_in(&dir)?;
     let mut staged = Vec::new();
     let mut src = tmp.reopen()?;
     for n in 1..=count {
@@ -318,7 +423,13 @@ fn publish_volumes(
         if dst.try_exists()? {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let mut part = stage(&dir)?;
+        let part_path = private.path().join(format!("{name}.{n:03}"));
+        let mut part = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&part_path)?;
+        // The published link retains this file mode, independently of umask.
+        part.set_permissions(fs::Permissions::from_mode(0o600))?;
         let mut left = volume.min(size - (n - 1) * volume);
         let mut buf = [0u8; 65536];
         while left > 0 {
@@ -328,27 +439,39 @@ fn publish_volumes(
             part.write_all(&buf[..take])?;
             left -= take as u64;
         }
-        part.as_file().sync_all()?;
-        staged.push((dst, part));
+        part.sync_all()?;
+        let m = part.metadata()?;
+        staged.push((dst, part_path, m.dev(), m.ino()));
     }
+    ensure_active(cancel)?;
+    before_publish(&staged[0].1)?;
+    ensure_active(cancel)?;
     // Publish entry volume .001 last. Never replace existing paths. Only remove verified own
     // hard links on a failed publication; the original single-file stage is never exposed.
     let mut linked: Vec<(PathBuf, u64, u64)> = Vec::new();
-    for (dst, file) in staged.iter().rev() {
-        let m = file.as_file().metadata()?;
-        if let Err(e) = ensure_active(cancel).and_then(|()| fs::hard_link(file.path(), dst)) {
-            for (p, d, i) in linked {
-                if fs::symlink_metadata(&p).is_ok_and(|m| m.dev() == d && m.ino() == i) {
-                    let _ = fs::remove_file(p);
-                }
+    let publication = (|| {
+        for (index, (dst, file, dev, ino)) in staged.iter().enumerate().rev() {
+            ensure_active(cancel)?;
+            if index == 0 {
+                verify_visible_parts(&dir, &prefix, &linked)?;
             }
-            return Err(e);
+            fs::hard_link(file, dst)?;
+            linked.push((dst.clone(), *dev, *ino));
         }
-        linked.push((dst.clone(), m.dev(), m.ino()));
+        verify_visible_parts(&dir, &prefix, &linked)
+    })();
+    if let Err(failure) = publication {
+        for (p, dev, ino) in linked.into_iter().rev() {
+            // Remove .001 first if it was exposed; retain every unrecognised replacement.
+            if fs::symlink_metadata(&p).is_ok_and(|m| (m.dev(), m.ino()) == (dev, ino)) {
+                fs::remove_file(p)?;
+            }
+        }
+        return Err(failure);
     }
     Ok(())
 }
-pub(crate) type Stamp = (u64, u64, u64, i64, i64, i64, i64);
+pub type Stamp = (u64, u64, u64, i64, i64, i64, i64);
 pub(crate) fn stamp(p: &Path) -> io::Result<Stamp> {
     let m = fs::symlink_metadata(p)?;
     if !m.is_file() {
@@ -373,6 +496,17 @@ pub fn update(
 ) -> io::Result<()> {
     update_if_unchanged(path, change, password, cancel, progress, None)
 }
+/// Apply member IDs only to the same file revision the caller actually inspected.
+pub fn update_for_snapshot(
+    path: &Path,
+    change: &Change,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64),
+    expected: Stamp,
+) -> io::Result<()> {
+    update_if_unchanged(path, change, password, cancel, progress, Some(expected))
+}
 pub(crate) fn update_if_unchanged(
     path: &Path,
     change: &Change,
@@ -381,7 +515,8 @@ pub(crate) fn update_if_unchanged(
     progress: &mut dyn FnMut(u64),
     expected: Option<Stamp>,
 ) -> io::Result<()> {
-    let before = stamp(path)?;
+    let existing = super::edit_access::Existing::inspect(path)?;
+    let before = existing.stamp;
     if expected.is_some_and(|s| s != before) {
         return Err(error("Archive changed before update"));
     }
@@ -422,11 +557,7 @@ pub(crate) fn update_if_unchanged(
     )?;
     tmp.as_file().sync_all()?;
     ensure_active(cancel)?;
-    if stamp(path)? != before {
-        return Err(error("Archive changed during update"));
-    }
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    existing.publish(path, tmp)
 }
 
 /// RARLAB repairs into a new private copy; never overwrite a recovered copy or the source.
@@ -507,4 +638,116 @@ pub fn sync_plan(path: &Path, sources: &[PathBuf], cancel: &AtomicBool) -> io::R
         },
     )?;
     Ok(plan)
+}
+
+#[cfg(test)]
+mod staged_validation_tests {
+    use super::*;
+    #[test]
+    fn rejected_or_cancelled_staged_verification_never_publishes() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("archive.zip");
+        for cancelled in [false, true] {
+            let stop = AtomicBool::new(false);
+            let mut tmp = stage(dir.path()).unwrap();
+            tmp.write_all(b"staged").unwrap();
+            let result = check_and_publish(
+                tmp,
+                &dst,
+                &stop,
+                |p| {
+                    assert!(!dst.exists());
+                    assert_eq!(fs::read(p)?, b"staged");
+                    if cancelled {
+                        stop.store(true, Ordering::Release);
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("verification failed"))
+                    }
+                },
+                || {},
+            );
+            assert!(result.is_err());
+            assert!(!dst.exists());
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+        }
+    }
+    #[test]
+    fn verified_output_does_not_replace_destination_created_during_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let dst = dir.path().join("archive.zip");
+        let mut tmp = stage(dir.path()).unwrap();
+        tmp.write_all(b"staged").unwrap();
+        let result = check_and_publish(
+            tmp,
+            &dst,
+            &AtomicBool::new(false),
+            |_| fs::write(&dst, b"user file"),
+            || {},
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(dst).unwrap(), b"user file");
+    }
+}
+
+#[cfg(test)]
+mod checked_volume_tests {
+    use super::*;
+    #[test]
+    fn an_unrelated_new_volume_during_verification_is_never_adopted_or_removed() {
+        let outer = tempfile::tempdir().unwrap();
+        let dst = outer.path().join("result.7z");
+        let foreign = outer.path().join("result.7z.004");
+        let mut input = stage(outer.path()).unwrap();
+        input.write_all(b"abcdefghij").unwrap();
+        let result = publish_volumes(&mut input, &dst, 4, &AtomicBool::new(false), |_| {
+            fs::write(&foreign, b"other saved part")
+        });
+        assert!(
+            result.is_err(),
+            "verified 3 parts but published a set with 4"
+        );
+        assert_eq!(fs::read(&foreign).unwrap(), b"other saved part");
+        for n in 1..=3 {
+            assert!(!dst.with_extension(format!("7z.{n:03}")).exists());
+        }
+    }
+    #[test]
+    fn exact_private_volume_set_is_reviewed_before_publication() {
+        for accept in [false, true] {
+            let outer = tempfile::tempdir().unwrap();
+            let dst = outer.path().join("result.7z");
+            let mut input = stage(outer.path()).unwrap();
+            input.write_all(b"abcdefghij").unwrap();
+            let mut reviewed = false;
+            let result = publish_volumes(&mut input, &dst, 4, &AtomicBool::new(false), |first| {
+                reviewed = true;
+                assert_eq!(first.file_name().unwrap(), "result.7z.001");
+                assert_eq!(fs::metadata(first.parent().unwrap())?.mode() & 0o777, 0o700);
+                assert!(!dst.with_extension("7z.001").exists());
+                let parts = protocol::parts(first)?;
+                assert_eq!(parts.len(), 3);
+                let mut joined = Vec::new();
+                for part in parts {
+                    joined.extend(fs::read(part)?);
+                }
+                assert_eq!(joined, b"abcdefghij");
+                if accept {
+                    Ok(())
+                } else {
+                    Err(invalid("rejected staged set"))
+                }
+            });
+            assert!(reviewed);
+            assert_eq!(result.is_ok(), accept);
+            for (n, expected) in [(1, b"abcd" as &[u8]), (2, b"efgh"), (3, b"ij")] {
+                let out = dst.with_extension(format!("7z.{n:03}"));
+                if accept {
+                    assert_eq!(fs::read(out).unwrap(), expected);
+                } else {
+                    assert!(!out.exists());
+                }
+            }
+        }
+    }
 }
