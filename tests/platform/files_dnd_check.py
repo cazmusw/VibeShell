@@ -7,7 +7,7 @@ import time
 
 from gi.repository import Gio, GLib
 
-from files_dnd_evidence import protocol_report, target_chain
+from files_dnd_evidence import CaseResults, DndMatrixFailure, keyboard_report, protocol_report, target_chain
 
 
 def run(args, env, root, children, logs, wait):
@@ -15,14 +15,20 @@ def run(args, env, root, children, logs, wait):
     evidence = {}
     try:
         _run(args, env, root, children, logs, wait, evidence)
+    except DndMatrixFailure:
+        raise  # Each failed case already printed its own evidence.
     except Exception:
-        for name, observe in evidence.items():
-            try:
-                value = observe()
-            except Exception as error:
-                value = {"diagnostic_error": str(error)}
-            print("FILES_DND_DIAGNOSTIC", json.dumps({name: value}, ensure_ascii=False), flush=True)
+        emit_evidence(evidence)
         raise
+
+
+def emit_evidence(evidence):
+    for name, observe in evidence.items():
+        try:
+            value = observe()
+        except Exception as error:
+            value = {"diagnostic_error": str(error)}
+        print("FILES_DND_DIAGNOSTIC", json.dumps({name: value}, ensure_ascii=False), flush=True)
 
 
 def _run(args, env, root, children, logs, wait, evidence):
@@ -182,11 +188,30 @@ def _run(args, env, root, children, logs, wait, evidence):
         parent, _, _ = cases[case]
         return {str(p.relative_to(parent)): p.read_bytes() for p in parent.rglob("*") if p.is_file()}
 
+    def observed_keys(case, *arguments):
+        # Exclude raw wtype/Wayland logs from vertical.py's generic dump.
+        # Only the modifier/Escape fixture process is traced, never other input.
+        source = root / ("keyboard-" + case + ".log")
+        begin = trace.stat().st_size
+        with source.open("wb") as stream:
+            proc = subprocess.Popen([args.wtype, *arguments], stdout=stream, stderr=stream,
+                                    env=dict(env, WAYLAND_DEBUG="client"))
+        children.append(proc)
+        evidence["keyboard"] = lambda: {"requested": case, "exit": proc.poll(),
+                                        "sender": keyboard_report(source, 0),
+                                        "app": keyboard_report(trace, begin)}
+        return proc
+
+    def byte_map(items):
+        return {name: data.hex() for name, data in items.items()}
+
+    results = CaseResults()
     checks = {}
     for case in cases:
         offset = trace.stat().st_size
         sent.clear()
-        evidence.pop("atspi", None)
+        for previous in ("atspi", "keyboard", "inventory"):
+            evidence.pop(previous, None)
         evidence["case"] = lambda: case
         parent, src, dst = cases[case]
         view = "grid" if case in ("grid", "crumb", "ctrl") else "details"
@@ -239,7 +264,11 @@ def _run(args, env, root, children, logs, wait, evidence):
         # Bind the modifier only after crossing the threshold, so Ctrl does not toggle the selection.
         modifier = None
         if case == "ctrl":
-            modifier = spawn([args.wtype, "-M", "ctrl", "-s", "3500", "-m", "ctrl"], "ctrl-modifier")
+            modifier = observed_keys(case, "-M", "ctrl", "-s", "3500", "-m", "ctrl")
+            # Assert the SENDER actually submitted Ctrl before the pointer
+            # reached the target; this is not proof the client received it.
+            wait(lambda: ("zwp_virtual_keyboard_v1.modifiers", [4, 0, 0, 0])
+                 in evidence["keyboard"]()["sender"])
             time.sleep(.18)
         for i in range(1, 8):
             move((a[0] + (z[0] - a[0]) * i // 7, a[1] + (z[1] - a[1]) * i // 7))
@@ -258,7 +287,7 @@ def _run(args, env, root, children, logs, wait, evidence):
             assert tuple(rect(target[0])) == tuple(target[2]), f"{case}: drag feedback moved or resized its target"
             assert not (at(target[0], "Accessible", "GetState")[0] & (1 << 12)), "drag focused destination"
         if case == "cancel":
-            key("-k", "Escape")
+            assert observed_keys(case, "-k", "Escape").wait(timeout=5) == 0
         if modifier is not None:
             assert modifier.poll() is None, "Ctrl was no longer held at drop"
         send("button 272 0")
@@ -272,21 +301,36 @@ def _run(args, env, root, children, logs, wait, evidence):
                 data = before[key_from]
                 del expected[key_from]
                 expected[str((dest / p.name).relative_to(parent))] = data
-            try:
-                wait(lambda: inventory(case) == expected)
-            except TimeoutError as err:
-                raise AssertionError((case, sorted(expected), sorted(inventory(case)))) from err
-        else:
-            time.sleep(.45)
-            assert inventory(case) == expected, case
-            assert all(at(row[0], "Accessible", "GetState")[0] & (1 << 23) for row in rows), (
-                case, "rejected or cancelled drag lost its original selection")
-        if case in ("details", "grid", "crumb", "details-crumb", "cancel"):
-            wait(lambda: not feedback(target[0], hints))
+        # No recovery while a pointer or modifier is held. Only isolated
+        # post-release outcome checks are collected; transport/setup failures
+        # above abort immediately. Keep the application alive for the late pass.
         checks[case] = expected
-        print("PASS Files DnD:", case, flush=True)
-    # Also test late unintended changes after cancellation or an invalid drop.
+        evidence["inventory"] = lambda: {"expected_hex": byte_map(expected),
+                                         "actual_hex": byte_map(inventory(case))}
+        def verify_outcome():
+            if case not in ("invalid", "cancel", "ctrl", "current"):
+                wait(lambda: inventory(case) == expected)
+            else:
+                time.sleep(.45)
+                assert inventory(case) == expected, case
+                assert all(at(row[0], "Accessible", "GetState")[0] & (1 << 23) for row in rows), (
+                    case, "rejected or cancelled drag lost its original selection")
+            if case in ("details", "grid", "crumb", "details-crumb", "cancel"):
+                wait(lambda: not feedback(target[0], hints))
+
+        def failed(err):
+            print(f"FAIL Files DnD: {case}: {err!r}", flush=True)
+            emit_evidence(evidence)
+        if results.verify(case, verify_outcome, failed):
+            print("PASS Files DnD:", case, flush=True)
+
+    # Recheck every case, including previously failed ones, after all gestures.
     for case, expected in checks.items():
-        assert inventory(case) == expected, case
+        def verify_late():
+            actual = inventory(case)
+            assert actual == expected, (case, "late inventory", byte_map(expected), byte_map(actual))
+        results.verify(case + " late", verify_late,
+                       lambda err: print("FAIL Files DnD:", repr(err), flush=True))
+    results.finish()  # Never write a success report after a failed case.
     report.write_text(json.dumps({"passed": True, "actual_wayland_pointer": True,
                                  "real_file_bytes": True, "cases": list(checks)}, indent=2) + "\n")
