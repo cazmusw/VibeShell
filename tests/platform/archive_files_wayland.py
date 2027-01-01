@@ -2,6 +2,7 @@
 import hashlib, json, os, select, shutil, subprocess, sys, tempfile, threading, time, zipfile
 from pathlib import Path
 from gi.repository import Gio, GLib
+from archive_atspi import pair_member
 
 def main():
     archive_app,files_app,pointer_bin,registry,out=map(Path,sys.argv[1:6])
@@ -81,7 +82,8 @@ def main():
                 try:call(['grim','-s','0.5','-o','HEADLESS-1',str(out/f'frame-{len(capture_times):04}.png')])
                 except Exception as e:capture_errors.append(str(type(e)));return
                 capture_times.append(t);snaps.wait(max(0,.35-(time.monotonic()-t)))
-        recorder=None
+        # No raw bus dumps, arguments, or paths in failure evidence.
+        stage='setup'; observed={}; recorder=None
         try:
             start(['dbus-daemon','--nofork','--config-file='+str(root/'bus.conf')],'bus');wait(lambda:(dirs['XDG_RUNTIME_DIR']/'bus').is_socket())
             start([registry],'registry');start(['labwc','-C',str(config)],'labwc');wait(lambda:(dirs['XDG_RUNTIME_DIR']/'wayland-0').is_socket())
@@ -92,7 +94,7 @@ def main():
             def db(owner,path,iface,method,sig=None,vals=()):
                 return bus.call_sync(owner,path,iface,method,GLib.Variant(sig,vals) if sig else None,None,Gio.DBusCallFlags.NONE,4000,None).unpack()
             origin='/org/a11y/atspi/accessible/root';prefix='org.a11y.atspi.'
-            def lookup(name,role,only=None):
+            def current_entries(only=None):
                 apps=db(prefix+'Registry',origin,prefix+'Accessible','GetChildren')[0]
                 for owner,_ in apps:
                     if only is not None and owner!=only:continue
@@ -105,17 +107,23 @@ def main():
                                 seen.add(child);nodes.append(child)
                         assert len(nodes)<1200,'unexpected test tree'
                     cache=db(owner,'/org/a11y/atspi/cache',prefix+'Cache','GetItems')[0]
-                    for e in cache:
-                        if e[0][1] in seen and e[7]==role and e[6]==name:
-                            rect=db(owner,e[0][1],prefix+'Component','GetExtents','(u)',(1,))[0]
-                            if rect[2]>0 and rect[3]>0:return owner,e[0][1],rect
+                    yield owner,[e for e in cache if e[0][1] in seen]
+            def visible(owner,e):
+                rect=db(owner,e[0][1],prefix+'Component','GetExtents','(u)',(1,))[0]
+                if rect[2]>0 and rect[3]>0:return owner,e[0][1],rect
+            def lookup(name,role,only=None,member=False):
+                for owner,entries in current_entries(only):
+                    candidates=([pair_member(entries,name)] if member else
+                                [e for e in entries if e[7]==role and e[6]==name])
+                    for e in candidates:
+                        if e and (v:=visible(owner,e)):return v
             pointer=start([pointer_bin,'1800','800'],'pointer',True)
             def cmd(line):
                 pointer.stdin.write(line+'\n');pointer.stdin.flush()
                 assert select.select([pointer.stdout],[],[],3)[0] and pointer.stdout.readline().strip()=='ok'
             owners={name:wait(lambda:lookup(label,29))[0] for name,label in [('Archive','Target'),('Files','Received')]}
             def at(label,app,icon=False):
-                _,_,(x,y,w,h)=wait(lambda:lookup(label,29,owners[app]));cx=(900 if app=='Files' else 10)+x+(max(-15,-x+3) if icon else min(w//2,25))
+                _,_,(x,y,w,h)=wait(lambda:lookup(label,29,owners[app],app=='Archive'));cx=(900 if app=='Files' else 10)+x+(max(-15,-x+3) if icon else min(w//2,25))
                 cy=10+y+h//2
                 assert 0<cx<1800 and 0<cy<800,(label,cx,cy)
                 return (cx,cy)
@@ -125,27 +133,84 @@ def main():
                 for i in range(1,15):
                     cmd('move %d %d'%(a[0]+(b[0]-a[0])*i//14,a[1]+(b[1]-a[1])*i//14));time.sleep(.055)
                 cmd('button 272 0')
-            def address(path):
-                # Activate the native entry in the Archive window; use a full member
-                # address so spring navigation cannot turn Target into Target/Target.
-                cmd('move 200 30');cmd('button 272 1');cmd('button 272 0')
-                call(['wtype','-M','ctrl','-k','l','-m','ctrl','-s','100',str(archive)+'!/'+path,'-k','Return'])
+            root_address=str(archive)+'!/'
+            def entry_with_text():
+                for owner,entries in current_entries(owners['Archive']):
+                    for e in entries:
+                        if e[6]=='Location' and prefix+'Text' in e[5] and (v:=visible(owner,e)):
+                            value=db(owner,e[0][1],prefix+'Text','GetText','(ii)',(0,-1))[0]
+                            return v,value
+            def route_state(path,members):
+                raw=entry_with_text()
+                actual=raw[1] if raw else None
+                observed['route']=('root' if actual==root_address else 'target'
+                                   if actual==root_address+'Target' else 'absent' if actual is None else 'other')
+                seen=[]
+                for owner,entries in current_entries(owners['Archive']):
+                    observed['table_present']=any(e[6]=='Archive contents' for e in entries)
+                    observed['named_label_present']=[any(e[7]==29 and e[6]==n for e in entries) for n in members]
+                    for label in members:
+                        e=pair_member(entries,label)
+                        seen.append(bool(e and visible(owner,e)))
+                observed['expected_rows_visible']=seen
+                return actual==root_address+path and len(seen)==len(members) and all(seen)
+            def address(path,members):
+                # If already there, still prove both the actual address and visible member rows.
+                if route_state(path,members):return
+                (owner,p,(x,y,w,h)),_=wait(entry_with_text)
+                # The old hardcoded (200,30) point is not the measured entry. Use its visible
+                # bounds and verify real text before Return; an accepted key event is not navigation.
+                cmd('move %d %d'%(10+x+min(w//2,25),10+y+h//2));cmd('button 272 1');cmd('button 272 0')
+                def field_focused():
+                    # GtkEntry may delegate focus to GtkText. Only accept this entry or a
+                    # reachable descendant on the same connection, never another window.
+                    nodes=[p];seen={p}
+                    for q in nodes:
+                        if db(owner,q,prefix+'Accessible','GetState')[0][0] & (1<<12):
+                            observed['entry_focused']=True;return True
+                        for dest,child in db(owner,q,prefix+'Accessible','GetChildren')[0]:
+                            if dest==owner and child not in seen:seen.add(child);nodes.append(child)
+                        assert len(nodes)<=24,'unexpected location subtree'
+                    observed['entry_focused']=False;return False
+                wait(field_focused)
+                call(['wtype','-M','ctrl','-k','a','-m','ctrl',root_address+path])
+                wait(lambda:(v:=entry_with_text()) and v[1]==root_address+path)
+                call(['wtype','-k','Return'])
+                wait(lambda:route_state(path,members))
+            def loaded_size(byte_count):
+                # Published inode precedes the 330 ms scheduler UI poll and asynchronous catalog
+                # inspection. Require the exact new size in the native archive-status label.
+                suffix=' · Archive: '+GLib.format_size(byte_count)
+                observed['generation_status_seen']=False
+                for owner,entries in current_entries(owners['Archive']):
+                    for e in entries:
+                        if e[7]==29 and ' · Archive: ' in e[6] and visible(owner,e):
+                            observed['generation_status_seen']=True
+                            if e[6].endswith(suffix):return True
+                return False
             def choose(button):
                 owner,p,_=wait(lambda:lookup(button,43,owners['Archive']))
                 assert db(owner,p,prefix+'Action','DoAction','(i)',(0,))[0]
+            stage='cancel-forward'
             if not large:
                 recorder=threading.Thread(target=capture);recorder.start()
                 before=archive.read_bytes()
                 drag(at(sources[0].name,'Files',True),at('Target','Archive'));choose('Cancel')
                 wait(lambda:not lookup('Add new',43,owners['Archive']));assert archive.read_bytes()==before
             threshold=1000 if large else 45
-            for src in sources:
-                address(''); prior=archive.stat().st_ino
+            for i,src in enumerate(sources):
+                stage=f'forward-{i}-route'
+                address('', ['Target','sentinel.txt'])
+                prior=archive.stat();stage=f'forward-{i}-drop'
                 drag(at(src.name,'Files',True),at('Target','Archive'));choose('Add new')
-                wait(lambda:archive.stat().st_ino!=prior,threshold)
-            correct_zip()
-            address('Target')
-            for src in sources:
+                wait(lambda:archive.stat().st_ino!=prior.st_ino,threshold)
+                size=archive.stat().st_size
+                assert GLib.format_size(prior.st_size)!=GLib.format_size(size),'fixture revisions must be distinguishable'
+                stage=f'forward-{i}-published-ui';wait(lambda:loaded_size(size))
+            stage='verify-forward';correct_zip()
+            stage='open-target';address('Target',[p.name for p in sources])
+            for i,src in enumerate(sources):
+                stage=f'reverse-{i}'
                 dst=dest/src.name
                 drag(at(src.name,'Archive'),at('Received','Files',True))
                 if src.is_dir():wait(lambda:dst.is_dir() and len(list(dst.rglob('*')))==len(expected[src.name]),threshold)
@@ -162,6 +227,16 @@ def main():
                 (out/'timing.json').write_text(json.dumps([round(t-capture_times[0],3) for t in capture_times]));report['frames']=len(capture_times)
             (out/'result.json').write_text(json.dumps(report,ensure_ascii=False))
             print('PASS genuine Files→Archive→Files, byte and structure comparisons:',json.dumps(report,ensure_ascii=False))
+        except Exception as exc:
+            snaps.set()
+            # This private Labwc seat contains only generated inputs. Capture one frame and
+            # allowlisted categories/booleans; never upload the raw application or bus logs.
+            try:call(['grim','-s','0.5','-o','HEADLESS-1',str(out/'failure.png')])
+            except Exception:pass
+            failure={'stage':stage,'error_type':type(exc).__name__,'observed':observed}
+            (out/'failure.json').write_text(json.dumps(failure))
+            print('PAIR FAILED:',json.dumps(failure),flush=True)
+            raise
         finally:
             snaps.set()
             if recorder:recorder.join(12)

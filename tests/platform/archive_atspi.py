@@ -59,3 +59,15 @@ def dropdown_state(entries, field, value):
                 for e in entries):
             return toggle
     return None
+
+def pair_member(entries, name):
+    """Choose the member label from the current Archive contents, never its folder tree."""
+    by={e[0][1]: e for e in entries}
+    for e in entries:
+        if e[7]!=29 or e[6]!=name: continue
+        parent=e[2][1]; seen=set()
+        while parent in by and parent not in seen:
+            node=by[parent]
+            if node[6]=='Archive contents': return e
+            seen.add(parent); parent=node[2][1]
+    return None

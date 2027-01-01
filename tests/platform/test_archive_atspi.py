@@ -1,6 +1,6 @@
 """Regression for a bounded accessibility traversal with many archive windows."""
 import unittest
-from archive_atspi import walk_ids, scoped_entries, live_frame, dropdown_state
+from archive_atspi import walk_ids, scoped_entries, live_frame, dropdown_state, pair_member
 
 def entry(key, parent, name, role):
     return [('owner', key), None, ('owner', parent), 0, 0, (), name, role]
@@ -57,6 +57,16 @@ class ArchiveAtSpiTests(unittest.TestCase):
         ids,overflow=walk_ids('previous',self.children)
         self.assertEqual(500,len(ids))
         self.assertTrue(overflow)
+
+    def test_drag_source_requires_label_in_live_archive_table_not_sidebar_or_dialog(self):
+        table=entry('table','main','Archive contents',55)
+        column=entry('row','table','Target details',90)
+        real=entry('label','row','Target',29)
+        other=entry('elsewhere','sidebar','Target',29)
+        self.assertIsNone(pair_member([other,table,column], 'Target'))
+        self.assertEqual(pair_member([other,table,column,real], 'Target'), real)
+        self.assertIsNone(pair_member([other,column,real], 'Target'))
+        self.assertIsNone(pair_member([other,table,entry('cycle','cycle','Target',29)], 'Target'))
 
 if __name__=='__main__':
     unittest.main()

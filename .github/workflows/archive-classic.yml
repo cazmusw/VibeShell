@@ -43,6 +43,30 @@ jobs:
         run: python3 -B tests/platform/test_archive_atspi.py
       - name: Verify full reviewed drag manifest with actual ZIP worker
         run: MOSAIC_LIBARCHIVE=libarchive.so.13 python3 -B tests/platform/archive_drop_members.py > /dev/null
+      - name: Retain synthetic diagnostics if the private two-window test fails
+        shell: bash
+        run: |
+          set -euo pipefail
+          evidence=$(nix build .#checks.x86_64-linux.archive-classic.evidence --no-link --no-write-lock-file --print-out-paths --print-build-logs --max-jobs 1 --cores 2)
+          if [ "$(cat "$evidence/archive-pair/verdict")" != 0 ]; then
+            mkdir archive-failure
+            # Copy only separately labelled synthetic failure evidence, never a success movie/result.
+            cp "$evidence/archive-pair/verdict" archive-failure/
+            for file in failure.json failure.png; do
+              if [ -f "$evidence/archive-pair/$file" ]; then cp "$evidence/archive-pair/$file" archive-failure/; fi
+            done
+            cp "$evidence/classic-ru-light-1128x749-1/archive-loaded.png" archive-failure/archive-ru.png
+            cp "$evidence/classic-en-dark-640x600-2/archive-loaded.png" archive-failure/archive-en.png
+            (cd archive-failure && sha256sum * > SHA256SUMS)
+          fi
+      - name: Upload diagnostics only for a failed pair
+        if: always() && hashFiles('archive-failure/verdict') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-files-failure-${{ github.sha }}
+          path: archive-failure/
+          if-no-files-found: error
+          retention-days: 7
       - name: Run archive window and worker
         shell: bash
         run: |

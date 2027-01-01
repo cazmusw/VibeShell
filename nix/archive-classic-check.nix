@@ -28,7 +28,7 @@ let
     cp "$parent"/mosaic-archive-smoke-*/window.png "$dst/window.png"
     (cd "$dst"; sha256sum archive-loaded.png window.png > SHA256SUMS)
   '';
-in pkgs.testers.runNixOSTest {
+  evidence = pkgs.testers.runNixOSTest {
   name = if large then "mosaic-archive-large-drop" else "mosaic-archive-classic";
   requiredFeatures.kvm = false; # KVM when present, QEMU TCG otherwise.
   qemu.forceAccel = false;
@@ -57,8 +57,20 @@ in pkgs.testers.runNixOSTest {
                 if line.startswith(("PASS", "GTK ", "Functional checks complete", "comment backend")):
                     print(line[:480], flush=True)
             machine.copy_from_machine(f"/tmp/{label}")
-    with subtest("two packaged applications: real bidirectional Wayland drag"):
-        machine.succeed("runuser -u mosaic -- ${pairPython}/bin/python3 -B ${src}/tests/platform/archive_files_wayland.py ${desktop}/bin/mosaic-archive ${desktop}/bin/mosaic-files ${pointer}/bin/mosaic-pointer-fixture ${pkgs.at-spi2-core}/libexec/at-spi2-registryd /tmp/archive-pair ${pkgs.lib.optionalString large "large"}", timeout=${if large then "3000" else "360"})
+    with subtest("collect two-window drag evidence; strict result checked by the gate"):
+        status, output = machine.execute("runuser -u mosaic -- ${pairPython}/bin/python3 -B ${src}/tests/platform/archive_files_wayland.py ${desktop}/bin/mosaic-archive ${desktop}/bin/mosaic-files ${pointer}/bin/mosaic-pointer-fixture ${pkgs.at-spi2-core}/libexec/at-spi2-registryd /tmp/archive-pair ${pkgs.lib.optionalString large "large"}", timeout=${if large then "3000" else "360"})
+        for line in output.splitlines():
+            if line.startswith(("Real Wayland drag:", "PAIR FAILED:", "PASS genuine Files")): print(line[:800], flush=True)
+        machine.succeed("mkdir -p /tmp/archive-pair; printf '%s\\n' " + str(status) + " > /tmp/archive-pair/verdict")
         machine.copy_from_machine("/tmp/archive-pair")
   '';
-}
+  };
+in pkgs.runCommand (if large then "mosaic-archive-large-drop-gate" else "mosaic-archive-classic-gate")
+  { passthru = { inherit evidence; }; } ''
+    # An evidence derivation can contain a failed observation. Only this public
+    # check certifies that the original complete two-way fixture returned zero.
+    test "$(cat ${evidence}/archive-pair/verdict)" = 0
+    test -s ${evidence}/archive-pair/result.json
+    mkdir "$out"
+    for dir in ${evidence}/*; do ln -s "$dir" "$out/"; done
+  ''
