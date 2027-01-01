@@ -7,24 +7,58 @@ import sys
 import tempfile
 import time
 
-# Retain geometry-only Wayland protocol calls. The raw client trace may include
-# unrelated MIME/application data, and never leaves the disposable process.
+# Retain geometry-only Wayland protocol calls. Parse the entire bounded
+# libwayland line, not arbitrary matching substrings. Unknown protocol object
+# names, paths, input strings and arbitrary prefixes never enter the artifact.
+from collections import deque
 import re
 
-PROTOCOL = re.compile(r"(xdg_positioner|xdg_popup|xdg_surface|xdg_wm_base|wl_compositor|wl_surface|wp_fractional_scale_v1|wp_fractional_scale_manager_v1|wp_viewport|wp_viewporter|wl_pointer|wl_keyboard)[@#]\d+\.(set_anchor_rect|set_anchor|set_gravity|set_constraint_adjustment|set_offset|set_size|configure|reposition|repositioned|set_window_geometry|get_popup|get_xdg_surface|create_surface|get_fractional_scale|get_viewport|set_buffer_scale|set_destination|set_source|preferred_scale|attach|offset|enter|leave|button|motion|modifiers|destroy)\(([^)]*)\)")
+INTERFACES = (
+    "xdg_positioner", "xdg_popup", "xdg_surface", "xdg_wm_base",
+    "wl_compositor", "wl_surface", "wp_fractional_scale_v1",
+    "wp_fractional_scale_manager_v1", "wp_viewport", "wp_viewporter",
+    "wl_pointer", "wl_keyboard",
+)
+OBJECT_INTERFACES = INTERFACES + (
+    "wl_buffer", "wl_seat", "wl_output", "wl_region", "xdg_toplevel",
+)
+METHODS = (
+    "set_anchor_rect", "set_anchor", "set_gravity", "set_constraint_adjustment",
+    "set_offset", "set_size", "configure", "reposition", "repositioned",
+    "set_window_geometry", "get_popup", "get_xdg_surface", "create_surface",
+    "get_fractional_scale", "get_viewport", "set_buffer_scale", "set_destination",
+    "set_source", "preferred_scale", "attach", "offset", "enter", "leave",
+    "button", "motion", "modifiers", "destroy",
+)
+OBJECT_ID = r"(?:" + "|".join(OBJECT_INTERFACES) + r")[@#][0-9]{1,10}"
+ARGUMENT = re.compile(
+    r"(?:-?[0-9]{1,12}(?:\.[0-9]{1,8})?|(?:new id )?"
+    + OBJECT_ID + r"|nil|null|\(nil\)|\(null\))"
+)
+PROTOCOL = re.compile(
+    r"\[ *([0-9]{1,16}\.[0-9]{1,6})\] *"
+    r"(?:\{[A-Za-z0-9 _.\-]{1,48}\} *)?(?:-> *)?"
+    r"((?:" + "|".join(INTERFACES) + r")[@#][0-9]{1,10})"
+    r"\.(" + "|".join(METHODS) + r")\((.*)\) *"
+)
+
 
 def geometry_protocol(stderr):
-    lines=[]
+    lines = deque(maxlen=4000)
     for line in stderr.splitlines():
-        m=PROTOCOL.search(line)
-        if m:
-            # Protocol object identities, timestamps and numeric geometry only;
-            # no input text, paths, or unknown arguments.
-            raw=m.group(0)
-            if re.fullmatch(r"[a-zA-Z0-9_@#.,()+\- /]*",raw):
-                timing=line.partition("]")[0].strip("[ ") if line.startswith("[") else ""
-                lines.append((timing+" "+raw).strip())
-    return "\n".join(lines[-4000:])+"\n"
+        if len(line) > 512:
+            continue
+        match = PROTOCOL.fullmatch(line)
+        if not match:
+            continue
+        timing, obj, method, raw_args = match.groups()
+        args = [arg.strip() for arg in raw_args.split(",")] if raw_args.strip() else []
+        if not all(ARGUMENT.fullmatch(arg) for arg in args):
+            continue
+        # Construct only from validated tokens, never copy the raw line/prefix.
+        lines.append(f"{timing} {obj}.{method}({', '.join(args)})")
+    return "\n".join(lines) + "\n"
+
 
 def main():
     variants = [("after", Path(sys.argv[1]), 22)]
@@ -113,7 +147,18 @@ def run_case(sub,name,binary,expected,scale):
                                                       if "GTK sidebar " in l)+"\n")
         (sub/"wayland-geometry.txt").write_text(geometry_protocol(p.stderr))
         # Keep test warnings/panic separately even when no test report exists.
-        problems=[l for l in p.stderr.splitlines() if not l.lstrip().startswith("[")]
+        # Retain bounded, relevant toolkit/Rust diagnostics, not any other
+        # protocol/client text that fails numeric geometry parsing.
+        problems = [
+            line[:512] for line in p.stderr.splitlines()
+            if not line.lstrip().startswith("[")
+            and any(marker in line for marker in (
+                "Gtk-WARNING", "Gtk-CRITICAL", "Gdk-WARNING", "Gdk-CRITICAL",
+                "GLib-GObject-CRITICAL", "panicked at", "tooltip covers or changes",
+                "assertion `left", "assertion failed", "left:", "right:",
+                "no native tooltip frame change detected", "lower-edge tooltip intercepted click",
+            ))
+        ][-100:]
         (sub/"diagnostics.txt").write_text(p.stdout[-8000:]+"\n"+"\n".join(problems)[-6000:])
         if (p.returncode or "1 passed; 0 failed" not in p.stdout
             or any(line in p.stderr for line in

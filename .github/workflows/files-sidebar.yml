@@ -8,6 +8,7 @@ on:
       - 'crates/mosaic-files/src/explorer_icons/**'
       - 'crates/mosaic-files/src/style.css'
       - 'tests/platform/files_sidebar_seat.py'
+      - 'tests/platform/test_files_sidebar_protocol.py'
       - 'nix/files-sidebar-check.nix'
       - '.github/workflows/files-sidebar.yml'
   workflow_dispatch:
@@ -26,6 +27,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Check geometry-only protocol sanitization
+        run: python3 -B tests/platform/test_files_sidebar_protocol.py
       - uses: cachix/install-nix-action@v31
         with:
           extra_nix_config: |
