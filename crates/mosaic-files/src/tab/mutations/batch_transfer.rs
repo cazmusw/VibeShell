@@ -19,10 +19,12 @@ impl Tab {
 
     pub(in crate::tab) fn connect_folder_drop(
         widget: &impl IsA<gtk::Widget>,
+        anchor: file_drag::HintAnchor<'_>,
         target: impl Fn() -> Option<(Rc<Tab>, gio::File)> + 'static,
     ) -> Rc<dyn Fn()> {
         file_drag::move_target(
             widget,
+            anchor,
             move || {
                 let (tab, folder) = target()?;
                 if !tab.loaded.get()

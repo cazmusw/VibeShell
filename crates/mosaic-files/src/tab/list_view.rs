@@ -20,6 +20,7 @@ pub(super) const MODIFIED_WIDTH: i32 = 155;
 fn connect_item_actions(
     item: &gtk::ListItem,
     widget: &impl IsA<gtk::Widget>,
+    anchor: file_drag::HintAnchor<'_>,
     context: &ItemContext,
 ) {
     let drag_item = item.downgrade();
@@ -49,7 +50,7 @@ fn connect_item_actions(
 
     let bound = item.downgrade();
     let owner = context.clone();
-    let clear = Tab::connect_folder_drop(widget, move || {
+    let clear = Tab::connect_folder_drop(widget, anchor, move || {
         let tab = owner.borrow().upgrade()?;
         let item = bound.upgrade()?;
         let data = item.item()?.downcast::<glib::BoxedAnyObject>().ok()?;
@@ -141,7 +142,7 @@ pub(super) fn file_factory(mode: ViewMode, context: &ItemContext) -> gtk::Signal
         name.set_ellipsize(pango::EllipsizeMode::End);
         row.append(&icon);
         row.append(&name);
-        connect_item_actions(item, &row, &context);
+        connect_item_actions(item, &row, file_drag::HintAnchor::Caption(&name), &context);
         item.set_child(Some(&row));
         if preview {
             let weak_item = item.downgrade();
@@ -239,7 +240,12 @@ pub(super) fn file_list(
     spare_factory.connect_setup(move |_, item| {
         if let Some(item) = item.downcast_ref::<gtk::ListItem>() {
             let empty = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-            connect_item_actions(item, &empty, &spare_context);
+            connect_item_actions(
+                item,
+                &empty,
+                file_drag::HintAnchor::SpareCell,
+                &spare_context,
+            );
             item.set_child(Some(&empty));
         }
     });
@@ -343,7 +349,12 @@ fn details_column(
                 label.set_xalign(1.0);
                 label.add_css_class("files-size");
             }
-            connect_item_actions(item, &label, &context);
+            connect_item_actions(
+                item,
+                &label,
+                file_drag::HintAnchor::Caption(&label),
+                &context,
+            );
             item.set_child(Some(&label));
         }
     });

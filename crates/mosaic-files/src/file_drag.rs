@@ -5,7 +5,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 mod local_move;
 mod move_target;
 mod trace;
-pub use move_target::{move_source, move_target};
+pub use move_target::{HintAnchor, move_source, move_target};
 
 pub fn source(widget: &impl IsA<gtk::Widget>, files: impl Fn() -> Vec<gio::File> + 'static) {
     source_with_start(widget, files, |_, _| {});

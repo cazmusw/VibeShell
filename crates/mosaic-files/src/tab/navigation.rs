@@ -55,12 +55,16 @@ impl Tab {
                 let tab = drop_tab.clone();
                 let folder = folder.clone();
                 let displayed = displayed.clone();
-                Tab::connect_folder_drop(button, move || {
-                    let tab = tab.upgrade()?;
-                    tab.directory()
-                        .equal(&displayed)
-                        .then(|| (tab, folder.clone()))
-                });
+                Tab::connect_folder_drop(
+                    button,
+                    file_drag::HintAnchor::Breadcrumb(button),
+                    move || {
+                        let tab = tab.upgrade()?;
+                        tab.directory()
+                            .equal(&displayed)
+                            .then(|| (tab, folder.clone()))
+                    },
+                );
             },
         );
     }

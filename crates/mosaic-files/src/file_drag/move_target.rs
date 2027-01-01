@@ -19,7 +19,36 @@ struct Payload {
     files: Arc<MoveSelection>,
     hint: gtk::Label,
     owner: glib::WeakRef<gtk::Widget>,
+    semantic: glib::WeakRef<gtk::Widget>,
     claimed: Cell<bool>,
+}
+
+/// File captions, address buttons and the spare column’s native grid cell can carry the hint.
+/// A hit surface (e.g. the generic GtkBox around a file icon) need not be
+/// nameable by AT-SPI. The factories own these nodes' transient Description;
+/// their permanent text and tooltips are separate, never overwritten.
+pub enum HintAnchor<'a> {
+    Caption(&'a gtk::Label),
+    Breadcrumb(&'a gtk::Button),
+    SpareCell,
+}
+
+impl HintAnchor<'_> {
+    fn resolve_on_hover(&self) -> impl Fn(&gtk::Widget) -> Option<gtk::Widget> + Clone + use<> {
+        let explicit = match self {
+            Self::Caption(label) => Some(label.upcast_ref::<gtk::Widget>().downgrade()),
+            Self::Breadcrumb(button) => Some(button.upcast_ref::<gtk::Widget>().downgrade()),
+            Self::SpareCell => None,
+        };
+        move |surface| match &explicit {
+            Some(weak) => weak.upgrade(),
+            // The empty resize/fill column has no caption. GTK parents its
+            // factory child into a native grid cell after factory setup.
+            None => surface
+                .parent()
+                .filter(|cell| cell.accessible_role() == gtk::AccessibleRole::GridCell),
+        }
+    }
 }
 
 impl Payload {
@@ -34,10 +63,8 @@ impl Payload {
         self.hint.set_text(&text);
         self.hint.set_visible(!text.is_empty());
     }
-    fn show(&self, widget: &gtk::Widget, path: &Path) {
-        if let Some(previous) = self.owner.upgrade() {
-            self.clear(&previous);
-        }
+    fn show(&self, widget: &gtk::Widget, semantic: &gtk::Widget, path: &Path) {
+        self.reset_hint();
         let name = path
             .file_name()
             .unwrap_or(path.as_os_str())
@@ -45,19 +72,28 @@ impl Payload {
         let message = format!("{}: {name}", tr("Переместить в"));
         self.owner.set(Some(widget));
         widget.add_css_class("files-move-target");
-        widget.update_property(&[gtk::accessible::Property::Description(&message)]);
-        widget.announce(&message, gtk::AccessibleAnnouncementPriority::Medium);
+        self.semantic.set(Some(semantic));
+        semantic.update_property(&[gtk::accessible::Property::Description(&message)]);
+        semantic.announce(&message, gtk::AccessibleAnnouncementPriority::Medium);
         self.hint(Some(&message));
         note("target.hint-shown");
     }
     fn clear(&self, widget: &gtk::Widget) {
         if self.owner.upgrade().as_ref() == Some(widget) {
-            self.owner.set(None);
-            widget.remove_css_class("files-move-target");
-            widget.reset_property(gtk::AccessibleProperty::Description);
-            self.hint(None);
+            self.reset_hint();
             note("target.hint-cleared");
         }
+    }
+    fn reset_hint(&self) {
+        if let Some(widget) = self.owner.upgrade() {
+            widget.remove_css_class("files-move-target");
+        }
+        if let Some(semantic) = self.semantic.upgrade() {
+            semantic.reset_property(gtk::AccessibleProperty::Description);
+        }
+        self.owner.set(None);
+        self.semantic.set(None);
+        self.hint(None);
     }
 }
 
@@ -81,6 +117,7 @@ pub fn move_source(widget: &impl IsA<gtk::Widget>, files: impl Fn() -> Vec<gio::
                 files: Arc::new(selection),
                 hint: hint.clone(),
                 owner: glib::WeakRef::new(),
+                semantic: glib::WeakRef::new(),
                 claimed: Cell::new(false),
             });
             payload.hint(None);
@@ -122,6 +159,7 @@ fn wants_move(controller: &gtk::DropTargetAsync, drop: &gdk::Drop) -> bool {
 
 pub fn move_target<T: 'static>(
     widget: &impl IsA<gtk::Widget>,
+    anchor: HintAnchor<'_>,
     resolve: impl Fn() -> Option<(PathBuf, T)> + 'static,
     submit: impl Fn(T, io::Result<(PathBuf, Vec<PathBuf>)>) -> bool + 'static,
 ) -> Rc<dyn Fn()> {
@@ -130,6 +168,7 @@ pub fn move_target<T: 'static>(
         Some(gdk::ContentFormats::for_type(LocalDrag::static_type())),
         gdk::DragAction::COPY,
     );
+    let semantic = anchor.resolve_on_hover();
     let resolve = Rc::new(resolve);
     let submit = Rc::new(submit);
     let hovered = Rc::new(RefCell::new(None::<(PathBuf, LocalDrag)>));
@@ -176,7 +215,10 @@ pub fn move_target<T: 'static>(
                     .is_some_and(|(p, d)| p == &path && Rc::ptr_eq(&d.0, &drag.0))
                 {
                     clear();
-                    drag.0.show(&widget, &path);
+                    let Some(semantic) = semantic(&widget) else {
+                        return gdk::DragAction::empty();
+                    };
+                    drag.0.show(&widget, &semantic, &path);
                     hovered.replace(Some((path, drag)));
                 }
                 gdk::DragAction::COPY
