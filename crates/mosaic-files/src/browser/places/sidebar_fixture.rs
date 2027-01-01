@@ -49,6 +49,7 @@ fn shot(label: &str) -> std::path::PathBuf {
     let dir = std::env::var("MOSAIC_SIDEBAR_OUTPUT").unwrap();
     let path = std::path::Path::new(&dir).join(format!("{label}.png"));
     let result = std::process::Command::new("grim")
+        .env_remove("WAYLAND_DEBUG")
         .args(["-o", "HEADLESS-1"])
         .arg(&path)
         .status()
@@ -118,6 +119,7 @@ fn lower_edge_hover_and_click(
         (label, button, bounds, dx, dy, x, y)
     };
     let mut pointer = Command::new("mosaic-pointer-fixture")
+        .env_remove("WAYLAND_DEBUG")
         .args(["1280", "800"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -180,9 +182,41 @@ fn lower_edge_hover_and_click(
         assert!(label.layout().is_ellipsized());
     }
     hover(x, y, &button);
+    let record_row = |phase: &str| {
+        let row = button.parent().unwrap();
+        let geometry = row
+            .compute_bounds(window.upcast_ref::<gtk::Widget>())
+            .unwrap();
+        let (tx, ty) = window.surface_transform();
+        let sidebar_req = sidebar.measure(gtk::Orientation::Horizontal, -1);
+        println!(
+            "GTK sidebar diagnostic phase={phase} sidebar={:p} allocation={} sidebar-min={} sidebar-natural={} paned-position={} row-width={}",
+            sidebar.as_ptr(),
+            sidebar.width(),
+            sidebar_req.0,
+            sidebar_req.1,
+            paned.position(),
+            row.width()
+        );
+        println!(
+            "GTK sidebar diagnostic phase={phase} scale={} bounds={geometry:?} transform=({tx},{ty}) row-state={:?} button-state={:?} focus={} clipped={}",
+            window.surface().unwrap().scale(),
+            row.state_flags(),
+            button.state_flags(),
+            button.has_focus(),
+            label.layout().is_ellipsized()
+        );
+    };
+    record_row("short");
     let before = shot("edge-hover-short");
     spin(750);
+    record_row("tooltip");
     let after = shot("edge-hover-tooltip");
+    spin(200);
+    record_row("tooltip-stable");
+    let stable = shot("edge-hover-stable");
+    let mut row_changed = 0;
+    let mut tooltip_visible = true;
     if expected == 22 {
         let before = image::open(before).unwrap().to_rgba8();
         let after = image::open(after).unwrap().to_rgba8();
@@ -195,22 +229,29 @@ fn lower_edge_hover_and_click(
         let y0 = ((f64::from(bounds.y()) - dy) * sy).ceil() as u32 + 2;
         let x1 = ((f64::from(bounds.x() + bounds.width()) - dx) * sx).floor() as u32 - 2;
         let y1 = ((f64::from(bounds.y() + bounds.height()) - dy) * sy).floor() as u32 - 2;
-        let mut row_changed = 0;
-        for yy in y0..y1 {
-            for xx in x0..x1 {
-                if before.get_pixel(xx, yy) != after.get_pixel(xx, yy) {
-                    row_changed += 1
-                }
+        let stable = image::open(stable).unwrap().to_rgba8();
+        let row = (x0, y0, x1, y1);
+        let short_tooltip = pixel_difference(&before, &after, row);
+        let tooltip_stable = pixel_difference(&after, &stable, row);
+        println!(
+            "GTK sidebar diagnostic pointer=({x},{y}) checked-physical-row={row:?} image={:?} short-to-tooltip={short_tooltip:?} tooltip-to-stable={tooltip_stable:?}",
+            before.dimensions()
+        );
+        row_changed = short_tooltip.row_count;
+        tooltip_visible = short_tooltip.count > 0;
+        let mut mask = image::RgbaImage::new(before.width(), before.height());
+        for (xx, yy, rgba) in mask.enumerate_pixels_mut() {
+            if before.get_pixel(xx, yy) != after.get_pixel(xx, yy) {
+                *rgba = if x0 <= xx && xx < x1 && y0 <= yy && yy < y1 {
+                    image::Rgba([255, 30, 30, 255])
+                } else {
+                    image::Rgba([50, 155, 255, 255])
+                };
             }
         }
-        assert!(
-            row_changed == 0,
-            "tooltip covers or changes {row_changed} pixels of its target row"
-        );
-        assert!(
-            before.pixels().zip(after.pixels()).any(|(a, b)| a != b),
-            "no native tooltip frame change detected"
-        );
+        let dir = std::env::var("MOSAIC_SIDEBAR_OUTPUT").unwrap();
+        mask.save(std::path::Path::new(&dir).join("edge-hover-diff-mask.png"))
+            .unwrap();
     }
     // The active tooltip cannot intercept the real mouse click.
     send("button 272 1");
@@ -226,6 +267,84 @@ fn lower_edge_hover_and_click(
     writer.flush().unwrap();
     drop(writer);
     assert!(pointer.wait().unwrap().success());
+    // Do not turn diagnostics into a pass: the strict original zero-changed
+    // pixel test still gates success, after collecting click-through evidence.
+    if expected == 22 {
+        assert_eq!(
+            row_changed, 0,
+            "tooltip covers or changes {row_changed} pixels of its target row"
+        );
+        assert!(tooltip_visible, "no native tooltip frame change detected");
+    }
+}
+
+#[derive(Default, Debug)]
+struct PixelDifference {
+    count: usize,
+    bbox: Option<(u32, u32, u32, u32)>,
+    row_count: usize,
+    row_bbox: Option<(u32, u32, u32, u32)>,
+    row_scanlines: Vec<(u32, usize)>,
+    row_examples: Vec<(u32, u32, [u8; 4], [u8; 4])>,
+}
+fn include_pixel(bounds: &mut Option<(u32, u32, u32, u32)>, x: u32, y: u32) {
+    *bounds = Some(if let Some((x0, y0, x1, y1)) = *bounds {
+        (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1))
+    } else {
+        (x, y, x + 1, y + 1)
+    });
+}
+fn pixel_difference(
+    before: &image::RgbaImage,
+    after: &image::RgbaImage,
+    row: (u32, u32, u32, u32),
+) -> PixelDifference {
+    assert_eq!(before.dimensions(), after.dimensions());
+    let mut diff = PixelDifference::default();
+    let (x0, y0, x1, y1) = row;
+    for yy in 0..before.height() {
+        let mut line = 0;
+        for xx in 0..before.width() {
+            let a = before.get_pixel(xx, yy).0;
+            let b = after.get_pixel(xx, yy).0;
+            if a == b {
+                continue;
+            }
+            diff.count += 1;
+            include_pixel(&mut diff.bbox, xx, yy);
+            if x0 <= xx && xx < x1 && y0 <= yy && yy < y1 {
+                line += 1;
+                diff.row_count += 1;
+                include_pixel(&mut diff.row_bbox, xx, yy);
+                if diff.row_examples.len() < 12 {
+                    diff.row_examples.push((xx, yy, a, b));
+                }
+            }
+        }
+        if line > 0 {
+            diff.row_scanlines.push((yy, line));
+        }
+    }
+    diff
+}
+
+#[test]
+fn tooltip_pixel_diagnostic_identifies_thin_edge_without_tolerance() {
+    // At 150%, a physical pixel can cover only a fraction of a logical pixel;
+    // the diagnostic retains exact changed pixels rather than forgiving them.
+    let before = image::RgbaImage::from_pixel(120, 51, image::Rgba([100, 100, 100, 255]));
+    let mut after = before.clone();
+    for x in 20..66 {
+        after.put_pixel(x, 2, image::Rgba([99, 99, 99, 255]));
+    }
+    after.put_pixel(5, 1, image::Rgba([0, 0, 0, 255]));
+    let d = pixel_difference(&before, &after, (10, 2, 100, 49));
+    assert_eq!(d.count, 47);
+    assert_eq!(d.row_count, 46);
+    assert_eq!(d.row_bbox, Some((20, 2, 66, 3)));
+    assert_eq!(d.row_scanlines, vec![(2, 46)]);
+    assert_eq!(d.row_examples.len(), 12);
+    assert_eq!(pixel_difference(&after, &after, (10, 2, 100, 49)).count, 0);
 }
 
 #[test]

@@ -43,29 +43,41 @@ jobs:
           # Let the flake see only these three immutable blobs. No commit/push.
           git add -f -- "$ref"
       - name: Compare original and updated GUI under NixOS
+        id: capture
         shell: bash
         run: |
           set -euo pipefail
-          nix build .#checks.x86_64-linux.files-sidebar --no-write-lock-file --print-build-logs \
+          nix build .#checks.x86_64-linux.files-sidebar.evidence --no-write-lock-file --print-build-logs \
             --max-jobs 1 --cores 2 --out-link "$RUNNER_TEMP/sidebar-result"
           mkdir "$RUNNER_TEMP/sidebar-frames"
           cp -rL "$RUNNER_TEMP/sidebar-result/sidebar-frames/." "$RUNNER_TEMP/sidebar-frames/"
           cd "$RUNNER_TEMP/sidebar-frames"
-          for rev in before after; do
-            for scale in 1 1.25 1.5 2; do
-              test -s "$rev-$scale/wide.png"
-              test -s "$rev-$scale/narrow.png"
-              test -s "$rev-$scale/edge-hover-short.png"
-              test -s "$rev-$scale/edge-hover-tooltip.png"
-              test -s "$rev-$scale/edge-wide-hover-short.png"
-              test -s "$rev-$scale/edge-wide-hover.png"
-              test -s "$rev-$scale/geometry.txt"
+          # Preserve failing screenshots too. The explicit test gate below
+          # still fails if any variant, frame, or original assertion fails.
+          if [ "$(cat verdict)" = 0 ]; then
+            for rev in before after; do
+              for scale in 1 1.25 1.5 2; do
+                for frame in wide narrow edge-hover-short edge-hover-tooltip edge-hover-stable edge-wide-hover-short edge-wide-hover; do
+                  test -s "$rev-$scale/$frame.png"
+                done
+                test -s "$rev-$scale/geometry.txt"
+                test -s "$rev-$scale/wayland-geometry.txt"
+                test -s "$rev-$scale/diagnostics.txt"
+              done
             done
-          done
-          sha256sum */*.png */geometry.txt > SHA256SUMS
+          fi
+          find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: files-sidebar-before-after
           path: ${{ runner.temp }}/sidebar-frames
           if-no-files-found: error
           retention-days: 3
+      - name: Require all original native sidebar assertions to pass
+        if: always() && steps.capture.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix build .#checks.x86_64-linux.files-sidebar --no-write-lock-file --print-build-logs \
+            --max-jobs 1 --cores 2 --no-link

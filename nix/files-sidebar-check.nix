@@ -52,25 +52,35 @@ let
     export PATH=/run/current-system/sw/bin
     python3 -B ${src}/tests/platform/files_sidebar_seat.py ${fixture}/bin/fixture-after /tmp/sidebar-frames ${pkgs.lib.optionalString compare "${fixture}/bin/fixture-before"}
   '';
-in pkgs.testers.runNixOSTest {
-  name = "mosaic-files-sidebar-geometry";
-  requiredFeatures.kvm = false;
-  qemu.forceAccel = false;
-  nodes.machine = {
-    users.users.mosaic = { isNormalUser = true; createHome = true; };
-    virtualisation.memorySize = 2048;
-    fonts.packages = [ pkgs.dejavu_fonts ];
-    environment.systemPackages = [
-      labwc pointerFixture pkgs.python3 pkgs.dbus pkgs.grim pkgs.wlr-randr
-      pkgs.shared-mime-info pkgs.adwaita-icon-theme
-    ];
+  # Separate collection from verdict: a failed UI assertion must not destroy
+  # its exact frames, geometry and Wayland evidence before CI can retrieve them.
+  evidence = pkgs.testers.runNixOSTest {
+    name = "mosaic-files-sidebar-geometry-evidence";
+    requiredFeatures.kvm = false;
+    qemu.forceAccel = false;
+    nodes.machine = {
+      users.users.mosaic = { isNormalUser = true; createHome = true; };
+      virtualisation.memorySize = 2048;
+      fonts.packages = [ pkgs.dejavu_fonts ];
+      environment.systemPackages = [
+        labwc pointerFixture pkgs.python3 pkgs.dbus pkgs.grim pkgs.wlr-randr
+        pkgs.shared-mime-info pkgs.adwaita-icon-theme
+      ];
+    };
+    testScript = ''
+      machine.start()
+      machine.wait_for_unit("multi-user.target")
+      status, output = machine.execute("runuser -u mosaic -- ${run}", timeout=600)
+      for line in output.splitlines():
+        if line.startswith(("PASS sidebar ", "FAIL sidebar ", "GTK sidebar diagnostic ")): print(line, flush=True)
+      machine.succeed("mkdir -p /tmp/sidebar-frames; printf '%s\\n' " + str(status) + " > /tmp/sidebar-frames/verdict")
+      machine.copy_from_machine("/tmp/sidebar-frames")
+    '';
   };
-  testScript = ''
-    machine.start()
-    machine.wait_for_unit("multi-user.target")
-    output = machine.succeed("runuser -u mosaic -- ${run}", timeout=360)
-    for line in output.splitlines():
-      if line.startswith("PASS sidebar "): print(line, flush=True)
-    machine.copy_from_machine("/tmp/sidebar-frames")
-  '';
-}
+in pkgs.runCommand "mosaic-files-sidebar-geometry-gate"
+  { passthru = { inherit evidence; }; } ''
+    # This is the actual test. The evidence derivation does NOT certify a pass.
+    test "$(cat ${evidence}/sidebar-frames/verdict)" = 0
+    mkdir -p "$out"
+    ln -s ${evidence}/sidebar-frames "$out/sidebar-frames"
+  ''
