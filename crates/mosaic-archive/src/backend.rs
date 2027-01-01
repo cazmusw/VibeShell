@@ -18,8 +18,8 @@ pub use paged::{HeaderPage, PAGE_ROWS, PagedCatalog};
 #[path = "backend/protocol.rs"]
 mod protocol;
 pub use jobs::{
-    CreateEvent, Stamp, create, create_checked, inspect, repair_rar, sync_plan, test, update,
-    update_for_snapshot, visit, visit_with_limits,
+    CreateEvent, Stamp, create, create_checked, drop_plan, inspect, repair_rar, sync_plan, test,
+    update, update_detailed, update_for_snapshot, visit, visit_with_limits,
 };
 pub(crate) use jobs::{stamp, update_if_unchanged};
 
@@ -116,6 +116,31 @@ pub struct SyncPlan {
     pub replaced: Vec<String>,
     pub removed: Vec<String>,
 }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DropConflict {
+    pub name: String,
+    pub size: u64,
+    pub prior_size: u64,
+    pub date: String,
+    pub prior_date: String,
+    modified_ns: i64,
+    inode: u64,
+    device: u64,
+    prior_crc: u32,
+}
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DropChoice {
+    Skip,
+    Replace,
+    Rename,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct DropDecision {
+    pub row: DropConflict,
+    pub action: DropChoice,
+}
 #[derive(Clone, Debug)]
 pub enum Change {
     SetComment {
@@ -131,6 +156,17 @@ pub enum Change {
     Add {
         sources: Vec<PathBuf>,
         mode: AddMode,
+    },
+    AddAt {
+        sources: Vec<PathBuf>,
+        prefix: String,
+        decisions: Vec<DropDecision>,
+        manifest: String,
+    },
+    Relocate {
+        roots: Vec<String>,
+        prefix: String,
+        move_entries: bool,
     },
     Remove {
         ids: Vec<u64>,

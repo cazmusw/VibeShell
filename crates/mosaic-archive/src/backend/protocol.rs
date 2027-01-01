@@ -63,6 +63,7 @@ fn frames(mut input: impl Read, mut send: impl FnMut((u8, Vec<u8>)) -> bool) -> 
             b'C' => 65535,
             b'!' => 256,
             b'P' => 24,
+            b'M' => 8192,
             b'Z' | b'F' => 0,
             _ => return Err(error("Unknown archive response")),
         };
@@ -129,11 +130,24 @@ pub(super) fn call(
         }
         cmd.arg("--memory-mib").arg(n.to_string());
     }
-    for p in inputs {
+    let strict_sources = request["op"] == "plan_drop"
+        || request
+            .pointer("/change/action")
+            .is_some_and(|a| a == "drop_add");
+    if strict_sources {
+        cmd.arg("--attest-drop-inputs");
+    }
+    for (index, p) in inputs.iter().enumerate() {
         if fs::symlink_metadata(p)?.is_symlink() {
             return Err(invalid("Symbolic link inputs are not followed"));
         }
-        cmd.arg("--input").arg(fs::canonicalize(p)?);
+        // Preserve external paths verbatim for the launcher’s descriptor-relative,
+        // no-follow walk. Canonicalizing first could hide a symbolic-link ancestor.
+        if strict_sources && index > 0 {
+            cmd.arg("--input").arg(p);
+        } else {
+            cmd.arg("--input").arg(fs::canonicalize(p)?);
+        }
     }
     if let Some(p) = out {
         cmd.arg("--output").arg(p);

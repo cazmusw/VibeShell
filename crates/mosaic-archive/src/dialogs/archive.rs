@@ -184,6 +184,17 @@ impl Dialogs {
         inputs: Vec<PathBuf>,
         initial: &str,
     ) {
+        self.create_with_lease(parent, inputs, initial, None);
+    }
+    /// A deferred URI provider may disappear as soon as the drop is finished.
+    /// Keep our own private inputs through the chooser and each queued worker.
+    pub fn create_with_lease(
+        self: &Rc<Self>,
+        parent: &gtk::Window,
+        inputs: Vec<PathBuf>,
+        initial: &str,
+        lease: Option<Arc<tempfile::TempDir>>,
+    ) {
         let share_after = initial == "share";
         let preferences = self.prefs.borrow().clone();
         let edit = initial
@@ -301,7 +312,12 @@ impl Dialogs {
             .first()
             .and_then(|p| p.parent())
             .unwrap_or_else(|| Path::new("."));
-        outdir.set_text(base.to_str().unwrap_or("."));
+        let visible_base = if lease.is_some() {
+            gtk::glib::home_dir()
+        } else {
+            base.to_owned()
+        };
+        outdir.set_text(visible_base.to_str().unwrap_or("."));
         let default_stem: String = if inputs.len() == 1 {
             display_name(&inputs[0])
         } else {
@@ -1033,7 +1049,8 @@ impl Dialogs {
                 }
                 for (files, dst) in planned {
                     let pass = Mutex::new(secret.clone());
-                    let retryable = !preset.encrypt;
+                    let retained = lease.clone();
+                    let retryable = !preset.encrypt && retained.is_none();
                     let data = preset.clone();
                     let selection = selection.clone();
                     let label = display_name(&dst);
@@ -1043,6 +1060,7 @@ impl Dialogs {
                         Kind::Create,
                         &label,
                         Arc::new(move |c: &Context| {
+                            let _keep=&retained;
                             c.archive_path(&dst);
                             c.phase(crate::scheduler::Phase::Preparing);
                             let secret = pass.lock().map_err(|_| io::Error::other("Password unavailable"))?.take();

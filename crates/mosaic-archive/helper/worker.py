@@ -82,6 +82,10 @@ def run(job,root="/inputs",dest="/output/archive"):
             zip_comment.encode(comment)
         writer.create(paths,job["names"],dest,opts,pw,emit)
         if comment is not None:zip_comment.set_comment(dest,comment)
+    elif op=="plan_drop":
+        import zipfile, drop_review
+        zip_edit.require_editable(paths[0])
+        with zipfile.ZipFile(paths[0]) as z:drop_review.preview(z,paths[1:],job['names'],job['prefix'],emit)
     elif op=="plan_sync":
         zip_edit.require_editable(paths[0]); zip_edit.plan(paths[0],paths[1:],job["names"],emit)
     elif op=="update":

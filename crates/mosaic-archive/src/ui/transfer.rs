@@ -14,19 +14,30 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-struct Transfer {
-    files: Vec<PathBuf>,
+pub(super) struct Transfer {
+    pub(super) files: Vec<PathBuf>,
     temp: Option<tempfile::TempDir>,
 }
 
-fn prepare(
+pub(super) struct Extraction<'a> {
+    pub runtime: &'a Path,
+    pub cancel: &'a AtomicBool,
+    pub secret: Option<&'a str>,
+    pub progress: &'a mut dyn FnMut(&security::ExtractProgress),
+}
+pub(super) fn prepare(
     source: &Path,
     index: &Index,
     rows: &[Arc<Item>],
     ids: Vec<u64>,
-    runtime: &Path,
-    cancel: &AtomicBool,
+    target: Extraction<'_>,
 ) -> io::Result<Transfer> {
+    let Extraction {
+        runtime,
+        cancel,
+        secret,
+        progress,
+    } = target;
     let names = rows
         .iter()
         .map(|r| {
@@ -48,6 +59,11 @@ fn prepare(
             "Refresh the archive and select files again",
         ));
     }
+    use std::os::unix::fs::MetadataExt;
+    let md = runtime.symlink_metadata()?;
+    if !md.is_dir() || md.uid() != rustix::process::getuid().as_raw() || md.mode() & 0o077 != 0 {
+        return Err(io::Error::other("Private runtime directory required"));
+    }
     let temp = tempfile::Builder::new()
         .prefix("mosaic-selection-")
         .permissions(std::fs::Permissions::from_mode(0o700))
@@ -56,7 +72,7 @@ fn prepare(
         selected: Some(ids),
         ..Default::default()
     };
-    security::extract(source, temp.path(), &opts, None, cancel, &mut |_, _| {})?;
+    security::extract_detailed(source, temp.path(), &opts, secret, cancel, progress)?;
     if !index.matches(source) {
         return Err(io::Error::other("Archive changed"));
     }
@@ -96,9 +112,21 @@ pub(super) fn transfer(w: &Rc<Window>) {
     let previous = clipboard.content();
     w.notice(tr("Подготовка файлов…", "Preparing files…"));
     glib::spawn_future_local(async move {
-        let result =
-            gio::spawn_blocking(move || prepare(&source, &index, &rows, ids, &runtime, &cancel))
-                .await;
+        let result = gio::spawn_blocking(move || {
+            prepare(
+                &source,
+                &index,
+                &rows,
+                ids,
+                Extraction {
+                    runtime: &runtime,
+                    cancel: &cancel,
+                    secret: None,
+                    progress: &mut |_| {},
+                },
+            )
+        })
+        .await;
         let Some(w) = weak.upgrade() else { return };
         let batch = match result {
             Ok(Ok(batch)) => batch,

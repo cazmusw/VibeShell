@@ -348,8 +348,24 @@ pub fn settings(w: &Rc<Window>, page: u32) {
         set_summary(&summary, &initial.toolbar);
         toolbar.append(&summary);
         let keys = [
-            "add", "extract", "test", "preview", "remove", "find", "wizard", "info", "repair",
-            "comment", "sfx", "convert", "open", "create", "checksum", "jobs", "advanced",
+            "add",
+            "extract",
+            "test",
+            "preview",
+            "remove",
+            "find",
+            "wizard",
+            "info",
+            "antivirus",
+            "repair",
+            "comment",
+            "sfx",
+            "convert",
+            "open",
+            "create",
+            "checksum",
+            "jobs",
+            "advanced",
         ];
         let captions = keys.map(commands::title);
         let pick = dropdown(&toolbar, tr("Команда", "Command"), &captions, 0);

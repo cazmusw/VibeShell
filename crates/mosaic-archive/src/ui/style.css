@@ -376,3 +376,7 @@ window.mosaic-surface:not(.archive-frame) spinbutton:focus-within:focus-visible 
 .archive-main gridview child:selected:focus:focus-visible {
     outline-color: var(--archive-on-select);
 }
+
+.archive-drop-here { outline: 2px solid var(--archive-text); outline-offset: -2px; }
+
+.archive-drag-count { background-color: var(--archive-panel); color: var(--archive-text); border: 1px solid var(--archive-text); padding: 3px 6px; }

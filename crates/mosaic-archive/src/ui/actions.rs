@@ -85,6 +85,13 @@ pub fn sensitivity(w: &Window, t: &Tab, ix: Option<&Index>, rows: &[Arc<Item>]) 
                 writable || !archive && (!named || ix.is_some_and(|i| i.directory)),
                 reason,
             ),
+            "antivirus" => (
+                false,
+                tr(
+                    "Обработчик антивирусной проверки не настроен",
+                    "No virus scanner is configured",
+                ),
+            ),
             "sfx" => (
                 false,
                 tr(
@@ -291,15 +298,23 @@ pub(super) fn ids_for(w: &Window, sel: &[Arc<Item>]) -> Vec<u64> {
     let folders = sel
         .iter()
         .filter(|e| e.folder)
-        .map(|e| format!("{}/", clean(&e.path)))
-        .collect::<Vec<_>>();
+        .map(|e| clean(&e.path))
+        .collect::<std::collections::HashSet<_>>();
     for i in sel {
         ids.extend(i.id)
     }
     if !folders.is_empty() {
         for e in &ix.items {
-            if e.id.is_some() && folders.iter().any(|d| clean(&e.path).starts_with(d)) {
-                ids.extend(e.id)
+            if let Some(id) = e.id {
+                let key = clean(&e.path);
+                let mut p = key.as_str();
+                while let Some((parent, _)) = p.rsplit_once('/') {
+                    if folders.contains(parent) {
+                        ids.insert(id);
+                        break;
+                    }
+                    p = parent;
+                }
             }
         }
     }
@@ -379,6 +394,14 @@ pub(super) fn identity(w: &Window) -> Option<(Rc<Tab>, PathBuf, Arc<Index>)> {
     allowed.then_some((t, f, i))
 }
 pub(super) fn update(w: &Rc<Window>, snapshot: (Rc<Tab>, PathBuf, Arc<Index>), change: Change) {
+    update_drop(w, snapshot, change, None)
+}
+pub(super) fn update_drop(
+    w: &Rc<Window>,
+    snapshot: (Rc<Tab>, PathBuf, Arc<Index>),
+    change: Change,
+    mut receipt: Option<super::member_drag::Receipt>,
+) {
     let (t, f, i) = snapshot;
     if !t
         .index
@@ -446,13 +469,13 @@ pub(super) fn update(w: &Rc<Window>, snapshot: (Rc<Tab>, PathBuf, Arc<Index>), c
                 "Archive changed",
             )));
         }
-        mosaic_archive::backend::update_for_snapshot(
+        mosaic_archive::backend::update_detailed(
             &f,
             &change,
             None,
             &ctx.cancel,
-            &mut |n| ctx.progress(n, None, 0, None),
-            reviewed,
+            &mut |n, member| ctx.progress(n, None, 0, member),
+            Some(reviewed),
         )
     });
     match dialogs.enqueue(
@@ -463,18 +486,18 @@ pub(super) fn update(w: &Rc<Window>, snapshot: (Rc<Tab>, PathBuf, Arc<Index>), c
     ) {
         Ok(id) => {
             glib::timeout_add_local(std::time::Duration::from_millis(330), move || {
-                let Some(w) = weak.upgrade() else {
-                    return glib::ControlFlow::Break;
-                };
                 if let Some(j) = dialogs.scheduler.list().into_iter().find(|j| j.id == id) {
                     if j.status.active() {
                         return glib::ControlFlow::Continue;
                     }
                     if j.status == mosaic_archive::scheduler::Status::Completed {
-                        if let Some(t) = tt.upgrade() {
+                        if let Some(r) = receipt.take() {
+                            r.accept();
+                        }
+                        if let (Some(t), Some(w)) = (tt.upgrade(), weak.upgrade()) {
                             w.load(&t)
                         }
-                    } else if let Some(e) = j.message {
+                    } else if let (Some(e), Some(w)) = (j.message, weak.upgrade()) {
                         w.notice(&e)
                     }
                 }

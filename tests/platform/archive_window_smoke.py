@@ -413,7 +413,10 @@ try:
     assert selected(0), 'parent must not count as an archive member'
     invoke('select-all');wait(lambda:selected(4))
     invoke('invert-selection');wait(lambda:selected(0))
-    assert find(local('Files: 5 · Folders: 2','Файлы: 5 · Папки: 2'))
+    # Only two regular files are immediately visible at root; the other
+    # three belong to src/docs. Neither selection nor archive-wide bytes
+    # may silently replace the current-folder count.
+    assert find(local('Files: 2 · Folders: 2','Файлы: 2 · Папки: 2'))
     # The ZIP fixture is larger than its payload; do not mistake overhead for savings.
     with zipfile.ZipFile(backup) as z:
         payload = sum(i.file_size for i in z.infolist())

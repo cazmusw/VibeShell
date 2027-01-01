@@ -7,6 +7,8 @@ on:
       - 'tests/platform/archive_atspi.py'
       - 'tests/platform/test_archive_atspi.py'
       - 'tests/platform/archive_dialog_check.py'
+      - 'tests/platform/archive_drop_members.py'
+      - 'tests/platform/archive_files_wayland.py'
       - 'nix/archive-classic-check.nix'
       - 'nix/archive-sandbox.nix'
       - 'nix/package.nix'
@@ -14,6 +16,11 @@ on:
       - 'flake.lock'
       - '.github/workflows/archive-classic.yml'
   workflow_dispatch:
+    inputs:
+      verify_large:
+        description: Run the separate disk-intensive real 4 GiB bidirectional fixture
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -34,6 +41,8 @@ jobs:
             experimental-features = nix-command flakes
       - name: Verify bounded AT-SPI selection regression
         run: python3 -B tests/platform/test_archive_atspi.py
+      - name: Verify full reviewed drag manifest with actual ZIP worker
+        run: MOSAIC_LIBARCHIVE=libarchive.so.13 python3 -B tests/platform/archive_drop_members.py > /dev/null
       - name: Run archive window and worker
         shell: bash
         run: |
@@ -50,9 +59,60 @@ jobs:
               echo 'Both packaged GUI fixtures passed; captures verified by SHA-256.'
               grep -E 'GTK native frame extent|GTK row geometry|PASS 5-byte|PASS GUI Fresh|Functional checks complete' "$log" | tail -14 | cut -c1-480 || :
             } >> "$GITHUB_STEP_SUMMARY"
+            mkdir archive-evidence
+            cp "$report"/archive-pair/{timing,result}.json archive-evidence/
+            cp "$report"/classic-ru-light-1128x749-1/archive-loaded.png archive-evidence/archive-ru.png
+            cp "$report"/classic-en-dark-640x600-2/archive-loaded.png archive-evidence/archive-en.png
+            python3 - "$report/archive-pair" <<'PY'
+            import json, pathlib, sys
+            root=pathlib.Path(sys.argv[1]);times=json.loads((root/'timing.json').read_text())
+            assert 2<=len(times)<=160
+            with open('frames.txt','w') as out:
+                for i,t in enumerate(times):
+                    f=root/f'frame-{i:04}.png';assert f.is_file()
+                    print(f"file '{f}'",file=out)
+                    print('duration',max(.04,(times[i+1]-t) if i+1<len(times) else .4),file=out)
+                print(f"file '{f}'",file=out)
+            PY
+            ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i frames.txt -c:v libx264 -pix_fmt yuv420p -movflags +faststart archive-evidence/archive-files-drag.mp4
+            (cd archive-evidence && sha256sum *.mp4 *.png *.json > SHA256SUMS)
           else
             code=$?
             echo "Archive GUI check failed (nix exit $code)." >> "$GITHUB_STEP_SUMMARY"
             tail -90 "$log" | cut -c1-480
             exit "$code"
           fi
+      - name: Publish synthetic two-window recording and functional result
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-files-wayland-${{ github.sha }}
+          path: archive-evidence/
+          if-no-files-found: error
+          retention-days: 7
+
+  archive-large:
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_large
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+      - name: Require capacity for private real file transfer, without deleting runner data
+        run: test "$(df -B1 --output=avail /nix | tail -1)" -ge 12884901888
+      - name: Verify actual 4 GiB in both directions under Wayland
+        run: |
+          set -euo pipefail
+          report=$(nix build .#checks.x86_64-linux.archive-large-drop --no-link --no-write-lock-file --print-out-paths --max-jobs 1 --cores 2)
+          cp "$report/archive-pair/result.json" archive-large-result.json
+          python3 - <<'PY'
+          import json
+          r=json.load(open('archive-large-result.json'));assert r['exact_sha256_tree_both_directions'] and r['cases'][0]['logical_bytes']==4<<30
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: archive-large-result-${{ github.sha }}
+          path: archive-large-result.json
+          if-no-files-found: error
+          retention-days: 7

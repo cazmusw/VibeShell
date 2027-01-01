@@ -15,6 +15,8 @@ use std::{
 use tempfile::TempDir;
 #[path = "security/dirs.rs"]
 mod dirs;
+mod received;
+pub use received::own_drop_inputs;
 #[path = "security/publish.rs"]
 mod publish;
 use dirs::{Child, Dir};

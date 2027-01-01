@@ -46,6 +46,12 @@
           desktop = desktopFast;
           labwc = platform.packages.labwc-headless;
         };
+        archive-large-drop = import ./nix/archive-classic-check.nix {
+          inherit pkgs src;
+          desktop = desktopFast;
+          labwc = platform.packages.labwc-headless;
+          large = true;
+        };
         archive-classic = import ./nix/archive-classic-check.nix {
           inherit pkgs src;
           desktop = desktopFast;

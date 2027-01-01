@@ -163,6 +163,7 @@ pub struct Index {
     pub items: Vec<Arc<Item>>,
     pub children: HashMap<String, Vec<usize>>,
     folder_totals: HashMap<String, Option<u64>>,
+    direct_totals: HashMap<String, (usize, usize, Option<u64>)>,
     pub format: String,
     pub bytes: Option<u64>,
     pub unpacked: Option<u64>,
@@ -367,6 +368,12 @@ impl Index {
             sum.checked_add(size?)
         })
     }
+    pub(super) fn direct_totals(&self, at: &str) -> (usize, usize, Option<u64>) {
+        self.direct_totals
+            .get(at)
+            .copied()
+            .unwrap_or((0, 0, Some(0)))
+    }
     fn finish(&mut self) {
         let items = &self.items;
         if !self.directory {
@@ -390,7 +397,14 @@ impl Index {
                 self.folder_totals.insert(dir.clone(), total);
             }
         }
-        for ids in self.children.values_mut() {
+        for (dir, ids) in &mut self.children {
+            let folders = ids.iter().filter(|&&id| items[id].folder).count();
+            let bytes = ids
+                .iter()
+                .filter(|&&id| !items[id].folder)
+                .try_fold(0u64, |sum, &id| sum.checked_add(items[id].size?));
+            self.direct_totals
+                .insert(dir.clone(), (ids.len() - folders, folders, bytes));
             ids.sort_unstable_by(|a, b| {
                 items[*b]
                     .folder

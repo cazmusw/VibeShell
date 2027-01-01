@@ -142,50 +142,7 @@ pub fn wire(w: &Rc<Window>) {
         glib::Propagation::Proceed
     });
     w.table.stack.add_controller(keys);
-    let weak = Rc::downgrade(w);
-    let drop = gtk::DropTarget::new(
-        gtk::gdk::FileList::static_type(),
-        gtk::gdk::DragAction::COPY,
-    );
-    drop.connect_drop(move |_, v, _, _| {
-        let Some(w) = weak.upgrade() else {
-            return false;
-        };
-        let Ok(fl) = v.get::<gtk::gdk::FileList>() else {
-            return false;
-        };
-        let paths = fl
-            .files()
-            .iter()
-            .filter_map(|f| f.path())
-            .collect::<Vec<_>>();
-        if paths.is_empty() {
-            return false;
-        }
-        let Some(t) = w.current() else {
-            return false;
-        };
-        let inspected = t.index.borrow().clone();
-        if inspected.as_deref().is_some_and(|i| !i.directory) {
-            if actions::identity(&w).is_none() {
-                w.notice(tr(
-                    "Нельзя добавлять файлы в этот архив",
-                    "Files cannot be added to this archive",
-                ));
-                return false;
-            }
-            actions::add_files(&w, paths);
-        } else if t.source.borrow().is_none() || inspected.as_deref().is_some_and(|i| i.directory) {
-            for path in paths {
-                w.open(Source::plain(path));
-            }
-        } else {
-            // A named but not yet inspected document is not a blank drop target.
-            return false;
-        }
-        true
-    });
-    w.table.stack.add_controller(drop);
+    super::member_drag::wire(w);
 }
 const COMPLETION_LIMIT: usize = 40;
 static COMPLETION_WORKERS: AtomicUsize = AtomicUsize::new(0);
@@ -1131,6 +1088,29 @@ impl Window {
         self.updating.set(previous);
         self.decorate_address();
         let source = t.source.borrow();
+        let ix = t.index.borrow();
+        if let Some(ix) = ix.as_ref().filter(|i| !i.directory) {
+            let value = format!(
+                "{} · {}",
+                ix.format,
+                ix.unpacked.map(bytes).unwrap_or_else(|| "—".into())
+            );
+            self.address_meta.set_text(&value);
+            self.address_meta.set_tooltip_text(Some(&format!(
+                "{} · {}: {}",
+                ix.format,
+                tr(
+                    "Распакованный размер всего архива, байт",
+                    "Whole archive unpacked size, bytes"
+                ),
+                ix.unpacked
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| "—".into())
+            )));
+            self.address_meta.set_visible(true);
+        } else {
+            self.address_meta.set_visible(false);
+        }
         let directory = t.index.borrow().as_ref().is_some_and(|i| i.directory)
             || source.as_ref().is_some_and(|s| s.file.is_dir());
         self.address_icon
@@ -1238,12 +1218,13 @@ impl Window {
             wipe(&self.details);
             return;
         };
+        let (files, folders, folder_bytes) = ix.direct_totals(&t.nav.borrow().at);
         let mut counts = format!(
             "{}: {} · {}: {}",
             tr("Файлы", "Files"),
-            ix.files,
+            files,
             tr("Папки", "Folders"),
-            ix.dirs
+            folders
         );
         if !t.query.borrow().is_empty() {
             counts.push_str(&format!(
@@ -1265,12 +1246,8 @@ impl Window {
         );
         let data = format!(
             "{}: {}",
-            if ix.directory {
-                tr("Файлы здесь", "Files here")
-            } else {
-                tr("Данные", "Data")
-            },
-            ix.unpacked.map(bytes).unwrap_or_else(|| "—".into())
+            tr("Файлы здесь", "Files here"),
+            folder_bytes.map(bytes).unwrap_or_else(|| "—".into())
         );
         let archive = format!(
             "{}: {}",

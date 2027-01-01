@@ -1,5 +1,7 @@
 """Construct an allowlist of public-to-this-worker regular files without following links."""
 
+import hashlib
+import json
 import os
 import resource
 import stat
@@ -10,11 +12,12 @@ READ = os.O_CLOEXEC | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 
 
 class Pins:
-    def __init__(self, deadline):
+    def __init__(self, deadline, attest=False):
         self.deadline = deadline
         self.fds = []
         self.ids = set()
         self.entries = 0
+        self.observed = [] if attest else None
         self.max_fds = min(8192, resource.getrlimit(resource.RLIMIT_NOFILE)[0] - 32)
 
     def __enter__(self):
@@ -39,6 +42,18 @@ class Pins:
         finally:
             os.close(head)
 
+    @staticmethod
+    def metadata(info):
+        return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    def manifest(self):
+        if self.observed is None:
+            raise ValueError("input attestation not requested")
+        result = hashlib.sha256(b"mosaic.pinned-inputs.v1\0")
+        for digest in sorted(self.observed):
+            result.update(digest)
+        return result.hexdigest()
+
     def mount_input(self, path, name, options):
         def walk(fd, leaf, depth):
             try:
@@ -51,6 +66,9 @@ class Pins:
                 ):
                     raise ValueError("source tree exceeds confined mount limits")
                 info = os.fstat(fd)
+                if self.observed is not None:
+                    row = json.dumps([leaf, self.metadata(info)], ensure_ascii=True, separators=(",", ":")).encode("ascii")
+                    self.observed.append(hashlib.sha256(row).digest())
                 if stat.S_ISDIR(info.st_mode):
                     options.extend(("--dir", leaf))
                     with os.scandir(fd) as entries:
@@ -80,6 +98,8 @@ class Pins:
                                 )
                             finally:
                                 os.close(handle)
+                    if self.observed is not None and self.metadata(info) != self.metadata(os.fstat(fd)):
+                        raise ValueError("source directory changed during review")
                 elif stat.S_ISREG(info.st_mode):
                     self.fds.append(fd)
                     options.extend(("--ro-bind-fd", str(fd), leaf))

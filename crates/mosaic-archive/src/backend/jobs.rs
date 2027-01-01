@@ -515,6 +515,25 @@ pub(crate) fn update_if_unchanged(
     progress: &mut dyn FnMut(u64),
     expected: Option<Stamp>,
 ) -> io::Result<()> {
+    update_detailed(
+        path,
+        change,
+        password,
+        cancel,
+        &mut |n, _| progress(n),
+        expected,
+    )
+}
+/// A drag update reports actual current member and byte counts. Other editing
+/// API users keep their original byte-only callback.
+pub fn update_detailed(
+    path: &Path,
+    change: &Change,
+    password: Option<&str>,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, Option<&str>),
+    expected: Option<Stamp>,
+) -> io::Result<()> {
     let existing = super::edit_access::Existing::inspect(path)?;
     let before = existing.stamp;
     if expected.is_some_and(|s| s != before) {
@@ -535,6 +554,21 @@ pub(crate) fn update_if_unchanged(
             paths.extend(sources.iter().cloned());
             json!({"action":"add","mode":mode})
         }
+        Change::AddAt {
+            sources,
+            prefix,
+            decisions,
+            manifest,
+        } => {
+            overlap(sources, &dir)?;
+            paths.extend(sources.iter().cloned());
+            json!({"action":"drop_add","decisions":decisions,"prefix":prefix,"manifest":manifest})
+        }
+        Change::Relocate {
+            roots,
+            prefix,
+            move_entries,
+        } => json!({"action":"relocate","roots":roots,"prefix":prefix,"move":move_entries}),
         Change::Replace { id, source } => {
             paths.push(source.clone());
             json!({"action":"replace","id":id})
@@ -547,13 +581,32 @@ pub(crate) fn update_if_unchanged(
         .map(|p| basename(p))
         .collect::<io::Result<Vec<_>>>()?;
     let tmp = stage(&dir)?;
+    let mut current = None;
+    let mut completed = 0;
     protocol::call(
         &paths,
         Some(tmp.path()),
         json!({"op":"update","inputs":paths.len(),"names":names,"change":action,"password":password}),
         cancel,
         None,
-        |t, b| progress_tag(t, b, progress),
+        |t, b| {
+            if t == b'M' {
+                let name = std::str::from_utf8(b).map_err(|_| error("Invalid progress name"))?;
+                current = Some(
+                    name.chars()
+                        .filter(|c| !c.is_control())
+                        .take(256)
+                        .collect::<String>(),
+                );
+                progress(completed, current.as_deref());
+                Ok(())
+            } else {
+                progress_tag(t, b, &mut |n| {
+                    completed = n;
+                    progress(n, current.as_deref())
+                })
+            }
+        },
     )?;
     tmp.as_file().sync_all()?;
     ensure_active(cancel)?;
@@ -595,6 +648,50 @@ pub fn repair_rar(source: &Path, destination: &Path, cancel: &AtomicBool) -> io:
     Ok(files)
 }
 
+/// No writes. The worker checks these exact conflict records again before replacement.
+pub fn drop_plan(
+    path: &Path,
+    sources: &[PathBuf],
+    prefix: &str,
+    cancel: &AtomicBool,
+) -> io::Result<(Vec<DropConflict>, String)> {
+    let mut inputs = vec![path.to_owned()];
+    inputs.extend_from_slice(sources);
+    let names = sources
+        .iter()
+        .map(|p| basename(p))
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut manifest = None;
+    let mut records = Vec::new();
+    let mut size = 0;
+    protocol::call(
+        &inputs,
+        None,
+        json!({"op":"plan_drop","inputs":inputs.len(),"names":names,"prefix":prefix}),
+        cancel,
+        None,
+        |tag, b| {
+            if tag == b'A' && manifest.is_none() {
+                let m: String = serde_json::from_slice(b)?;
+                if m.len() != 64 || !m.bytes().all(|c| c.is_ascii_hexdigit()) {
+                    return Err(error("Invalid drop manifest"));
+                }
+                manifest = Some(m);
+                return Ok(());
+            }
+            size += b.len();
+            if tag != b'E' || records.len() >= 2048 || size > 768 * 1024 {
+                return Err(error("Drop review exceeds limit"));
+            }
+            records.push(serde_json::from_slice(b)?);
+            Ok(())
+        },
+    )?;
+    Ok((
+        records,
+        manifest.ok_or_else(|| error("Missing reviewed source manifest"))?,
+    ))
+}
 /// A complete desired input set. This function does not modify either side.
 pub fn sync_plan(path: &Path, sources: &[PathBuf], cancel: &AtomicBool) -> io::Result<SyncPlan> {
     let mut inputs = vec![path.to_owned()];

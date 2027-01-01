@@ -43,6 +43,7 @@ pub struct Window {
     pub menu: gtk::PopoverMenuBar,
     pub address: gtk::Entry,
     pub address_icon: gtk::Image,
+    pub address_meta: gtk::Label,
     pub history: gtk::MenuButton,
     pub search: gtk::SearchEntry,
     pub table: Table,
@@ -210,7 +211,7 @@ impl Window {
         let group = |id: &str| match id {
             "add" | "extract" | "test" | "preview" | "remove" => 0,
             "find" | "wizard" | "info" => 1,
-            "repair" | "comment" | "sfx" => 2,
+            "antivirus" | "repair" | "comment" | "sfx" => 2,
             _ => 3,
         };
         for id in &prefs.toolbar {
@@ -358,6 +359,10 @@ impl Window {
             .build();
         address.update_property(&[gtk::accessible::Property::Label(tr("Адрес", "Location"))]);
         nav.append(&address);
+        let address_meta = super::table::label("");
+        address_meta.set_max_width_chars(17);
+        address_meta.set_visible(false);
+        nav.append(&address_meta);
         let history = gtk::MenuButton::builder()
             .icon_name("pan-down-symbolic")
             .tooltip_text(tr("История переходов", "Navigation history"))
@@ -525,6 +530,7 @@ impl Window {
             menu,
             address,
             address_icon,
+            address_meta,
             history,
             search,
             table,

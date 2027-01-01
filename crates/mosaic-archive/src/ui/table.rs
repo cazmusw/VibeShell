@@ -22,7 +22,9 @@ pub const COLS: [(&str, &str, &str, i32); 13] = [
     ("comment", "Комментарий", "Comment", 200),
 ];
 pub fn value(r: &Item, key: &str) -> Option<String> {
-    if r.is_parent() && !matches!(key, "name" | "type") {
+    if (r.is_parent() && !matches!(key, "name" | "type"))
+        || (r.folder && matches!(key, "size" | "packed" | "ratio" | "crc"))
+    {
         return None;
     }
     match key {
@@ -124,7 +126,7 @@ fn factory(k: &'static str, size: i32, tile: bool) -> gtk::SignalListItemFactory
         let r = row(&o);
         b.set_widget_name(&format!("archive-row-{}", i.position()));
         let text = value(&r, k).unwrap_or_else(|| {
-            if r.is_parent() || (r.folder && k == "crc") {
+            if r.is_parent() || r.folder {
                 String::new()
             } else {
                 "—".into()

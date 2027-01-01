@@ -30,6 +30,7 @@ def main():
     )
     parser.add_argument("--input", type=Path, action="append", default=[])
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--attest-drop-inputs", action="store_true")
     parser.add_argument("--memory-mib", type=number(64, 32768), default=512)
     parser.add_argument("--cpu-seconds", type=number(1, 86400), default=1800)
     parser.add_argument("--timeout-seconds", type=number(1, 86400), default=1800)
@@ -61,7 +62,7 @@ def main():
     }
     deadline = time.monotonic() + args.timeout_seconds
     # Enclosing superviser passes only explicitly pinned bytes/regular files.
-    with Pins(deadline) as pins:
+    with Pins(deadline, attest=args.attest_drop_inputs) as pins:
         mounts = []
         for i, path in enumerate(args.input):
             pins.mount_input(path, f"/inputs/{i}", mounts)
@@ -145,6 +146,10 @@ def main():
                 "/run/entry.py",
             )
         )
+        if args.attest_drop_inputs:
+            # Directories become anonymous tmpfs nodes inside the sandbox. Bind
+            # the visible tree to the identities observed on the pinned host fds.
+            command.extend(("--setenv", "MOSAIC_DROP_INPUTS", pins.manifest()))
         command.extend(mounts)
         command.extend(("--remount-ro", "/", "--chdir", "/tmp"))
         fd = os.memfd_create("mosaic-archive-launch", os.MFD_CLOEXEC)

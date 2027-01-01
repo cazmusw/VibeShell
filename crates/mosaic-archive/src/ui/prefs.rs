@@ -64,8 +64,17 @@ impl Default for Prefs {
             icons: false,
             small: false,
             toolbar: [
-                "add", "extract", "test", "preview", "remove", "find", "wizard", "info", "repair",
-                "comment", "sfx",
+                "add",
+                "extract",
+                "test",
+                "preview",
+                "remove",
+                "find",
+                "wizard",
+                "info",
+                "antivirus",
+                "comment",
+                "sfx",
             ]
             .into_iter()
             .map(String::from)
@@ -121,6 +130,11 @@ impl Prefs {
                 "add", "extract", "test", "preview", "remove", "find", "wizard", "info", "convert",
                 "repair",
             ]
+            || self.toolbar
+                == [
+                    "add", "extract", "test", "preview", "remove", "find", "wizard", "info",
+                    "repair", "comment", "sfx",
+                ]
         {
             self.toolbar = Self::default().toolbar;
         }
@@ -155,8 +169,17 @@ mod tests {
         assert_eq!(
             p.toolbar,
             [
-                "add", "extract", "test", "preview", "remove", "find", "wizard", "info", "repair",
-                "comment", "sfx"
+                "add",
+                "extract",
+                "test",
+                "preview",
+                "remove",
+                "find",
+                "wizard",
+                "info",
+                "antivirus",
+                "comment",
+                "sfx"
             ]
         );
         assert_eq!(

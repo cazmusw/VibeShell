@@ -98,6 +98,13 @@ pub const COMMANDS: &[Command] = &[
         "edit-select-all-symbolic",
         "<Control>i",
     ),
+    (
+        "antivirus",
+        "Проверка на вирусы",
+        "Virus scan",
+        "security-high-symbolic",
+        "",
+    ),
     ("comment", "Комментарий", "Comment", "document-edit", ""),
     ("sfx", "SFX", "SFX", "application-x-executable", ""),
     (
@@ -427,6 +434,10 @@ fn menu_title(id: &str) -> &'static str {
         "convert" => tr("Конвертация архивов", "Convert archives"),
         "repair" => tr("Восстановить архив", "Repair archive"),
         "comment" => tr("Комментарий к архиву", "Archive comment"),
+        "antivirus" => tr(
+            "Проверка на вирусы (обработчик не настроен)",
+            "Virus scan (no scanner configured)",
+        ),
         "sfx" => tr(
             "Создать SFX-архив (движок не поддерживает)",
             "Create SFX archive (engine does not support)",
@@ -459,7 +470,7 @@ pub fn menu() -> gtk::gio::Menu {
             "_Инструменты",
             "_Tools",
             &[
-                "wizard info convert repair benchmark comment sfx",
+                "wizard info convert repair benchmark antivirus comment sfx",
                 "batch batch-extract compare checksum",
                 "jobs",
             ][..],

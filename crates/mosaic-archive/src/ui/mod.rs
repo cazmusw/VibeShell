@@ -88,3 +88,4 @@ mod symbols;
 mod sync;
 
 mod drag;
+mod member_drag;
