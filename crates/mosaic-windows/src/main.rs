@@ -2,6 +2,7 @@ mod contract;
 mod downloads;
 mod installer;
 mod manager;
+mod native;
 mod service;
 mod ui;
 use std::ffi::OsStr;
@@ -20,8 +21,12 @@ fn main() {
         [] => manager::open(ui),
         [a] if a == OsStr::new("--manage") => manager::open(ui),
         [a] if a == OsStr::new("--downloads") => downloads::open(ui),
+        [a] if a == OsStr::new("--native-manage") => native::open(ui),
         [a] => installer::file(ui, Path::new(a), None, false),
-        _ => Err("Usage: mosaic-windows [--en|--ru] [--manage|-- FILE]".to_string()),
+        _ => Err(
+            "Usage: mosaic-windows [--en|--ru] [--manage|--native-manage|--downloads|-- FILE]"
+                .to_string(),
+        ),
     };
     if let Err(e) = r {
         ui.show(&e, true);

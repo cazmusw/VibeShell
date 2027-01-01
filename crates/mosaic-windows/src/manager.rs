@@ -50,6 +50,14 @@ pub fn open(ui: Ui) -> Result<(), String> {
     let mut options = vec![
         ("downloads".into(), ui.t("Загрузки", "Downloads").into()),
         (
+            "native".into(),
+            ui.t(
+                "Нативный каталог Windows (отдельный режим проверки)…",
+                "Native Windows catalog (separate review mode)…",
+            )
+            .into(),
+        ),
+        (
             "open".into(),
             ui.t("Открыть файл Windows…", "Open Windows file…").into(),
         ),
@@ -80,6 +88,9 @@ pub fn open(ui: Ui) -> Result<(), String> {
     else {
         return Ok(());
     };
+    if id == "native" {
+        return crate::native::open(ui);
+    }
     if id == "downloads" {
         return crate::downloads::open(ui);
     }

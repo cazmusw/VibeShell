@@ -4,7 +4,7 @@ use crate::{contract, ui::Ui};
 use serde_json::Value;
 use std::{path::Path, process::Command};
 
-fn tool() -> Option<&'static str> {
+pub(crate) fn tool() -> Option<&'static str> {
     [
         option_env!("MOSAIC_WINDOWS_CATALOG").unwrap_or(""),
         "/run/current-system/sw/bin/mosaic-windows-catalog",
