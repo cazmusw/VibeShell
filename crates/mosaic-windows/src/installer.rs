@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 pub fn file(ui: Ui, path: &Path, environment: Option<&str>, updating: bool) -> Result<(), String> {
+    let original = path;
     let path = path.canonicalize().map_err(|e| e.to_string())?;
     let info = service::get(&[OsStr::new("--inspect"), path.as_os_str()])?;
     let kind = info["kind"].as_str().ok_or("Unknown Windows file")?;
@@ -103,7 +104,23 @@ pub fn file(ui: Ui, path: &Path, environment: Option<&str>, updating: bool) -> R
         return Ok(());
     }
     let args = contract::launch(&path, install, &runner, selected.as_deref())?;
-    service::run(&args, ui)
+    let receipt = crate::downloads::begin(ui, original, &path, kind, install)?;
+    let result = service::run(&args, ui);
+    if let Some(receipt) = receipt
+        && let Err(reason) = receipt.finish(ui, result.is_ok())
+    {
+        ui.show(
+            &format!(
+                "{}: {reason}",
+                ui.t(
+                    "Не удалось обновить историю загрузок; проверьте состояние файла",
+                    "Download history update failed; check file state"
+                )
+            ),
+            true,
+        );
+    }
+    result
 }
 fn envs(rows: &Value) -> Vec<(String, String)> {
     use std::collections::BTreeMap;

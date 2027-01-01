@@ -48,6 +48,7 @@ pub fn open(ui: Ui) -> Result<(), String> {
     let rows = service::get(&["--list"])?;
     let rows = rows.as_array().ok_or("Invalid application inventory")?;
     let mut options = vec![
+        ("downloads".into(), ui.t("Загрузки", "Downloads").into()),
         (
             "open".into(),
             ui.t("Открыть файл Windows…", "Open Windows file…").into(),
@@ -79,6 +80,9 @@ pub fn open(ui: Ui) -> Result<(), String> {
     else {
         return Ok(());
     };
+    if id == "downloads" {
+        return crate::downloads::open(ui);
+    }
     if id == "open" {
         if let Some(path) = ui.file()? {
             installer::file(ui, &path, None, false)?

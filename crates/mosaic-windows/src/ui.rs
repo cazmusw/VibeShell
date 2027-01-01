@@ -10,7 +10,7 @@ impl Ui {
     pub fn t<'a>(self, ru: &'a str, en: &'a str) -> &'a str {
         if self.en { en } else { ru }
     }
-    fn cmd(self, kind: &str) -> Command {
+    pub(crate) fn cmd(self, kind: &str) -> Command {
         let mut c = Command::new(option_env!("MOSAIC_WINDOWS_DIALOG").unwrap_or("zenity"));
         c.args([kind, "--title=Mosaic Windows"]);
         if matches!(kind, "--question" | "--info" | "--error") {

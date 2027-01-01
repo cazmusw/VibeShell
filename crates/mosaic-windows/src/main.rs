@@ -1,4 +1,5 @@
 mod contract;
+mod downloads;
 mod installer;
 mod manager;
 mod service;
@@ -18,6 +19,7 @@ fn main() {
     let r = match args.as_slice() {
         [] => manager::open(ui),
         [a] if a == OsStr::new("--manage") => manager::open(ui),
+        [a] if a == OsStr::new("--downloads") => downloads::open(ui),
         [a] => installer::file(ui, Path::new(a), None, false),
         _ => Err("Usage: mosaic-windows [--en|--ru] [--manage|-- FILE]".to_string()),
     };
