@@ -64,16 +64,16 @@ jobs:
             cp "$report"/classic-ru-light-1128x749-1/archive-loaded.png archive-evidence/archive-ru.png
             cp "$report"/classic-en-dark-640x600-2/archive-loaded.png archive-evidence/archive-en.png
             python3 - "$report/archive-pair" <<'PY'
-            import json, pathlib, sys
-            root=pathlib.Path(sys.argv[1]);times=json.loads((root/'timing.json').read_text())
-            assert 2<=len(times)<=160
-            with open('frames.txt','w') as out:
-                for i,t in enumerate(times):
-                    f=root/f'frame-{i:04}.png';assert f.is_file()
-                    print(f"file '{f}'",file=out)
-                    print('duration',max(.04,(times[i+1]-t) if i+1<len(times) else .4),file=out)
-                print(f"file '{f}'",file=out)
-            PY
+          import json, pathlib, sys
+          root=pathlib.Path(sys.argv[1]);times=json.loads((root/'timing.json').read_text())
+          assert 2<=len(times)<=160
+          with open('frames.txt','w') as out:
+              for i,t in enumerate(times):
+                  f=root/f'frame-{i:04}.png';assert f.is_file()
+                  print(f"file '{f}'",file=out)
+                  print('duration',max(.04,(times[i+1]-t) if i+1<len(times) else .4),file=out)
+              print(f"file '{f}'",file=out)
+          PY
             ffmpeg -hide_banner -loglevel error -f concat -safe 0 -i frames.txt -c:v libx264 -pix_fmt yuv420p -movflags +faststart archive-evidence/archive-files-drag.mp4
             (cd archive-evidence && sha256sum *.mp4 *.png *.json > SHA256SUMS)
           else
