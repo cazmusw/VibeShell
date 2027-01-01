@@ -116,6 +116,7 @@ fn disclosure(parent: &gtk::Box, row: &gtk::Box, title: &str) -> (gtk::ToggleBut
     let button = gtk::ToggleButton::new();
     button.add_css_class("flat");
     button.add_css_class("files-place-disclosure");
+    button.set_width_request(DISCLOSURE_WIDTH);
     let text = format!("{}: {title}", tr("Вложенные папки"));
     button.set_tooltip_text(Some(&text));
     button.update_property(&[gtk::accessible::Property::Label(&text)]);

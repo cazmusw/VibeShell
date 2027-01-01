@@ -1,10 +1,13 @@
 use super::*;
-use rustix::fs::{Mode, OFlags, open, statvfs};
+use rustix::fs::{Mode, OFlags, ResolveFlags, fstatvfs, open, openat2, statvfs};
 use std::{
     collections::HashMap,
     fs::{File, FileTimes, OpenOptions},
     io::{Read, Seek, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{OpenOptionsExt, PermissionsExt, symlink},
+    },
 };
 
 const BUFFER: usize = 128 * 1024;
@@ -154,25 +157,91 @@ struct Stage {
     path: PathBuf,
     id: Snapshot,
     preserve: bool,
+    pinned: Option<File>,
 }
 impl Stage {
-    fn new(dir: &Path) -> Result<Self> {
+    fn new(dir: &Path, parent: Option<&File>) -> Result<Self> {
         let path = tempfile::Builder::new()
             .prefix(".mosaic-transfer-")
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir_in(dir)?
             .keep();
         let id = Snapshot::read(&path)?;
-        Ok(Self {
+        let mut stage = Self {
             path,
             id,
             preserve: false,
-        })
+            pinned: None,
+        };
+        if let Some(fd) = parent {
+            let child = File::from(
+                openat2(
+                    fd,
+                    stage.path.file_name().unwrap(),
+                    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                    Mode::empty(),
+                    ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH,
+                )
+                .map_err(io::Error::from)?,
+            );
+            if !stage.id.same_id(&Snapshot::new(&child.metadata()?)) {
+                return Err(TransferError::Changed(stage.path.clone()));
+            }
+            stage.pinned = Some(child);
+        }
+        Ok(stage)
     }
 }
 impl Drop for Stage {
     fn drop(&mut self) {
         if self.preserve || self.id.verify_id(&self.path).is_err() {
+            return;
+        }
+        if let Some(fd) = &self.pinned {
+            // The named parent may have moved during copying. Clean only our
+            // own pinned private staging inode, using descriptor-rooted child
+            // removal; the final rmdir is empty-only and identity-checked.
+            let root = fd_path(fd);
+            let mut visit = vec![root.clone()];
+            while let Some(path) = visit.pop() {
+                let part = path.strip_prefix(&root).expect("private subtree");
+                let relative = if part.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    part
+                };
+                if let Ok(child) = openat2(
+                    fd,
+                    relative,
+                    OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                    Mode::empty(),
+                    ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH,
+                ) {
+                    let child = File::from(child);
+                    // Restore owner write permission before recursive cleanup.
+                    let _ = fs::set_permissions(fd_path(&child), fs::Permissions::from_mode(0o700));
+                    if let Ok(entries) = fs::read_dir(fd_path(&child)) {
+                        visit.extend(
+                            entries
+                                .flatten()
+                                .map(|e| root.join(part).join(e.file_name())),
+                        );
+                    }
+                }
+            }
+            if let Ok(entries) = fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                        let _ = fs::remove_dir_all(p);
+                    } else {
+                        let _ = fs::remove_file(p);
+                    }
+                }
+            }
+            if self.id.verify_id(&self.path).is_ok() {
+                let _ = fs::remove_dir(&self.path);
+            }
             return;
         }
         if fs::remove_dir_all(&self.path).is_ok() {
@@ -192,6 +261,60 @@ impl Drop for Stage {
     }
 }
 
+fn fd_path(fd: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+}
+
+// External transfers always rename via the pinned descriptors, including
+// exchange rollback and the no-exchange fallback. Ordinary cut/copy otherwise
+// retains its existing engine contract.
+struct InstallHandles<'a> {
+    parent: &'a File,
+    stage: Option<&'a File>,
+    displayed_parent: &'a Path,
+}
+impl InstallHandles<'_> {
+    fn install(&self, from: &Path, to: &Path, flags: RenameFlags) -> io::Result<()> {
+        if let Some(stage) = self.stage {
+            renameat_with(
+                stage,
+                from.file_name().unwrap(),
+                self.parent,
+                to.file_name().unwrap(),
+                flags,
+            )
+            .map_err(Into::into)
+        } else {
+            renameat_with(CWD, from, CWD, to, flags).map_err(Into::into)
+        }
+    }
+    fn backup(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if let Some(stage) = self.stage {
+            renameat_with(
+                self.parent,
+                from.file_name().unwrap(),
+                stage,
+                to.file_name().unwrap(),
+                RenameFlags::NOREPLACE,
+            )
+            .map_err(Into::into)
+        } else {
+            noreplace(from, to)
+        }
+    }
+    fn recovery_path(&self, stage: &Stage, item: &Path) -> PathBuf {
+        if let Some(fd) = self.stage {
+            // The intended display path may have been renamed. Show where the
+            // actual recovery directory lives, never a transient proc-fd path.
+            let real = fs::read_link(fd_path(fd))
+                .unwrap_or_else(|_| self.displayed_parent.join(stage.path.file_name().unwrap()));
+            real.join(item.file_name().unwrap())
+        } else {
+            item.to_owned()
+        }
+    }
+}
+
 /// Keep a raced-in object or the old file on disk if another writer makes a
 /// rollback impossible. Never unlink the unexpected object to clear the path.
 fn replace(
@@ -200,18 +323,16 @@ fn replace(
     target: &Path,
     old: &Snapshot,
     new: &Snapshot,
-    parent: &File,
+    handles: &InstallHandles<'_>,
 ) -> Result<()> {
-    let exchange = |a: &Path, b: &Path| {
-        renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE).map_err(io::Error::from)
-    };
+    let exchange = |a: &Path, b: &Path| handles.install(a, b, RenameFlags::EXCHANGE);
     match exchange(tmp, target) {
         Ok(()) => {
             stage.preserve = true;
             let stored = Snapshot::read(tmp);
             let unchanged = stored.is_ok_and(|s| old.unchanged_after_rename(&s));
             let success = if unchanged {
-                parent.sync_all()
+                handles.parent.sync_all()
             } else {
                 Err(io::Error::other(tr("Объект изменился во время операции")))
             };
@@ -222,31 +343,40 @@ fn replace(
                     stage.preserve = false;
                     return Err(failure.into());
                 }
-                return Err(TransferError::Recovery(tmp.to_owned(), failure));
+                return Err(TransferError::Recovery(
+                    handles.recovery_path(stage, tmp),
+                    failure,
+                ));
             }
         }
         // Some real removable filesystems implement no-replace but not exchange.
         // Leave the previous object in its private recovery directory until the
         // new entry has been both installed without clobber and synchronized.
         Err(err) if matches!(err.raw_os_error(), Some(22 | 38 | 95)) => {
-            let previous = stage.path.join("previous");
-            noreplace(target, &previous)?;
+            let previous = tmp.with_file_name("previous");
+            handles.backup(target, &previous)?;
             stage.preserve = true;
             let result = (|| -> io::Result<()> {
                 if !Snapshot::read(&previous).is_ok_and(|s| old.unchanged_after_rename(&s)) {
                     return Err(io::Error::other(tr("Объект изменился во время операции")));
                 }
-                noreplace(tmp, target)?;
-                parent.sync_all()
+                handles.install(tmp, target, RenameFlags::NOREPLACE)?;
+                handles.parent.sync_all()
             })();
             if let Err(failure) = result {
                 // If publication already happened, retain BOTH versions until a user
                 // can recover the old one; do not overwrite a third writer's entry.
-                if noreplace(&previous, target).is_ok() {
+                if handles
+                    .install(&previous, target, RenameFlags::NOREPLACE)
+                    .is_ok()
+                {
                     stage.preserve = false;
                     return Err(failure.into());
                 }
-                return Err(TransferError::Recovery(previous, failure));
+                return Err(TransferError::Recovery(
+                    handles.recovery_path(stage, &previous),
+                    failure,
+                ));
             }
         }
         Err(err) => return Err(err.into()),
@@ -261,12 +391,21 @@ pub(super) fn install(
     incoming: &Snapshot,
     parent: &Snapshot,
     expected: Option<&Snapshot>,
-    retire_mode: (Kind, &Snapshot),
+    retire_mode: (Kind, &Snapshot, Option<&DropDirectory>),
     obs: &mut dyn Observer,
 ) -> Result<bool> {
-    let (kind, source_parent) = retire_mode;
+    let (kind, source_parent, guard) = retire_mode;
     let mut warnings = false;
     let dir = target.parent().unwrap();
+    // Pin before enumeration or any asynchronous checkpoint. If a merge
+    // child changed, never allocate, mutate or delete anything in its substitute.
+    let pinned = guard
+        .map(|guard| guard.open_parent(dir, parent))
+        .transpose()?;
+    let anchored_parent = pinned.as_ref().map(fd_path);
+    let work_dir = anchored_parent.as_deref().unwrap_or(dir);
+    let anchored_target = work_dir.join(target.file_name().unwrap());
+    let displayed_target = target;
     let boundary = if kind == Kind::Move && incoming.ty == ObjectType::Directory {
         Some(mount_id(source.parent().unwrap())?)
     } else {
@@ -278,12 +417,27 @@ pub(super) fn install(
         .iter()
         .filter(|(_, s)| s.ty == ObjectType::File && unique.insert((s.dev, s.ino)))
         .fold(0u64, |sum, (_, s)| sum.saturating_add(s.size));
-    let fs = statvfs(dir).map_err(io::Error::from)?;
+    if let Some(guard) = guard {
+        guard.validate_parent(dir, parent)?;
+    }
+    let fs = if let Some(fd) = &pinned {
+        fstatvfs(fd)
+    } else {
+        statvfs(dir)
+    }
+    .map_err(io::Error::from)?;
     if required > fs.f_bavail.saturating_mul(fs.f_frsize) {
         return Err(io::Error::from(io::ErrorKind::StorageFull).into());
     }
-    let mut stage = Stage::new(dir)?;
-    let tmp = stage.path.join("payload");
+    let mut stage = Stage::new(work_dir, pinned.as_ref()).map_err(|e| match e {
+        TransferError::Changed(_) => TransferError::Changed(dir.to_owned()),
+        other => other,
+    })?;
+    let private = stage.pinned.as_ref().map(fd_path);
+    // Keep an independent handle for the rename route (which also needs a
+    // mutable Stage to preserve recovery data on a failed exchange).
+    let stage_fd = stage.pinned.as_ref().map(File::try_clone).transpose()?;
+    let tmp = private.as_deref().unwrap_or(&stage.path).join("payload");
     let mut links = HashMap::<(u64, u64), PathBuf>::new();
     for (rel, snap) in &manifest {
         obs.checkpoint()?;
@@ -322,20 +476,54 @@ pub(super) fn install(
         .iter()
         .map(|(r, _)| Snapshot::read(&at(&tmp, r)))
         .collect::<Result<Vec<_>>>()?;
-    let parent_handle = File::open(dir)?;
+    let parent_handle = if let Some(fd) = &pinned {
+        fd.try_clone()?
+    } else {
+        File::open(dir)?
+    };
+    let handles = InstallHandles {
+        parent: &parent_handle,
+        stage: stage_fd.as_ref(),
+        displayed_parent: dir,
+    };
     obs.checkpoint()?;
     incoming.verify(source)?;
-    parent.verify_id(dir)?;
-    verify_target(target, expected)?;
-    if let Some(old) = expected {
-        replace(&mut stage, &tmp, target, old, &prepared[0], &parent_handle)?;
-        obs.published(target);
+    if let Some(guard) = guard {
+        guard.validate_parent(dir, parent)?;
+        stage
+            .id
+            .verify_id(&stage.path)
+            .map_err(|_| TransferError::Changed(dir.to_owned()))?;
     } else {
-        noreplace(&tmp, target)?;
-        obs.published(target);
+        parent.verify_id(dir)?;
+    }
+    verify_target(&anchored_target, expected).map_err(|e| match e {
+        TransferError::Changed(_) => TransferError::Changed(displayed_target.to_owned()),
+        other => other,
+    })?;
+    if let Some(old) = expected {
+        replace(
+            &mut stage,
+            &tmp,
+            &anchored_target,
+            old,
+            &prepared[0],
+            &handles,
+        )?;
+        obs.published(displayed_target);
+    } else {
+        handles.install(&tmp, &anchored_target, RenameFlags::NOREPLACE)?;
+        obs.published(displayed_target);
         parent_handle.sync_all()?;
     }
     if kind == Kind::Copy {
+        if let Some(guard) = guard {
+            // A rename after the pre-commit identity check cannot redirect
+            // the fd-relative write. It can invalidate the display path,
+            // however. Keep the safely published data and source, but reject
+            // the old URI rather than acknowledge success in a substitute.
+            guard.validate_parent(dir, parent)?;
+        }
         return Ok(warnings);
     }
     retire(
@@ -379,7 +567,7 @@ fn retire(
     }
     let anchored = PathBuf::from(format!("/proc/self/fd/{}", fd.as_raw_fd()));
     let name = anchored.join(source.file_name().unwrap());
-    let mut holding = Stage::new(&anchored)?;
+    let mut holding = Stage::new(&anchored, None)?;
     let held = holding.path.join("original");
     source_parent.verify_id(parent)?;
     target_parent.verify_id(target.parent().unwrap())?;

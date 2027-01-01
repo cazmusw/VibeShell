@@ -1,0 +1,71 @@
+name: Files navigation geometry
+on:
+  push:
+    paths:
+      - 'crates/mosaic-files/src/browser/places*'
+      - 'crates/mosaic-files/src/browser/places/**'
+      - 'crates/mosaic-files/src/explorer*'
+      - 'crates/mosaic-files/src/explorer_icons/**'
+      - 'crates/mosaic-files/src/style.css'
+      - 'tests/platform/files_sidebar_seat.py'
+      - 'nix/files-sidebar-check.nix'
+      - '.github/workflows/files-sidebar.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: files-sidebar-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  layout:
+    name: Files sidebar on Labwc at four measured scales
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Materialize exact before-state tree components in disposable check inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=b62968603203b2263a92bbf7ac83aadc4cb70d8f
+          ref=tests/platform/sidebar-reference
+          mkdir "$ref"
+          for file in browser/places/rows.rs browser/places/tree.rs explorer-sidebar.css; do
+            git show "$base:crates/mosaic-files/src/$file" > "$ref/$(basename "$file")"
+          done
+          # Let the flake see only these three immutable blobs. No commit/push.
+          git add -f -- "$ref"
+      - name: Compare original and updated GUI under NixOS
+        shell: bash
+        run: |
+          set -euo pipefail
+          nix build .#checks.x86_64-linux.files-sidebar --no-write-lock-file --print-build-logs \
+            --max-jobs 1 --cores 2 --out-link "$RUNNER_TEMP/sidebar-result"
+          mkdir "$RUNNER_TEMP/sidebar-frames"
+          cp -rL "$RUNNER_TEMP/sidebar-result/sidebar-frames/." "$RUNNER_TEMP/sidebar-frames/"
+          cd "$RUNNER_TEMP/sidebar-frames"
+          for rev in before after; do
+            for scale in 1 1.25 1.5 2; do
+              test -s "$rev-$scale/wide.png"
+              test -s "$rev-$scale/narrow.png"
+              test -s "$rev-$scale/edge-hover-short.png"
+              test -s "$rev-$scale/edge-hover-tooltip.png"
+              test -s "$rev-$scale/edge-wide-hover-short.png"
+              test -s "$rev-$scale/edge-wide-hover.png"
+              test -s "$rev-$scale/geometry.txt"
+            done
+          done
+          sha256sum */*.png */geometry.txt > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: files-sidebar-before-after
+          path: ${{ runner.temp }}/sidebar-frames
+          if-no-files-found: error
+          retention-days: 3

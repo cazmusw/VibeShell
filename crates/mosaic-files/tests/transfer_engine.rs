@@ -458,3 +458,20 @@ fn explicit_copy_warning_for_an_unrepresentable_file_mode() {
     assert_eq!(fs::read(&r.x).unwrap(), b"fresh");
     assert_eq!(fs::read(r.target()).unwrap(), b"fresh");
 }
+
+#[test]
+fn external_drop_rejects_replaced_folder_and_symlink_ancestors() {
+    let r = Rig::new();
+    let dest = DropDirectory::capture(&r.out).unwrap();
+    let moved = r.out.with_extension("old");
+    fs::rename(&r.out, &moved).unwrap();
+    fs::create_dir(&r.out).unwrap();
+    assert!(dest.validate().is_err());
+    let alias = r.out.with_extension("alias");
+    symlink(&moved, &alias).unwrap();
+    assert!(DropDirectory::capture(&alias).is_err());
+    fs::create_dir(moved.join("sub")).unwrap();
+    assert!(DropDirectory::capture(&alias.join("sub")).is_err());
+    assert!(DropDirectory::capture(&moved.join("sub/..")).is_err());
+    assert!(!r.target().exists());
+}

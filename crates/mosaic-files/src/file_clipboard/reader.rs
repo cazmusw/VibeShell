@@ -91,6 +91,17 @@ async fn read_uri_batch(
 }
 
 pub(crate) async fn read_drop(drop: &gdk::Drop) -> Result<Vec<PathBuf>, glib::Error> {
+    // A real, lazily materialized archive selection may take longer than a
+    // clipboard round-trip. This marker grants no authority: the same bounded
+    // byte reader and local-URI parser remain mandatory.
+    let budget = if drop
+        .formats()
+        .contain_mime_type("application/vnd.mosaic.archive-files-v1")
+    {
+        Duration::from_secs(3600)
+    } else {
+        Duration::from_secs(5)
+    };
     futures_lite::future::or(
         async {
             let (stream, _) = drop
@@ -99,7 +110,7 @@ pub(crate) async fn read_drop(drop: &gdk::Drop) -> Result<Vec<PathBuf>, glib::Er
             local_clipboard_paths(&read_uri_stream(&stream).await?)
         },
         async {
-            glib::timeout_future(Duration::from_secs(5)).await;
+            glib::timeout_future(budget).await;
             Err(invalid_list())
         },
     )

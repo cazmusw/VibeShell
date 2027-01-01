@@ -20,6 +20,9 @@ enum Kind {
     Computer,
 }
 
+// Reserve the same disclosure column for plain and expandable locations.
+const DISCLOSURE_WIDTH: i32 = 20;
+
 struct Sidebar {
     browser: Weak<Browser>,
     entries: RefCell<Vec<rows::Entry>>,
@@ -252,3 +255,7 @@ fn hint(parent: &gtk::Box, text: &str) {
     label.set_max_width_chars(23);
     parent.append(&label);
 }
+
+#[cfg(test)]
+#[path = "places/sidebar_fixture.rs"]
+mod sidebar_fixture;

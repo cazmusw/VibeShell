@@ -70,27 +70,34 @@ impl Tab {
         self.content.add_controller(focus_files);
 
         let tab = Rc::downgrade(self);
-        file_drag::target(
+        file_drag::external_copy_target(
             &self.content,
-            true,
-            move || {
+            move |x, y| {
                 let tab = tab.upgrade()?;
-                let directory = tab.directory().path()?;
-                (tab.create.is_sensitive() && !tab.clipboard.busy.get()).then_some((tab, directory))
-            },
-            |(tab, directory), sources| {
-                if tab.directory().path().as_ref() != Some(&directory)
-                    || tab.clipboard.busy.get()
-                    || !tab.create.is_sensitive()
-                {
-                    return false;
+                // Only genuine blank file-area space denotes the current directory.
+                // Never silently fall back there from a denied/recycled item.
+                if !tab.accepts_external_copy() {
+                    return None;
                 }
-                tab.transfer_batch(Some(Batch {
-                    sources,
-                    kind: Kind::Copy,
-                }));
-                true
+                let mut pick = tab.content.pick(x, y, gtk::PickFlags::DEFAULT);
+                while let Some(w) = pick {
+                    if w == tab.content {
+                        break;
+                    }
+                    if matches!(
+                        w.css_name().as_str(),
+                        "row" | "child" | "header" | "button" | "scrollbar"
+                    ) || w.has_css_class("files-tile")
+                        || w.has_css_class("files-name")
+                    {
+                        return None;
+                    }
+                    pick = w.parent();
+                }
+                Some((tab.directory().path()?, tab))
             },
+            None,
+            Self::receive_external_copy,
         );
         for (button, command) in [
             (&self.back, Command::Back),

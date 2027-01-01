@@ -255,16 +255,121 @@ fn verify_target(target: &Path, expected: Option<&Snapshot>) -> Result<()> {
     Ok(())
 }
 
+/// A dropped URI list may be produced *after* a lengthy extraction. Keep the
+/// selected directory's inode alive throughout negotiation, and match the job's
+/// actual destination against it. Paths with symlink components are not targets.
+pub struct DropDirectory {
+    path: PathBuf,
+    handle: fs::File,
+}
+
+impl DropDirectory {
+    pub fn capture(path: &Path) -> Result<Self> {
+        use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+        if !path.is_absolute()
+            || path
+                .components()
+                .any(|c| c == std::path::Component::ParentDir)
+        {
+            return Err(TransferError::Changed(path.to_owned()));
+        }
+        let fd = openat2(
+            CWD,
+            path,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(io::Error::from)?;
+        Ok(Self {
+            path: path.to_owned(),
+            handle: fd.into(),
+        })
+    }
+    pub fn validate(&self) -> Result<()> {
+        let now = Self::capture(&self.path)?;
+        self.match_snapshot(&Snapshot::new(&now.handle.metadata()?))
+    }
+    /// Open the exact selected/merge child directory relative to the still
+    /// held root. Path revalidation is a UX check; all writes use this fd.
+    fn open_parent(&self, path: &Path, expected: &Snapshot) -> Result<fs::File> {
+        use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+        self.validate()?;
+        let relative = path
+            .strip_prefix(&self.path)
+            .map_err(|_| TransferError::Changed(path.to_owned()))?;
+        if relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(TransferError::Changed(path.to_owned()));
+        }
+        let relative = if relative.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            relative
+        };
+        let open = |base: &fs::File| -> Result<fs::File> {
+            Ok(openat2(
+                base,
+                relative,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::NO_SYMLINKS | ResolveFlags::BENEATH,
+            )
+            .map_err(io::Error::from)?
+            .into())
+        };
+        let fd = open(&self.handle)?;
+        if !expected.same_id(&Snapshot::new(&fd.metadata()?)) {
+            return Err(TransferError::Changed(path.to_owned()));
+        }
+        Ok(fd)
+    }
+    fn validate_parent(&self, path: &Path, expected: &Snapshot) -> Result<()> {
+        let displayed = Self::capture(path)?;
+        if !expected.same_id(&Snapshot::new(&displayed.handle.metadata()?)) {
+            return Err(TransferError::Changed(path.to_owned()));
+        }
+        self.validate()
+    }
+    fn match_snapshot(&self, now: &Snapshot) -> Result<()> {
+        if Snapshot::new(&self.handle.metadata()?).same_id(now) {
+            Ok(())
+        } else {
+            Err(TransferError::Changed(self.path.clone()))
+        }
+    }
+}
+
 pub fn transfer_with(
     source: &Path,
     directory: &Path,
     kind: Kind,
     obs: &mut dyn Observer,
 ) -> Result<Outcome> {
+    transfer_checked(source, directory, kind, obs, None)
+}
+
+fn transfer_checked(
+    source: &Path,
+    directory: &Path,
+    kind: Kind,
+    obs: &mut dyn Observer,
+    guard: Option<&DropDirectory>,
+) -> Result<Outcome> {
     let name = source
         .file_name()
         .ok_or_else(|| io::Error::other(tr("Нужен файл или папка")))?;
-    let dir = directory.canonicalize()?;
+    let dir = if let Some(guard) = guard {
+        if kind != Kind::Copy || directory != guard.path {
+            return Err(TransferError::Changed(directory.to_owned()));
+        }
+        guard.validate()?;
+        directory.to_owned()
+    } else {
+        directory.canonicalize()?
+    };
     let parent = source
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -288,6 +393,10 @@ pub fn transfer_with(
         source: Snapshot::read(&parent)?,
         target: Snapshot::read(&dir)?,
     };
+    if let Some(guard) = guard {
+        guard.validate()?;
+        guard.match_snapshot(&base.target)?;
+    }
     let mut pending = vec![Work::Entry(source.clone(), target.clone(), 0, base)];
     let mut skipped = false;
     let mut warnings = false;
@@ -308,13 +417,19 @@ pub fn transfer_with(
             Work::Entry(src, mut dst, depth, parents) => {
                 parents.source.verify_id(src.parent().unwrap())?;
                 parents.target.verify_id(dst.parent().unwrap())?;
+                if guard.is_some() && depth > 0 {
+                    // A merge child can be renamed while the worker is paused.
+                    obs.checkpoint()?;
+                }
                 if depth > 256 {
                     return Err(io::Error::other(tr("Слишком большая глубина каталогов")).into());
                 }
                 let incoming = Snapshot::read(&src)?;
                 let dest_parent = dst.parent().unwrap().to_owned();
                 let dest_dir = Snapshot::read(&dest_parent)?;
-                if dest_dir.ty != ObjectType::Directory {
+                // Do not rebind a merge to a substitute directory between
+                // the previous identity check and this fresh metadata read.
+                if dest_dir.ty != ObjectType::Directory || !parents.target.same_id(&dest_dir) {
                     return Err(TransferError::Changed(dest_parent));
                 }
                 let mut existing = Snapshot::optional(&dst)?;
@@ -427,9 +542,17 @@ pub fn transfer_with(
                     &incoming,
                     &dest_dir,
                     existing.as_ref(),
-                    (kind, &parents.source),
+                    (kind, &parents.source, guard),
                     obs,
-                )? {
+                )
+                .map_err(|e| match e {
+                    TransferError::Changed(p)
+                        if guard.is_some() && p.starts_with("/proc/self/fd") =>
+                    {
+                        TransferError::Changed(dst.clone())
+                    }
+                    other => other,
+                })? {
                     warnings = true;
                     obs.metadata_warning();
                 }
@@ -452,4 +575,294 @@ struct ParentIds {
 enum Work {
     Entry(PathBuf, PathBuf, usize, ParentIds),
     Finish(PathBuf, Snapshot, ParentIds),
+}
+
+#[cfg(test)]
+mod guarded_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    enum Phase {
+        Scan,
+        Copying,
+        BeforePublish,
+        BetweenChecks,
+    }
+    struct ReplaceDirectory {
+        dest: PathBuf,
+        held: PathBuf,
+        phase: Phase,
+        stages: usize,
+        begun: bool,
+        fired: bool,
+        touched_replacement: bool,
+        symlink_target: bool,
+    }
+    impl ReplaceDirectory {
+        fn replace_dir(&mut self) {
+            fs::rename(&self.dest, &self.held).unwrap();
+            if self.symlink_target {
+                let unrelated = self.held.with_file_name("unrelated");
+                fs::create_dir(&unrelated).unwrap();
+                std::os::unix::fs::symlink(&unrelated, &self.dest).unwrap();
+            } else {
+                fs::create_dir(&self.dest).unwrap();
+            }
+            fs::write(self.dest.join("sentinel"), b"unrelated").unwrap();
+            // The substitute may contain the same staging names. Do not remove
+            // or set attributes on unrelated copies just because names match.
+            for e in fs::read_dir(&self.held).unwrap().flatten() {
+                if e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".mosaic-transfer-")
+                {
+                    let shadow = self.dest.join(e.file_name());
+                    fs::create_dir(&shadow).unwrap();
+                    fs::create_dir(shadow.join("payload")).unwrap();
+                    fs::set_permissions(shadow.join("payload"), fs::Permissions::from_mode(0o711))
+                        .unwrap();
+                    fs::write(shadow.join("payload/sentinel"), b"duplicate name").unwrap();
+                }
+            }
+            self.stages = Self::stages_in(&self.dest);
+            self.fired = true;
+        }
+        fn stages_in(path: &Path) -> usize {
+            fs::read_dir(path)
+                .unwrap()
+                .flatten()
+                .filter(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with(".mosaic-transfer-")
+                })
+                .count()
+        }
+    }
+    impl Observer for ReplaceDirectory {
+        fn decide(&mut self, conflict: &Conflict) -> ConflictPolicy {
+            if conflict.incoming.ty == ObjectType::Directory
+                && conflict.existing.ty == ObjectType::Directory
+            {
+                if matches!(self.phase, Phase::BetweenChecks) {
+                    self.begun = true;
+                }
+                ConflictPolicy::MergeDirectories
+            } else {
+                ConflictPolicy::Replace
+            }
+        }
+        fn begin_entry(&mut self, _: &Path) {
+            self.begun = true;
+        }
+        fn bytes(&mut self, _: u64) {
+            if matches!(self.phase, Phase::Copying) && !self.fired {
+                self.replace_dir();
+            }
+            if self.fired {
+                self.touched_replacement |= Self::stages_in(&self.dest) > self.stages;
+            }
+        }
+        fn checkpoint(&mut self) -> Result<()> {
+            if self.fired {
+                self.touched_replacement |= Self::stages_in(&self.dest) > self.stages;
+            } else if self.begun {
+                if matches!(self.phase, Phase::BetweenChecks) {
+                    // After choosing Merge: decision checkpoint, first child
+                    // work-loop checkpoint, then gap between parent checks.
+                    self.stages += 1;
+                    if self.stages == 3 {
+                        self.replace_dir();
+                    }
+                } else if matches!(self.phase, Phase::Scan) {
+                    // One checkpoint immediately after begin_entry, another
+                    // during scan, both before stage allocation.
+                    self.stages += 1;
+                    if self.stages == 2 {
+                        self.stages = 0;
+                        self.replace_dir();
+                    }
+                } else if matches!(self.phase, Phase::BeforePublish)
+                    && Self::stages_in(&self.dest) > 0
+                {
+                    self.stages += 1;
+                    // File of one block: materialization, reading, comparing,
+                    // applying metadata, then pre-publication checkpoint.
+                    if self.stages == 5 {
+                        self.replace_dir();
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+    fn race(phase: Phase, nested: bool, symlink_target: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let source_root = root.path().join("source");
+        fs::create_dir(&source_root).unwrap();
+        let target_root = root.path().join("destination");
+        fs::create_dir(&target_root).unwrap();
+        let (source, target_dir) = if nested {
+            let from = source_root.join("nested");
+            let to = target_root.join("nested");
+            fs::create_dir(&from).unwrap();
+            fs::create_dir(&to).unwrap();
+            (from, to)
+        } else {
+            (source_root.clone(), target_root.clone())
+        };
+        let payload = source.join("file");
+        let bytes = b"new bytes";
+        fs::write(&payload, bytes).unwrap();
+        fs::write(target_dir.join("file"), b"existing").unwrap();
+        let guard = DropDirectory::capture(&target_root).unwrap();
+        let held = root.path().join("renamed");
+        let mut observer = ReplaceDirectory {
+            dest: target_dir.clone(),
+            held: held.clone(),
+            phase,
+            stages: 0,
+            begun: false,
+            fired: false,
+            touched_replacement: false,
+            symlink_target,
+        };
+        let incoming = if nested {
+            source.as_path()
+        } else {
+            payload.as_path()
+        };
+        assert!(
+            transfer_checked(
+                incoming,
+                &target_root,
+                Kind::Copy,
+                &mut observer,
+                Some(&guard)
+            )
+            .is_err()
+        );
+        assert!(observer.fired, "injection hook not reached");
+        assert_eq!(fs::read(payload).unwrap(), bytes);
+        assert_eq!(fs::read(held.join("file")).unwrap(), b"existing");
+        assert_eq!(fs::read(target_dir.join("sentinel")).unwrap(), b"unrelated");
+        assert!(!target_dir.join("file").exists());
+        assert_eq!(
+            ReplaceDirectory::stages_in(&held),
+            0,
+            "private staged data left behind after destination rename"
+        );
+        assert!(
+            !observer.touched_replacement,
+            "stage allocated inside substitute"
+        );
+        for e in fs::read_dir(&target_dir).unwrap().flatten() {
+            if e.file_name()
+                .to_string_lossy()
+                .starts_with(".mosaic-transfer-")
+            {
+                assert_eq!(
+                    fs::read(e.path().join("payload/sentinel")).unwrap(),
+                    b"duplicate name"
+                );
+                assert_eq!(
+                    fs::metadata(e.path().join("payload")).unwrap().mode() & 0o777,
+                    0o711
+                );
+            }
+        }
+    }
+    #[test]
+    fn guarded_copy_never_allocates_stage_in_substituted_folder() {
+        race(Phase::Scan, false, false);
+    }
+    #[test]
+    fn guarded_copy_cleanup_remains_anchored_during_copy() {
+        race(Phase::Copying, false, false);
+    }
+    #[test]
+    fn guarded_copy_cleanup_remains_anchored_before_publish_in_merged_child() {
+        race(Phase::BeforePublish, true, false);
+    }
+    #[test]
+    fn guarded_copy_never_rebinds_merge_child_between_parent_checks() {
+        race(Phase::BetweenChecks, true, false);
+    }
+    #[test]
+    fn guarded_copy_never_redirects_into_symlink_substitution() {
+        race(Phase::Copying, false, true);
+    }
+    #[test]
+    fn guarded_copy_does_not_report_published_path_after_destination_rename() {
+        struct MoveOnPublish {
+            original: PathBuf,
+            moved: PathBuf,
+        }
+        impl Observer for MoveOnPublish {
+            fn decide(&mut self, _: &Conflict) -> ConflictPolicy {
+                ConflictPolicy::Replace
+            }
+            fn published(&mut self, _: &Path) {
+                fs::rename(&self.original, &self.moved).unwrap();
+                fs::create_dir(&self.original).unwrap();
+                fs::write(self.original.join("sentinel"), b"unrelated").unwrap();
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("input");
+        fs::write(&input, b"new source").unwrap();
+        for index in 0..2 {
+            let original = root.path().join(format!("target-{index}"));
+            let moved = root.path().join(format!("moved-{index}"));
+            fs::create_dir(&original).unwrap();
+            if index == 1 {
+                fs::write(original.join("input"), b"prior").unwrap();
+            }
+            let guard = DropDirectory::capture(&original).unwrap();
+            let mut observer = MoveOnPublish {
+                original: original.clone(),
+                moved: moved.clone(),
+            };
+            // Publication really completed in the held directory, but its
+            // displayed path is no longer accurate; retain both copies and
+            // report a failure rather than a misleading successful URI.
+            assert!(
+                matches!(transfer_checked(&input,&original,Kind::Copy,&mut observer,Some(&guard)),
+                Err(TransferError::Changed(p)) if p==original)
+            );
+            assert_eq!(fs::read(&input).unwrap(), b"new source");
+            assert_eq!(fs::read(moved.join("input")).unwrap(), b"new source");
+            assert_eq!(fs::read(original.join("sentinel")).unwrap(), b"unrelated");
+            assert!(!original.join("input").exists());
+            assert_eq!(ReplaceDirectory::stages_in(&moved), 0);
+        }
+    }
+    #[test]
+    fn guarded_exchange_and_noreplace_preserve_source_and_real_display_path() {
+        let root = tempfile::tempdir().unwrap();
+        let source_root = root.path().join("source");
+        fs::create_dir(&source_root).unwrap();
+        let dest = root.path().join("destination");
+        fs::create_dir(&dest).unwrap();
+        let input = source_root.join("данные");
+        let output = dest.join("данные");
+        fs::write(&input, b"new source").unwrap();
+        let guard = DropDirectory::capture(&dest).unwrap();
+        for old in [None, Some(b"previous contents")] {
+            if let Some(old) = old {
+                fs::write(&output, old).unwrap();
+            }
+            let result = transfer_checked(
+                &input,
+                &dest,
+                Kind::Copy,
+                &mut Fixed(ConflictPolicy::Replace),
+                Some(&guard),
+            )
+            .unwrap();
+            assert_eq!(result, Outcome::Published(output.clone()));
+            assert_eq!(fs::read(&output).unwrap(), b"new source");
+            assert_eq!(fs::read(&input).unwrap(), b"new source");
+            assert_eq!(ReplaceDirectory::stages_in(&dest), 0);
+        }
+    }
 }

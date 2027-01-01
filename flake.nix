@@ -52,6 +52,10 @@
           labwc = platform.packages.labwc-headless;
           large = true;
         };
+        files-sidebar = import ./nix/files-sidebar-check.nix {
+          inherit pkgs src;
+          labwc = platform.packages.labwc-headless;
+        };
         archive-classic = import ./nix/archive-classic-check.nix {
           inherit pkgs src;
           desktop = desktopFast;

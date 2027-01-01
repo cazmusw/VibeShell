@@ -2,6 +2,8 @@ use crate::file_clipboard;
 use gtk::{gdk, gio, glib, prelude::*};
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
+mod external;
+pub use external::{CopyReceipt, external_copy_target, external_edge_scroll};
 mod local_move;
 mod move_target;
 mod trace;

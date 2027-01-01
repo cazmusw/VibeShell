@@ -118,7 +118,7 @@ impl Observer for Worker {
         self.changed = true;
     }
 }
-fn perform(batch: Batch, dest: &Path, w: &mut Worker) -> Report {
+fn perform(batch: Batch, dest: &Path, w: &mut Worker, guard: Option<&DropDirectory>) -> Report {
     let mut report = Report::default();
     let mut sizes = Vec::new();
     for p in &batch.sources {
@@ -144,7 +144,7 @@ fn perform(batch: Batch, dest: &Path, w: &mut Worker) -> Report {
             s.index = i + 1;
             s.bytes
         };
-        match transfer_with(p, dest, batch.kind, w) {
+        match transfer_checked(p, dest, batch.kind, w, guard) {
             Ok(Outcome::Published(_) | Outcome::PublishedWithMetadataWarning(_)) => {
                 report.completed.insert(p.clone());
                 let mut s = w.ctl.state.lock().unwrap();
@@ -345,6 +345,15 @@ async fn choose(parent: &gtk::Window, c: &Conflict) -> Choice {
 }
 
 pub async fn run(parent: &gtk::Window, batch: Batch, destination: PathBuf) -> Report {
+    run_checked(parent, batch, destination, None).await
+}
+
+pub async fn run_checked(
+    parent: &gtk::Window,
+    batch: Batch,
+    destination: PathBuf,
+    guard: Option<DropDirectory>,
+) -> Report {
     let ctl = Arc::new(Control::default());
     {
         let mut s = ctl.state.lock().unwrap();
@@ -362,7 +371,7 @@ pub async fn run(parent: &gtk::Window, batch: Batch, destination: PathBuf) -> Re
     if let Err(e) = std::thread::Builder::new()
         .name("mosaic-transfer".into())
         .spawn(move || {
-            let r = perform(batch, &destination, &mut w);
+            let r = perform(batch, &destination, &mut w, guard.as_ref());
             let _ = w.tx.send(Message::Finished(r));
         })
     {
@@ -492,4 +501,84 @@ pub async fn run(parent: &gtk::Window, batch: Batch, destination: PathBuf) -> Re
             .buttons([tr("Закрыть")]).default_button(0).cancel_button(0).build().show(Some(parent));
     }
     report
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::*;
+    fn guarded_run(sources: Vec<PathBuf>, path: &Path, guard: &DropDirectory) -> Report {
+        let (tx, _rx) = mpsc::channel();
+        let mut w = Worker {
+            ctl: Default::default(),
+            tx,
+            rules: Default::default(),
+            changed: false,
+            warning: false,
+        };
+        w.rules
+            .insert((ObjectType::File, ObjectType::File), ConflictPolicy::Cancel);
+        perform(
+            Batch {
+                sources,
+                kind: Kind::Copy,
+            },
+            path,
+            &mut w,
+            Some(guard),
+        )
+    }
+    #[test]
+    fn foreign_copy_preserves_staging_and_nested_unicode_bytes_and_empty_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("стадия");
+        let target = root.path().join("приёмник");
+        let folder = source.join("архив ①");
+        let nested = folder.join("ещё");
+        fs::create_dir_all(nested.join("пусто")).unwrap();
+        fs::create_dir(&target).unwrap();
+        let guard = DropDirectory::capture(&target).unwrap();
+        let mut batch = vec![folder.clone()];
+        for i in 0..100u16 {
+            let item = source.join(format!("файл {i}.bin"));
+            fs::write(&item, [0, i as u8, 0xff]).unwrap();
+            batch.push(item);
+        }
+        let leaf = nested.join("кириллица 🎵.bin");
+        fs::write(&leaf, [0xff, 0, 0x82, 0x3f]).unwrap();
+        let result = guarded_run(batch.clone(), &target, &guard);
+        assert!(result.errors == 0 && !result.cancelled && result.changed);
+        assert_eq!(result.completed.len(), batch.len());
+        for item in &batch[1..] {
+            assert_eq!(
+                fs::read(item).unwrap(),
+                fs::read(target.join(item.file_name().unwrap())).unwrap()
+            );
+        }
+        assert_eq!(
+            fs::read(&leaf).unwrap(),
+            fs::read(target.join(leaf.strip_prefix(&source).unwrap())).unwrap()
+        );
+        assert!(target.join("архив ①/ещё/пусто").is_dir());
+        assert!(nested.join("пусто").is_dir());
+    }
+    #[test]
+    fn foreign_drop_conflict_cancel_or_changed_destination_never_reports_success() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("тест");
+        let target = root.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let guard = DropDirectory::capture(&target).unwrap();
+        fs::write(&src, b"source").unwrap();
+        fs::write(target.join("тест"), b"keep original").unwrap();
+        let report = guarded_run(vec![src.clone()], &target, &guard);
+        assert!(report.cancelled && !report.changed && report.completed.is_empty());
+        assert_eq!(fs::read(target.join("тест")).unwrap(), b"keep original");
+        fs::rename(&target, root.path().join("old")).unwrap();
+        fs::create_dir(&target).unwrap();
+        let report = guarded_run(vec![src.clone()], &target, &guard);
+        assert_eq!(report.errors, 1);
+        assert!(report.completed.is_empty() && !report.changed);
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        assert_eq!(fs::read(src).unwrap(), b"source");
+    }
 }

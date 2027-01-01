@@ -61,9 +61,12 @@ impl FileView {
         content.set_transition_type(gtk::StackTransitionType::Crossfade);
         content.set_transition_duration(140);
         let details = file_scroller(&list, gtk::PolicyType::External);
+        mosaic_files::file_drag::external_edge_scroll(&details);
         let table_widths = fit_table_columns(&list, &details.hadjustment(), item_context.clone());
         content.add_named(&details, Some("details"));
-        content.add_named(&file_scroller(&grid, gtk::PolicyType::Never), Some("icons"));
+        let icons = file_scroller(&grid, gtk::PolicyType::Never);
+        mosaic_files::file_drag::external_edge_scroll(&icons);
+        content.add_named(&icons, Some("icons"));
         content.add_named(&empty, Some("empty"));
         Self {
             rows,

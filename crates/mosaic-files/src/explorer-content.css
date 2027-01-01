@@ -65,8 +65,8 @@
 /* The state glyph occupies the same slot for every row, including files and
    verified sizes; updates cannot resize cells or alter row spacing. */
 
-/* Only during an accepted local move. The inset outline does not resize cells. */
-.mosaic-files .files-move-target {
+/* During an accepted local move or external folder copy. The inset outline does not resize cells. */
+.mosaic-files .files-move-target, .mosaic-files .files-external-copy-target {
     background: var(--files-selected);
     outline: 2px solid var(--files-focus);
     outline-offset: -2px;

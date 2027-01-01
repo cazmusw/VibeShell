@@ -21,13 +21,13 @@
 .mosaic-files .files-place-row .files-place-disclosure {
     border: 0;
     border-radius: 0;
-    min-height: 32px;
+    min-height: 34px;
     margin: 0;
     padding: 0 4px;
     background: transparent;
 }
 .mosaic-files .files-place-row .files-place-disclosure {
-    min-width: 22px;
+    min-width: 0;
     padding: 0;
     color: var(--files-secondary);
 }

@@ -1,5 +1,7 @@
 use super::*;
 
+const ICON_SIDE: i32 = 22;
+
 pub(super) struct Entry {
     file: gio::File,
     button: glib::WeakRef<gtk::Button>,
@@ -48,14 +50,17 @@ impl Sidebar {
         place.add_css_class("files-place-button");
         let content = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let image = crate::explorer_icons::navigation(icon, file);
-        image.set_pixel_size(16);
+        image.set_pixel_size(ICON_SIDE);
+        image.set_size_request(ICON_SIDE, ICON_SIDE);
+        image.set_valign(gtk::Align::Center);
+        image.set_halign(gtk::Align::Center);
         let label = gtk::Label::new(Some(name));
         label.set_xalign(0.0);
         label.set_hexpand(true);
         label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         label.set_width_chars(1);
         if matches!(kind, Kind::Location | Kind::Gallery) {
-            content.set_margin_start(22);
+            content.set_margin_start(DISCLOSURE_WIDTH);
         }
         content.append(&image);
         content.append(&label);
@@ -66,13 +71,22 @@ impl Sidebar {
         }
         place.set_child(Some(&content));
         place.update_property(&[gtk::accessible::Property::Label(name)]);
-        if kind == Kind::Gallery {
-            place.set_tooltip_text(Some(tr("Открыть папку изображений")));
-        } else if file.is_native() {
-            place.set_tooltip_text(Some(&file.parse_name()));
-        } else {
-            place.set_tooltip_text(Some(name));
-        }
+        // A fitting name (notably This PC at the bottom of the tree) needs no
+        // overlay. For a clipped caption use GTK's non-interactive tooltip and
+        // its native edge-aware placement, never a popover over the next row.
+        place.set_has_tooltip(true);
+        let caption = label.downgrade();
+        place.connect_query_tooltip(move |button, _, _, _, tip| {
+            let Some(label) = caption.upgrade() else {
+                return false;
+            };
+            if !label.layout().is_ellipsized() {
+                return false;
+            }
+            tip.set_text(Some(&label.text()));
+            tip.set_tip_area(&gdk::Rectangle::new(0, 0, button.width(), button.height()));
+            true
+        });
         let file_for_click = file.clone();
         let sidebar = self.clone();
         place.connect_clicked(move |button| {
