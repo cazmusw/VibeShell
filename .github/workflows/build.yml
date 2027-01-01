@@ -36,6 +36,13 @@ jobs:
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+      - name: Verify native filesystem metadata (unprivileged, same checkout)
+        env:
+          # A trusted sticky ancestor for synthetic editor checkouts, distinct from /dev/shm.
+          TMPDIR: /tmp
+        run: |
+          cargo test --locked -p mosaic-files --features native-fs-tests --test transfer_filesystems
+          python3 -B tests/fs_test_context.py native
       - name: Build and check the package
         run: nix build . --no-write-lock-file --print-build-logs --max-jobs 1 --cores 2
       - name: Run Labwc integration checks

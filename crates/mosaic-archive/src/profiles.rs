@@ -25,7 +25,7 @@ pub const PRESETS: &[(&str, &str, &str)] = &[
     ("custom", "Пользовательское", "Custom"),
 ];
 pub const FORMATS: &[&str] = &[
-    "zip", "7z", "tar", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "tar.lz4",
+    "zip", "7z", "tar", "tar.gz", "tar.xz", "tar.zst", "tar.bz2", "tar.lz4", "rar",
 ];
 pub fn bounds_level(profile: &str, min: u8, max: u8) -> u8 {
     let n = match profile {

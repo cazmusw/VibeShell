@@ -15,7 +15,7 @@ pub mod file_drag;
 pub mod file_properties;
 #[cfg(feature = "file-ui")]
 pub mod file_templates;
-#[cfg(feature = "file-ui")]
+#[cfg(feature = "transfer-engine")]
 pub mod file_transfer;
 #[cfg(feature = "file-ui")]
 pub mod files_locale;

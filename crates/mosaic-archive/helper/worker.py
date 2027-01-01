@@ -56,6 +56,17 @@ def run(job,root="/inputs",dest="/output/archive"):
                 seven.walk(seven_parts(paths,tmp) if multi else path,pw,job.get("selected"),op,emit,extended)
         else:
             reader.walk(paths if multi else path,pw,job.get("selected"),op!="list",output,zip_extra=info)
+    elif op=="index":
+        import paged
+        paged.build(paths,dest,pw,emit)
+    elif op=="index_page":
+        if len(paths)!=1 or pw:raise native.Failure("invalid-input")
+        import paged
+        paged.page(paths[0],job.get("cursor"),job.get("query"),job.get("limit"),emit)
+    elif op=="rar_repair":
+        if count!=1 or pw:raise native.Failure("unsupported-option")
+        import rar_writer
+        rar_writer.repair(paths[0],dest,emit)
     elif op=="create":
         opts=job["options"];comment=opts.get("comment")
         if comment is not None:
@@ -71,6 +82,9 @@ def run(job,root="/inputs",dest="/output/archive"):
             if len(paths)!=1:raise native.Failure("invalid-input")
             zip_comment.copy_edit(paths[0],dest,change.get("comment"),emit)
         else:zip_edit.update(paths[0],dest,paths[1:],job["names"],change,emit)
+        # Never signal readiness to replace an original until the separate product
+        # has been reopened and the decoder has consumed and verified all data.
+        reader.walk(dest,None,None,True,lambda _tag,_data:None)
     else:raise native.Failure("invalid-request")
     emit("Z",b"")
 if __name__=="__main__":

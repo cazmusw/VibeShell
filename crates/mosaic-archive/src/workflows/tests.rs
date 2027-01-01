@@ -285,3 +285,30 @@ fn safe_copy_partial_salvage_and_pdf() {
     .unwrap();
     assert!(pdf_first_page(&pdf, &c).unwrap().starts_with(b"\x89PNG"));
 }
+
+#[test]
+fn external_documents_use_fixed_types_not_member_handlers() {
+    assert_eq!(
+        document_type("hidden/source.py", b"print('hello')")
+            .unwrap()
+            .mime,
+        "text/plain"
+    );
+    assert_eq!(
+        document_type("a.jpg", &[0xff, 0xd8, 0xff, 0xd9])
+            .unwrap()
+            .extension,
+        "jpg"
+    );
+    assert_eq!(
+        document_type("p/report.docx", b"PK\x03\x04data")
+            .unwrap()
+            .extension,
+        "docx"
+    );
+    assert!(document_type("setup.exe", b"example").is_err());
+    assert!(document_type("start.desktop", b"[Desktop Entry]").is_err());
+    assert!(document_type("not-a-document.png", b"plain data").is_err());
+    assert!(document_type("macro.docm", b"PK\x03\x04data").is_err());
+    assert!(document_type("disguised.txt", &[0, 1, 2]).is_err());
+}

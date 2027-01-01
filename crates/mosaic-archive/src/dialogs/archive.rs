@@ -45,6 +45,7 @@ impl Dialogs {
         inputs: Vec<PathBuf>,
         initial: &str,
     ) {
+        let share_after = initial == "share";
         let preferences = self.prefs.borrow().clone();
         let edit = initial
             .strip_prefix("profile:")
@@ -61,7 +62,7 @@ impl Dialogs {
                 saved.volume_bytes = Some(64 * 1024 * 1024);
                 "7z"
             }
-            "wizard:transfer" => {
+            "share" | "wizard:transfer" => {
                 saved.intent = "transfer".into();
                 "zip"
             }
@@ -86,6 +87,28 @@ impl Dialogs {
         let files = page(&tabs, t("Файлы", "Files"));
         let backup = page(&tabs, t("Резервирование", "Backup"));
         let comment_page = page(&tabs, t("Комментарий", "Comment"));
+        let time_page = page(&tabs, t("Время", "Time"));
+        let selection = super::selection::SelectionForm::new(&files, &time_page);
+        let memory = gtk::SpinButton::with_range(64., 16384., 64.);
+        memory.set_value(f64::from(preferences.memory_mib));
+        field(
+            &advanced_page,
+            t("Предел памяти процесса, МиБ", "Worker memory limit, MiB"),
+            &memory,
+        );
+        advanced_page.append(&note(t("Символические ссылки при добавлении не разыменовываются; небезопасные входные данные прекращают создание.", "Symbolic links are never followed when adding files; unsupported input stops creation.")));
+        let recovery = gtk::SpinButton::with_range(0., 10., 1.);
+        field(
+            &advanced_page,
+            t(
+                "RAR: запись восстановления, % (0: нет)",
+                "RAR recovery record, % (0: off)",
+            ),
+            &recovery,
+        );
+        if !backend::rar_writer_enabled() {
+            advanced_page.append(&note(t("RAR/RAR5 можно читать. Для создания нужен отдельно подключённый официальный RARLAB CLI; он не входит в Mosaic.", "RAR/RAR5 can be read. Creation requires a separately configured official RARLAB CLI; Mosaic does not bundle it.")));
+        }
         let general = group(&general_page, t("Имя и формат", "Name and format"));
         let compression = group(&general_page, t("Сжатие", "Compression"));
         let extra = group(
@@ -166,6 +189,7 @@ impl Dialogs {
             t("Отдельный архив на каждую папку", "One archive per folder"),
         ]);
         field(&profiles_box, t("Группировка", "Grouping"), &mode);
+        mode.set_sensitive(!share_after);
         if initial == "batch" {
             mode.set_selected(1);
         }
@@ -239,8 +263,7 @@ impl Dialogs {
             &thread,
         );
         thread.set_value(saved.threads.unwrap_or(0) as f64);
-        let solid =
-            gtk::CheckButton::with_label(t("Непрерывное сжатие 7z", "Solid 7z compression"));
+        let solid = gtk::CheckButton::with_label(t("Непрерывное сжатие", "Solid compression"));
         solid.set_active(saved.solid.unwrap_or(true));
         options.append(&solid);
         let verify = gtk::CheckButton::with_label(t(
@@ -372,17 +395,7 @@ impl Dialogs {
                 volume.set_value((n / 1024) as f64);
             }
         }
-        let comment = gtk::Entry::new();
-        comment.set_max_length(1024);
-        field(
-            &comment_page,
-            t("Комментарий архива", "Archive comment"),
-            &comment,
-        );
-        comment_page.append(&note(t(
-            "Комментарий поддерживается только движком ZIP.",
-            "Comments are available only with ZIP support.",
-        )));
+        let comment = super::comments::form(&comment_page, &win);
         let bind = {
             let f = format.clone();
             let d = method.clone();
@@ -422,8 +435,9 @@ impl Dialogs {
             let nm = names.clone();
             let so = solid.clone();
             let th = thread.clone();
-            let cm = comment.clone();
+            let cm = comment_page.clone();
             let verify = verify.clone();
+            let rr = recovery.clone();
             let b = bind.clone();
             Rc::new(move || {
                 let id = choice(&f);
@@ -433,12 +447,14 @@ impl Dialogs {
                 m.set_model(Some(&gtk::StringList::new(&opts)));
                 m.set_selected(0);
                 m.set_sensitive(!opts.is_empty());
-                v.set_sensitive(cap.volumes);
-                u.set_sensitive(cap.volumes);
+                v.set_sensitive(cap.volumes && !share_after);
+                u.set_sensitive(cap.volumes && !share_after);
                 e.set_sensitive(cap.encrypt);
                 nm.set_sensitive(cap.encrypt_names && e.is_active());
-                so.set_sensitive(id == "7z" && cap.encrypt_names);
-                th.set_sensitive(id == "7z" && cap.encrypt_names);
+                so.set_sensitive((id == "7z" && cap.encrypt_names) || id == "rar");
+                th.set_sensitive(so.is_sensitive());
+                th.set_range(0., if id == "rar" { 64. } else { 128. });
+                rr.set_sensitive(id == "rar");
                 cm.set_sensitive(backend::supports_comment(fmt));
                 verify.set_sensitive(!cap.volumes || v.value_as_int() == 0);
                 b();
@@ -760,6 +776,9 @@ impl Dialogs {
                     return Err(io::Error::other(t("Выберите существующую папку назначения.", "Choose an existing destination folder.")));
                 }
 
+                let recovery_percent = (recovery.is_sensitive() && recovery.value_as_int() > 0).then(|| recovery.value_as_int() as u8);
+                let memory_mib=Some(memory.value_as_int() as u32);
+                let selection = selection.get()?;
                 let preset = gather();
                 preset.validate()?;
                 let format = key(&preset.format).ok_or_else(|| io::Error::other("Format"))?;
@@ -815,8 +834,9 @@ impl Dialogs {
                     let pass = Mutex::new(secret.clone());
                     let retryable = !preset.encrypt;
                     let data = preset.clone();
+                    let selection = selection.clone();
                     let label = display_name(&dst);
-                    let comment = if comment.is_sensitive() { comment.text().to_string() } else { String::new() };
+                    let comment = if comment_page.is_sensitive() {super::comments::value(&comment)?} else {String::new()};
                     let test_after = verify.is_active() && verify.is_sensitive();
                     s.submit(
                         Kind::Create,
@@ -841,6 +861,9 @@ impl Dialogs {
                             }
 
                             let opts = backend::CreateOptions {
+                                selection: selection.clone(),
+                                recovery_percent,
+                                memory_mib,
                                 format,
                                 method: method.clone(),
                                 level,
@@ -875,8 +898,10 @@ impl Dialogs {
                                     && let Ok(cat) = backend::inspect(&dst, secret.as_ref().map(|p| p.as_str()), &c.cancel) {
                                     c.compression_sizes(Some(cat.archive_size), cat.total_size);
                                 }
-                                if test_after {
-                                    backend::test(&dst, secret.as_ref().map(|p| p.as_str()), &c.cancel)?;
+                                if test_after || share_after {
+                                    let verified_path = if opts.volume_bytes.is_some() {dst.with_extension("7z.001")} else {dst.clone()};
+                                    backend::test(&verified_path, secret.as_ref().map(|p| p.as_str()), &c.cancel)?;
+                                    if share_after {super::share::ready(verified_path);}
                                 }
                                 Ok(())
                             });

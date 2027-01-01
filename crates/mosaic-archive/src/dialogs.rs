@@ -1,7 +1,10 @@
 //! Native operation forms; unsupported codec controls are absent rather than simulated.
 mod archive;
+mod comments;
 mod extract;
 mod manages;
+mod selection;
+mod share;
 use crate::{
     backend::{self, Format},
     profiles::{self, Preferences, Preset},
@@ -59,6 +62,7 @@ fn key(f: &str) -> Option<Format> {
     Some(match f {
         "zip" => Format::Zip,
         "7z" => Format::SevenZip,
+        "rar" => Format::Rar,
         "tar" => Format::Tar,
         "tar.gz" => Format::TarGz,
         "tar.xz" => Format::TarXz,

@@ -1,428 +1,508 @@
-use crate::locale::tr;
-use gtk::{glib, pango, prelude::*};
+//! Per-tab search state. Path payloads live in a private on-disk session; GTK
+//! keeps counters, one preview and at most one 200-row page.
+use crate::locale::{self, tr};
+use gtk::{gio, glib, pango, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::AtomicBool,
+    sync::Arc,
 };
-
+use tempfile::TempDir;
+mod results;
+mod scheduler;
 mod worker;
 
-type Reveal = Rc<dyn Fn(&Path)>;
-
-struct Full {
-    window: gtk::Window,
-    results: gtk::ListBox,
-    status: gtk::Label,
-    stop: gtk::Button,
+fn label(ru: &'static str, en: &'static str) -> &'static str {
+    if locale::current() == locale::Language::English {
+        en
+    } else {
+        ru
+    }
 }
-
+const SCOPES: [&str; 6] = ["folder", "recursive", "disk", "home", "system", "selected"];
+type Action = Rc<dyn Fn(&Path)>;
 struct Live {
     strip: gtk::Box,
     preview: gtk::Button,
-    label: gtk::Label,
-    all: gtk::Button,
-    full: RefCell<Option<Full>>,
-    reveal: Reveal,
-    paths: RefCell<Vec<PathBuf>>,
-    key: RefCell<Option<(String, bool)>>,
+    summary: gtk::Button,
+    scope: gtk::DropDown,
+    locations: RefCell<Vec<PathBuf>>,
+    entry: glib::WeakRef<gtk::SearchEntry>,
+    current: Box<dyn Fn() -> Option<PathBuf>>,
+    hidden: Box<dyn Fn() -> bool>,
+    open: Action,
+    reveal: Action,
+    key: RefCell<Option<worker::Request>>,
     generation: Cell<u64>,
     stop: RefCell<Option<worker::Stop>>,
-    interrupted: Cell<bool>,
-    status: Cell<&'static str>,
+    session: RefCell<Option<Arc<TempDir>>>,
+    first: RefCell<Option<worker::Row>>,
+    checking: RefCell<Option<worker::Stop>>,
+    action: RefCell<Option<worker::Stop>>,
+    found: Cell<u64>,
+    checked: Cell<u64>,
+    status: RefCell<String>,
+    full: RefCell<Option<Rc<results::Window>>>,
+    system_files: Cell<bool>,
+    monitor: RefCell<Option<worker::Stop>>,
+    monitor_note: RefCell<String>,
+    pending_update: Cell<bool>,
 }
-
 impl Drop for Live {
     fn drop(&mut self) {
+        for slot in [&mut self.action, &mut self.checking, &mut self.monitor] {
+            if let Some(s) = slot.get_mut().take() {
+                s.cancel();
+            }
+        }
         if let Some(stop) = self.stop.get_mut().take() {
             stop.cancel();
         }
     }
 }
-
-/// Keep typing in the original entry. Show the first real system match inline and
-/// open the existing full results window on Enter, sharing the same scan/results.
 pub(super) fn install(
     parent: &gtk::Box,
     after: &gtk::Label,
     entry: &gtk::SearchEntry,
-    hidden: impl Fn() -> bool + Clone + 'static,
+    hidden: impl Fn() -> bool + 'static,
+    current: impl Fn() -> Option<PathBuf> + 'static,
+    open: impl Fn(&Path) + 'static,
     reveal: impl Fn(&Path) + 'static,
 ) {
     let strip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     strip.set_visible(false);
-    let all = gtk::Button::new();
-    all.add_css_class("flat");
-    all.set_tooltip_text(Some(tr("Показать все результаты")));
+    let scope = gtk::DropDown::from_strings(&[
+        label("Текущая папка", "Current folder"),
+        label("Папка и подпапки", "Folder and subfolders"),
+        label("Текущий диск", "Current disk"),
+        label("Домашняя папка", "Home folder"),
+        label("Вся система", "Entire system"),
+        label("Выбранные папки", "Selected locations"),
+    ]);
+    scope.set_selected(1);
+    scope.update_property(&[gtk::accessible::Property::Label(label(
+        "Область поиска",
+        "Search scope",
+    ))]);
+    let summary = gtk::Button::new();
     let preview = gtk::Button::new();
     preview.set_hexpand(true);
+    let txt = gtk::Label::new(None);
+    txt.set_ellipsize(pango::EllipsizeMode::Middle);
+    txt.set_xalign(0.);
+    preview.set_child(Some(&txt));
+    summary.add_css_class("flat");
     preview.add_css_class("flat");
-    let label = gtk::Label::new(None);
-    label.set_xalign(0.0);
-    label.set_ellipsize(pango::EllipsizeMode::Middle);
-    preview.set_child(Some(&label));
-    strip.append(&all);
+    strip.append(&scope);
+    strip.append(&summary);
     strip.append(&preview);
     parent.insert_child_after(&strip, Some(after));
     let live = Rc::new(Live {
         strip,
-        preview,
-        label,
-        all,
+        scope: scope.clone(),
+        preview: preview.clone(),
+        summary: summary.clone(),
+        entry: entry.downgrade(),
+        current: Box::new(current),
+        hidden: Box::new(hidden),
+        open: Rc::new(open),
         reveal: Rc::new(reveal),
-        full: RefCell::default(),
-        paths: RefCell::default(),
-        key: RefCell::default(),
-        generation: Cell::new(0),
-        stop: RefCell::default(),
-        interrupted: Cell::new(false),
-        status: Cell::new(tr("Поиск по доступным каталогам…")),
+        locations: Default::default(),
+        key: Default::default(),
+        generation: Default::default(),
+        stop: Default::default(),
+        session: Default::default(),
+        first: Default::default(),
+        checking: Default::default(),
+        action: Default::default(),
+        found: Default::default(),
+        checked: Default::default(),
+        status: Default::default(),
+        full: Default::default(),
+        system_files: Default::default(),
+        monitor: Default::default(),
+        monitor_note: Default::default(),
+        pending_update: Default::default(),
     });
     let target = Rc::downgrade(&live);
-    live.preview.connect_clicked(move |_| {
-        if let Some(live) = target.upgrade() {
-            let path = live.paths.borrow().first().cloned();
-            if let Some(path) = path {
-                (live.reveal)(&path);
+    preview.connect_clicked(move |_| {
+        if let Some(l) = target.upgrade() {
+            let hit = l.first.borrow().clone();
+            if let Some(row) = hit {
+                l.validate(vec![row.path], |l, rows| {
+                    if let Some(p) = rows.first().and_then(worker::Row::file) {
+                        (l.reveal)(&p);
+                    }
+                });
             }
         }
     });
     let target = Rc::downgrade(&live);
-    live.all.connect_clicked(move |_| {
-        if let Some(live) = target.upgrade() {
-            live.expand();
+    summary.connect_clicked(move |_| {
+        if let Some(l) = target.upgrade() {
+            l.expand();
         }
     });
-    let current = live.clone();
+    let l = live.clone();
     entry.connect_changed(move |entry| {
-        // Invalidate immediately, before the next debounced search-changed.
-        current.reset();
-        if entry.text().trim().is_empty() {
-            current.strip.set_visible(false);
+        l.reset();
+        l.strip.set_visible(!entry.text().trim().is_empty());
+        l.render();
+    });
+    let l = live.clone();
+    entry.connect_search_changed(move |_| l.begin(false));
+    let l = live.clone();
+    entry.connect_activate(move |_| {
+        l.begin(false);
+        l.expand();
+    });
+    let target = Rc::downgrade(&live);
+    scope.connect_selected_notify(move |scope| {
+        let Some(l) = target.upgrade() else { return };
+        if scope.selected() != 5 {
+            l.begin(false);
+            return;
         }
+        let Some(win) = l.strip.root().and_downcast::<gtk::Window>() else {
+            return;
+        };
+        let chooser = gtk::FileDialog::builder()
+            .title(label("Выберите папки", "Select folders"))
+            .build();
+        let target = Rc::downgrade(&l);
+        chooser.select_multiple_folders(Some(&win), None::<&gio::Cancellable>, move |result| {
+            let Some(l) = target.upgrade() else {
+                return;
+            };
+            if l.scope.selected() != 5 {
+                return;
+            }
+            if let Ok(files) = result {
+                let paths: Vec<_> = (0..files.n_items())
+                    .filter_map(|i| files.item(i).and_downcast::<gio::File>()?.path())
+                    .collect();
+                if !paths.is_empty() {
+                    *l.locations.borrow_mut() = paths;
+                    l.begin(false);
+                    return;
+                }
+            }
+            l.scope.set_selected(1);
+        });
     });
-    let current = live.clone();
-    let hidden_for_change = hidden.clone();
-    entry.connect_search_changed(move |entry| {
-        if entry.is_mapped() {
-            current.begin(entry.text().trim(), hidden_for_change());
+    let weak = Rc::downgrade(&live);
+    glib::timeout_add_seconds_local(3, move || {
+        let Some(l) = weak.upgrade() else {
+            return glib::ControlFlow::Break;
+        };
+        if l.strip.is_mapped() && l.found.get() > 0 {
+            l.preview_now();
+            if let Some(f) = l.full.borrow().as_ref() {
+                f.load();
+            }
         }
+        glib::ControlFlow::Continue
     });
-    let current = live.clone();
-    let hidden_for_enter = hidden.clone();
-    entry.connect_activate(move |entry| {
-        current.begin(entry.text().trim(), hidden_for_enter());
-        current.expand();
-    });
-    let current = live.clone();
-    parent.connect_unmap(move |_| {
-        current.reset();
-        current.strip.set_visible(false);
-    });
-    let edit = entry.downgrade();
-    parent.connect_map(move |_| {
-        if let Some(entry) = edit.upgrade() {
-            live.begin(entry.text().trim(), hidden());
+    // Do not cancel when a notebook page is unmapped: that is an ordinary tab switch.
+    let target = Rc::downgrade(&live);
+    parent.connect_destroy(move |_| {
+        if let Some(l) = target.upgrade() {
+            l.reset();
         }
     });
 }
-
 impl Live {
     fn reset(&self) {
         self.generation.set(self.generation.get().wrapping_add(1));
         if let Some(stop) = self.stop.borrow_mut().take() {
             stop.cancel();
         }
-        self.interrupted.set(false);
-        self.key.borrow_mut().take();
-        self.paths.borrow_mut().clear();
-        // Take it out before close: its callback is allowed to borrow full again.
-        let full = self.full.borrow_mut().take();
-        if let Some(full) = full {
-            full.window.close();
+        for slot in [&self.action, &self.checking, &self.monitor] {
+            if let Some(s) = slot.borrow_mut().take() {
+                s.cancel();
+            }
         }
-        self.status.set(tr("Поиск по доступным каталогам…"));
-        self.refresh();
+        let full = self.full.borrow_mut().take();
+        if let Some(f) = full {
+            f.win.close();
+        }
+        self.pending_update.set(false);
+        self.monitor_note.borrow_mut().clear();
+        self.key.borrow_mut().take();
+        self.session.borrow_mut().take();
+        self.first.borrow_mut().take();
+        self.found.set(0);
+        self.checked.set(0);
+        *self.status.borrow_mut() = tr("Поиск по доступным каталогам…").into();
     }
-
-    fn begin(self: &Rc<Self>, query: &str, hidden: bool) {
-        if query.is_empty()
-            || self
-                .key
-                .borrow()
-                .as_ref()
-                .is_some_and(|(q, h)| q == query && *h == hidden)
-        {
+    fn begin(self: &Rc<Self>, reindex: bool) {
+        self.launch(reindex, false);
+    }
+    fn launch(self: &Rc<Self>, reindex: bool, refresh: bool) {
+        let Some(entry) = self.entry.upgrade() else {
+            return;
+        };
+        let text = entry.text();
+        let query = text.trim();
+        if query.is_empty() {
             return;
         }
-        self.start(query, hidden);
-    }
-
-    fn start(self: &Rc<Self>, query: &str, hidden: bool) {
+        let scope = SCOPES
+            .get(self.scope.selected() as usize)
+            .copied()
+            .unwrap_or("recursive");
+        let req = worker::Request {
+            query: query.into(),
+            root: (self.current)().unwrap_or_else(glib::home_dir),
+            scope,
+            locations: self.locations.borrow().clone(),
+            hidden: (self.hidden)(),
+            system_files: self.system_files.get(),
+        };
+        if !refresh && !reindex && self.key.borrow().as_ref() == Some(&req) {
+            return;
+        }
+        let saved = refresh.then(|| {
+            (
+                self.full.take(),
+                self.monitor.take(),
+                self.monitor_note.take(),
+            )
+        });
         self.reset();
-        *self.key.borrow_mut() = Some((query.to_owned(), hidden));
-        let generation = self.generation.get();
-        let (stop, rx) = worker::start(query, hidden);
-        *self.stop.borrow_mut() = Some(stop.clone());
+        if let Some((full, monitor, note)) = saved {
+            self.monitor.replace(monitor);
+            self.monitor_note.replace(note);
+            if let Some(f) = &full {
+                f.invalidate();
+            }
+            self.full.replace(full);
+        }
         self.strip.set_visible(true);
-        self.refresh();
+        *self.key.borrow_mut() = Some(req.clone());
+        let generation = self.generation.get();
+        let (stop, rx) = worker::start(req, reindex);
+        *self.stop.borrow_mut() = Some(stop);
+        self.render();
         let target = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             while let Ok(event) = rx.recv().await {
-                let Some(live) = target.upgrade() else { return };
-                if stop.is_cancelled() || live.generation.get() != generation {
-                    break;
+                let Some(l) = target.upgrade() else {
+                    return;
+                };
+                if l.generation.get() != generation {
+                    return;
                 }
                 match event {
-                    worker::Event::Found(path) => {
-                        if let Some(full) = live.full.borrow().as_ref() {
-                            live.append(full, &path);
+                    worker::Event::Session(dir) => *l.session.borrow_mut() = Some(dir),
+                    worker::Event::Progress(p) => {
+                        l.found.set(p.found);
+                        l.checked.set(p.checked);
+                        if p.found > 0 && (p.done || l.first.borrow().is_none()) {
+                            l.preview_now();
                         }
-                        live.paths.borrow_mut().push(path);
+                        if p.done {
+                            *l.status.borrow_mut() = tr("Поиск завершён").into();
+                            l.stop.borrow_mut().take();
+                        }
+                        let full = l.full.borrow().clone();
+                        if let Some(f) = full
+                            && (p.done || f.needs_more(p.found))
+                        {
+                            f.load();
+                        }
                     }
-                    worker::Event::Finished(limited) => {
-                        live.status.set(if limited {
-                            tr("Достигнут предел результатов. Уточните запрос.")
-                        } else if live.paths.borrow().is_empty() {
-                            tr("По этому запросу ничего не найдено")
-                        } else {
-                            tr("Поиск завершён")
-                        });
-                        live.stop.borrow_mut().take();
+                    worker::Event::Failed(error) => {
+                        *l.status.borrow_mut() =
+                            format!("{}: {}", label("Ошибка поиска", "Search failed"), error);
+                        l.stop.borrow_mut().take();
                     }
                 }
-                live.refresh();
-            }
-            if let Some(live) = target.upgrade() {
-                live.interrupt(generation);
+                l.render();
+                if l.pending_update.get() && l.stop.borrow().is_none() {
+                    l.pending_update.set(false);
+                    l.launch(false, true);
+                    return;
+                }
             }
         });
     }
-
-    fn interrupt(&self, generation: u64) {
-        if self.generation.get() != generation {
+    fn watch(self: &Rc<Self>, enabled: bool) {
+        if let Some(s) = self.monitor.take() {
+            s.cancel();
+        }
+        self.monitor_note.borrow_mut().clear();
+        self.pending_update.set(false);
+        if !enabled {
+            self.render();
             return;
         }
-        let stop = self.stop.borrow_mut().take();
-        if let Some(stop) = stop {
-            stop.cancel();
-            self.interrupted.set(true);
-            self.status.set(tr("Поиск остановлен"));
-            self.refresh();
-        }
-    }
-
-    fn refresh(&self) {
-        let paths = self.paths.borrow();
-        self.all
-            .set_label(&format!("{}: {}", tr("Поиск по системе"), paths.len()));
-        self.preview.set_sensitive(!paths.is_empty());
-        if let Some(first) = paths.first() {
-            // Path is part of the accessible name, not only a visual tooltip.
-            let name = glib::filename_display_basename(first);
-            let parent = first.parent().unwrap_or(first).to_string_lossy();
-            let text = format!("{name}  ·  {parent}");
-            self.label.set_text(&text);
-            self.preview
-                .update_property(&[gtk::accessible::Property::Label(&text)]);
-            self.preview
-                .set_tooltip_text(Some(&first.to_string_lossy()));
-        } else {
-            self.label.set_text(self.status.get());
-            self.preview
-                .update_property(&[gtk::accessible::Property::Label(self.status.get())]);
-            self.preview.set_tooltip_text(None);
-        }
-        let status = format!("{} · {}", self.status.get(), paths.len());
-        self.all
-            .update_property(&[gtk::accessible::Property::Description(&status)]);
-        if let Some(full) = self.full.borrow().as_ref() {
-            full.status.set_text(&status);
-            full.stop.set_sensitive(self.stop.borrow().is_some());
-        }
-    }
-
-    fn append(&self, full: &Full, path: &Path) {
-        let button = gtk::Button::new();
-        button.add_css_class("flat");
-        let row = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let name = gtk::Label::new(Some(&glib::filename_display_basename(path)));
-        let parent = path.parent().unwrap_or(path).to_string_lossy();
-        let location = gtk::Label::new(Some(&parent));
-        location.add_css_class("dim-label");
-        for label in [&name, &location] {
-            label.set_xalign(0.0);
-            label.set_ellipsize(pango::EllipsizeMode::Middle);
-            row.append(label);
-        }
-        button.set_child(Some(&row));
-        button.update_property(&[
-            gtk::accessible::Property::Label(&name.text()),
-            gtk::accessible::Property::Description(&parent),
-        ]);
-        button.set_tooltip_text(Some(&path.to_string_lossy()));
-        let path = path.to_owned();
-        let reveal = self.reveal.clone();
-        let win = full.window.downgrade();
-        button.connect_clicked(move |_| {
-            if let Some(window) = win.upgrade() {
-                window.close();
-                reveal(&path);
+        let Some(req) = self.key.borrow().clone() else {
+            return;
+        };
+        let (stop, rx) = worker::observe(req);
+        self.monitor.replace(Some(stop.clone()));
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(event) = rx.recv().await {
+                let Some(l) = weak.upgrade() else {
+                    return;
+                };
+                if !stop.live() {
+                    return;
+                }
+                match event {
+                    Ok(observed) => {
+                        *l.monitor_note.borrow_mut() = format!(
+                            "{}: {}{}",
+                            label("Под наблюдением", "Watched"),
+                            observed.watching,
+                            if observed.partial {
+                                label(" (частично)", " (partial)")
+                            } else {
+                                ""
+                            }
+                        );
+                        if observed.changed {
+                            if l.stop.borrow().is_none() {
+                                l.launch(false, true);
+                            } else {
+                                l.pending_update.set(true);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        l.monitor.take();
+                        if let Some(f) = l.full.borrow().as_ref() {
+                            f.uncheck_monitor();
+                        }
+                        *l.monitor_note.borrow_mut() = e;
+                    }
+                }
+                l.render();
             }
         });
-        full.results.append(&button);
     }
-
+    fn preview_now(self: &Rc<Self>) {
+        let Some(dir) = self.session.borrow().clone() else {
+            return;
+        };
+        if self.checking.borrow().is_some() {
+            return;
+        }
+        let stop = worker::Stop::default();
+        *self.checking.borrow_mut() = Some(stop.clone());
+        let target = Rc::downgrade(self);
+        let generation = self.generation.get();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || {
+                worker::read(dir.path(), worker::ReadPage::Preview, &stop)
+            })
+            .await;
+            if let Some(l) = target.upgrade()
+                && l.generation.get() == generation
+            {
+                l.checking.borrow_mut().take();
+                *l.first.borrow_mut() = result
+                    .ok()
+                    .and_then(Result::ok)
+                    .and_then(|v| v.into_iter().next());
+                l.render();
+            }
+        });
+    }
+    fn validate(
+        self: &Rc<Self>,
+        paths: Vec<String>,
+        action: impl FnOnce(&Rc<Self>, Vec<worker::Row>) + 'static,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let Some(dir) = self.session.borrow().clone() else {
+            return;
+        };
+        let stop = worker::Stop::default();
+        if let Some(old) = self.action.replace(Some(stop.clone())) {
+            old.cancel();
+        }
+        let target = Rc::downgrade(self);
+        let generation = self.generation.get();
+        glib::spawn_future_local(async move {
+            let token = stop.clone();
+            let result = gio::spawn_blocking(move || {
+                worker::read(dir.path(), worker::ReadPage::Verify(paths), &token)
+            })
+            .await;
+            if let Some(l) = target.upgrade()
+                && l.generation.get() == generation
+                && stop.live()
+            {
+                l.action.borrow_mut().take();
+                if let Ok(Ok(rows)) = result
+                    && !rows.is_empty()
+                {
+                    action(&l, rows);
+                } else {
+                    l.first.borrow_mut().take();
+                    l.render();
+                    l.preview_now();
+                }
+            }
+        });
+    }
+    fn render(&self) {
+        self.summary.set_label(&format!(
+            "{}: {}",
+            label("Результаты", "Results"),
+            self.found.get()
+        ));
+        let mut status = format!(
+            "{} · {}: {} · {}: {}",
+            self.status.borrow(),
+            label("Найдено", "Found"),
+            self.found.get(),
+            label("Проверено", "Checked"),
+            self.checked.get()
+        );
+        if !self.monitor_note.borrow().is_empty() {
+            status.push_str(" · ");
+            status.push_str(&self.monitor_note.borrow());
+        }
+        let path = self.first.borrow().as_ref().and_then(worker::Row::file);
+        self.preview.set_sensitive(path.is_some());
+        let text = path
+            .as_deref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.status.borrow().clone());
+        if let Some(txt) = self.preview.child().and_downcast::<gtk::Label>() {
+            txt.set_text(&text);
+        }
+        self.preview
+            .update_property(&[gtk::accessible::Property::Label(&text)]);
+        self.preview.set_tooltip_text(Some(&text));
+        self.summary
+            .update_property(&[gtk::accessible::Property::Description(&status)]);
+        if let Some(full) = self.full.borrow().as_ref() {
+            full.update(&status, self.found.get(), self.stop.borrow().is_some());
+        }
+    }
     fn expand(self: &Rc<Self>) {
         if let Some(full) = self.full.borrow().as_ref() {
-            full.window.present();
+            full.win.present();
             return;
         }
         let Some(parent) = self.strip.root().and_downcast::<gtk::Window>() else {
             return;
         };
-        let Some((query, hidden)) = self.key.borrow().clone() else {
+        if self.key.borrow().is_none() {
             return;
-        };
-        // Restart interrupted work only on explicit activation, never on a late
-        // debounced search-changed or after a completed scan with the same key.
-        if self.interrupted.get() {
-            self.start(&query, hidden);
         }
-        let generation = self.generation.get();
-        let window = gtk::Window::builder()
-            .application(parent.application().as_ref().expect("Mosaic Files window"))
-            .title(tr("Поиск по системе"))
-            .transient_for(&parent)
-            .destroy_with_parent(true)
-            .modal(true)
-            .default_width(620)
-            .default_height(440)
-            .build();
-        window.add_css_class("mosaic-files");
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        content.set_margin_top(12);
-        content.set_margin_bottom(12);
-        content.set_margin_start(12);
-        content.set_margin_end(12);
-        let heading = gtk::Label::new(Some(&query));
-        heading.add_css_class("heading");
-        heading.set_xalign(0.0);
-        heading.set_ellipsize(pango::EllipsizeMode::End);
-        content.append(&heading);
-        let results = gtk::ListBox::new();
-        results.set_selection_mode(gtk::SelectionMode::None);
-        content.append(
-            &gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Never)
-                .vexpand(true)
-                .child(&results)
-                .build(),
-        );
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let status = gtk::Label::new(None);
-        status.set_xalign(0.0);
-        status.set_hexpand(true);
-        status.set_ellipsize(pango::EllipsizeMode::End);
-        let stop = gtk::Button::with_label(tr("Остановить поиск"));
-        footer.append(&status);
-        footer.append(&stop);
-        content.append(&footer);
-        window.set_child(Some(&content));
-        let target = Rc::downgrade(self);
-        stop.connect_clicked(move |_| {
-            if let Some(live) = target.upgrade() {
-                live.interrupt(generation);
-            }
-        });
-        let keys = gtk::EventControllerKey::new();
-        let win = window.downgrade();
-        keys.connect_key_pressed(move |_, key, _, _| {
-            if key == gtk::gdk::Key::Escape
-                && let Some(window) = win.upgrade()
-            {
-                window.close();
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        window.add_controller(keys);
-        let target = Rc::downgrade(self);
-        window.connect_close_request(move |_| {
-            if let Some(live) = target.upgrade()
-                && live.generation.get() == generation
-            {
-                live.full.borrow_mut().take();
-                live.interrupt(generation);
-            }
-            glib::Propagation::Proceed
-        });
-        let full = Full {
-            window: window.clone(),
-            results,
-            status,
-            stop,
-        };
-        for path in self.paths.borrow().iter() {
-            self.append(&full, path);
-        }
-        *self.full.borrow_mut() = Some(full);
-        self.refresh();
-        window.present();
-    }
-}
-fn search(
-    root: &Path,
-    query: &str,
-    hidden: bool,
-    cancel: &AtomicBool,
-    found: impl FnMut(PathBuf) -> bool,
-) -> bool {
-    let query = glib::casefold(query);
-    let home = (root == Path::new("/")).then(glib::home_dir);
-    mosaic_platform::file_search::search_names(
-        root,
-        home.as_deref(),
-        hidden,
-        cancel,
-        |name| glib::casefold(name.to_string_lossy()).contains(query.as_str()),
-        found,
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::fs;
-
-    #[test]
-    fn searches_nested_names_without_entering_symlinks_or_hidden_directories() {
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("elsewhere/ПЛАН.txt");
-        fs::create_dir(target.parent().unwrap()).unwrap();
-        fs::write(&target, b"").unwrap();
-        fs::create_dir(root.path().join(".private")).unwrap();
-        fs::write(root.path().join(".private/план.txt"), b"").unwrap();
-        std::os::unix::fs::symlink(root.path().join("elsewhere"), root.path().join("link"))
-            .unwrap();
-        let cancel = AtomicBool::new(false);
-        let mut results = Vec::new();
-        let limited = search(root.path(), "план", false, &cancel, |path| {
-            results.push(path);
-            true
-        });
-        assert!(!limited);
-        assert_eq!(results, [target]);
-    }
-
-    #[test]
-    fn stops_when_cancelled() {
-        let root = tempfile::tempdir().unwrap();
-        fs::write(root.path().join("hit"), b"").unwrap();
-        let cancel = AtomicBool::new(true);
-        assert!(!search(root.path(), "hit", true, &cancel, |_| panic!(
-            "cancelled"
-        )));
+        let full = results::Window::new(self, &parent);
+        *self.full.borrow_mut() = Some(full.clone());
+        self.render();
+        full.load();
+        full.win.present();
     }
 }

@@ -8,14 +8,13 @@ use crate::{
     diagnostics,
     file_actions::{CreateKind, create_entry, open_terminal, rename_selection_end, valid_name},
     file_clipboard, file_drag, file_properties, file_templates,
-    file_transfer::{Batch, Kind, transfer},
+    file_transfer::{Batch, Kind, dialog as transfer_dialog},
     files_locale::tr,
     trash,
 };
 use gtk::{gdk, gio, glib, graphene, prelude::*};
 use std::{
     cell::{Cell, RefCell},
-    collections::HashSet,
     path::PathBuf,
     rc::Rc,
 };

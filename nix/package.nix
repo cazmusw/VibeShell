@@ -1,4 +1,4 @@
-{ pkgs, lib, src, system, withFixtures ? true }:
+{ pkgs, lib, src, system, withFixtures ? true, rarPackage ? null }:
 let
   nixosEditor = import ./nixos-editor.nix { inherit pkgs; };
 in pkgs.rustPlatform.buildRustPackage {
@@ -13,6 +13,8 @@ in pkgs.rustPlatform.buildRustPackage {
   nativeBuildInputs = [ pkgs.rustfmt pkgs.clippy pkgs.pkg-config ];
   nativeCheckInputs = [ pkgs.python3 pkgs.util-linux pkgs.gitMinimal ];
   buildInputs = [ pkgs.gtk4 pkgs.gtk4-layer-shell ];
+  MOSAIC_WINDOWS_DIALOG = "${pkgs.zenity}/bin/zenity";
+  MOSAIC_SEARCH_WORKER = "${import ./search.nix { inherit pkgs; }}/bin/mosaic-search";
   MOSAIC_NIXOS_EDITOR = "${nixosEditor}/bin/mosaic-nixos-editor";
   MOSAIC_SETTINGS_APPS = "${import ./settings-apps.nix { inherit pkgs; editor = nixosEditor; }}/bin/mosaic-settings-apps";
   MOSAIC_PACTL = "${pkgs.pulseaudio}/bin/pactl";
@@ -26,13 +28,14 @@ in pkgs.rustPlatform.buildRustPackage {
   MOSAIC_WORKSHOP_BROWSER = "${import ./workshop-browser.nix { inherit pkgs; }}/bin/mosaic-workshop-browser";
   MOSAIC_WALLPAPER_LIVE = "${import ./wallpaper-live.nix { inherit pkgs; }}/bin/mosaic-wallpaper-live";
   MOSAIC_ARCHIVE_COMPONENTS = "libarchive ${(import ./archive-library.nix { inherit pkgs; }).version} (BSD); 7-Zip ${pkgs._7zz.version} (LGPL/BSD, free build); Python ${pkgs.python3.version} (PSF); Poppler ${pkgs.poppler-utils.version} (GPL); Info-ZIP ${pkgs.zip.version} (Info-ZIP); Bubblewrap ${pkgs.bubblewrap.version} (LGPL); BLAKE3 ${pkgs.b3sum.version} (CC0/Apache-2.0)";
+  MOSAIC_ARCHIVE_RAR = if rarPackage == null then "0" else "1";
   MOSAIC_ARCHIVE_SEVENZIP = "1";
   MOSAIC_ARCHIVE_SCHEMA_DIR = pkgs.runCommand "mosaic-archive-schemas" {} ''
     mkdir -p $out
     cp ${../assets/org.mosaic.Archive.Integration.gschema.xml} $out/org.mosaic.Archive.Integration.gschema.xml
     ${pkgs.glib.dev}/bin/glib-compile-schemas --strict $out
   '';
-  MOSAIC_ARCHIVE_WORKER = "${import ./archive-sandbox.nix { inherit pkgs; }}/bin/mosaic-archive-worker";
+  MOSAIC_ARCHIVE_WORKER = "${import ./archive-sandbox.nix { inherit pkgs rarPackage; }}/bin/mosaic-archive-worker";
   MOSAIC_ARCHIVE_CKSUM = "${pkgs.coreutils}/bin/cksum";
   MOSAIC_ARCHIVE_B3SUM = "${pkgs.b3sum}/bin/b3sum";
   MOSAIC_ARCHIVE_BENCHMARK = "${pkgs.writeShellScript "mosaic-archive-benchmark" ''
@@ -79,6 +82,7 @@ in pkgs.rustPlatform.buildRustPackage {
     substituteInPlace $out/share/applications/org.mosaic.Archive.desktop --replace-fail 'Exec=mosaic-archive' "Exec=$out/bin/mosaic-archive"
     install -Dm644 assets/org.mosaic.Archive.svg $out/share/icons/hicolor/scalable/apps/org.mosaic.Archive.svg
     test -x $out/bin/mosaic-archive
+    test -x $out/bin/mosaic-windows
     test -x $out/bin/mosaic-settings
     test -x $out/bin/mosaic-shell
     test -x $out/bin/mosaic-services
@@ -93,8 +97,9 @@ in pkgs.rustPlatform.buildRustPackage {
     python3 tests/desktop_boundaries.py
     python3 tests/session_entry.py
     python3 tests/test_platform_runner.py
-    python3 -B -m unittest discover -s tests -p 'test_settings_apps*.py'
-    python3 tests/test_nixos_editor.py
+    # Real metadata contracts run on the native CI host; keep every other check here.
+    python3 -B tests/fs_test_context.py builder
+    python3 -B -m unittest discover -s tests -p 'test_search_*.py'
     cargo fmt --all --check
     cargo test --offline --locked -p mosaic-ipc -p mosaic-devices -p mosaic-core
     cargo clippy --offline --locked --workspace --all-targets --features desktop -- -D warnings

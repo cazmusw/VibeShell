@@ -1,6 +1,8 @@
 #![cfg(feature = "desktop")]
 
-use mosaic_shell_tools::file_transfer::{Batch, Kind, TransferError, transfer};
+use mosaic_shell_tools::file_transfer::{
+    Batch, ConflictPolicy, Kind, Outcome, TransferError, transfer,
+};
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -54,7 +56,10 @@ fn copies_nested_files_and_preserves_symbolic_links() {
     fs::create_dir(&destination).unwrap();
     fs::write(source.join("child/notes.txt"), "notes").unwrap();
     symlink("child/notes.txt", source.join("shortcut")).unwrap();
-    let copied = transfer(&source, &destination, Kind::Copy, false).unwrap();
+    let copied = transfer(&source, &destination, Kind::Copy, ConflictPolicy::Ask).unwrap();
+    let Outcome::Published(copied) = copied else {
+        panic!("not published")
+    };
     assert_eq!(fs::read(copied.join("child/notes.txt")).unwrap(), b"notes");
     assert_eq!(
         fs::read_link(copied.join("shortcut")).unwrap(),
@@ -77,12 +82,15 @@ fn handles_conflicts_without_overwriting_and_can_keep_both() {
     let existing = destination.join("draft.txt");
     fs::write(&existing, "existing").unwrap();
     assert!(matches!(
-        transfer(&source, &destination, Kind::Move, false),
+        transfer(&source, &destination, Kind::Move, ConflictPolicy::Ask),
         Err(TransferError::Conflict)
     ));
     assert_eq!(fs::read(&source).unwrap(), b"new");
     assert_eq!(fs::read(&existing).unwrap(), b"existing");
-    let moved = transfer(&source, &destination, Kind::Move, true).unwrap();
+    let moved = transfer(&source, &destination, Kind::Move, ConflictPolicy::KeepBoth).unwrap();
+    let Outcome::Published(moved) = moved else {
+        panic!("not published")
+    };
     assert_eq!(moved.file_name().unwrap(), "draft — копия.txt");
     assert_eq!(fs::read(&moved).unwrap(), b"new");
     assert!(!source.exists());
@@ -95,15 +103,58 @@ fn duplicates_in_place_and_rejects_a_directory_inside_itself() {
     let child = source.join("child");
     fs::create_dir_all(&child).unwrap();
     assert!(matches!(
-        transfer(&source, &child, Kind::Copy, false),
+        transfer(&source, &child, Kind::Copy, ConflictPolicy::Ask),
         Err(TransferError::Io(_))
     ));
     assert_eq!(fs::read_dir(&child).unwrap().count(), 0);
-    let copied = transfer(&source, &test.0, Kind::Copy, false).unwrap();
+    let copied = transfer(&source, &test.0, Kind::Copy, ConflictPolicy::Ask).unwrap();
+    let Outcome::Published(copied) = copied else {
+        panic!("not published")
+    };
     assert_eq!(copied.file_name().unwrap(), "folder — копия");
     assert!(copied.join("child").is_dir());
     assert_eq!(
-        transfer(&source, &test.0, Kind::Move, false).unwrap(),
-        source
+        transfer(&source, &test.0, Kind::Move, ConflictPolicy::Ask).unwrap(),
+        Outcome::Published(source)
     );
+}
+
+#[test]
+fn replacing_a_regular_file_commits_payload_not_a_truncated_destination() {
+    let test = TestDirectory::new();
+    let source = test.0.join("отчёт 1.txt");
+    let out = test.0.join("output");
+    fs::create_dir(&out).unwrap();
+    let target = out.join(source.file_name().unwrap());
+    fs::write(&source, "new").unwrap();
+    fs::write(&target, "old").unwrap();
+    assert_eq!(
+        transfer(&source, &out, Kind::Copy, ConflictPolicy::Replace).unwrap(),
+        Outcome::Published(target.clone())
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"new");
+    assert_eq!(fs::read(&source).unwrap(), b"new");
+    assert_eq!(fs::read_dir(out).unwrap().count(), 1);
+}
+
+#[test]
+fn conditional_skip_and_cancel_never_consume_cut_source() {
+    let test = TestDirectory::new();
+    let source = test.0.join("x");
+    let out = test.0.join("output");
+    fs::create_dir(&out).unwrap();
+    fs::write(&source, "NEW").unwrap();
+    fs::write(out.join("x"), "OLD").unwrap();
+    for policy in [ConflictPolicy::Skip, ConflictPolicy::ReplaceIfSizeDiffers] {
+        assert_eq!(
+            transfer(&source, &out, Kind::Move, policy).unwrap(),
+            Outcome::Skipped
+        );
+    }
+    assert!(matches!(
+        transfer(&source, &out, Kind::Move, ConflictPolicy::Cancel),
+        Err(TransferError::Cancelled)
+    ));
+    assert_eq!(fs::read(source).unwrap(), b"NEW");
+    assert_eq!(fs::read(out.join("x")).unwrap(), b"OLD");
 }

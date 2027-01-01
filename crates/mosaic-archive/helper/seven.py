@@ -1,4 +1,5 @@
 """Official 7-Zip adapter. All archive processing stays inside the no-network worker."""
+from selection import members
 import contextlib
 import datetime
 import os
@@ -65,7 +66,7 @@ def generated(paths,names,destination,options,pw,emit):
     with tempfile.TemporaryDirectory(prefix="7z-job-",dir="/tmp") as tmp:
         root=Path(tmp)/"inputs";root.mkdir();out=Path(tmp)/("archive.zip" if is_zip else "archive.7z");prog=Progress(emit)
         # 7-Zip takes names relative to cwd. Stage only validated regular inputs, not aliases.
-        for key,st,fd in sources(paths,names):
+        for key,st,fd in members(sources(paths,names),options.get("selection")):
             target=root/key
             if fd is None:target.mkdir(mode=0o700,parents=True,exist_ok=True)
             else:
@@ -74,7 +75,7 @@ def generated(paths,names,destination,options,pw,emit):
                     while data:=os.read(fd,CHUNK):prog.add(len(data));f.write(data)
                 if target.stat().st_size!=st.st_size or os.fstat(fd).st_mtime_ns!=st.st_mtime_ns:raise native.Failure("source-changed")
                 os.chmod(target,st.st_mode&0o777);os.utime(target,ns=(st.st_mtime_ns,st.st_mtime_ns))
-        listing=Path(tmp)/"names";listing.write_text("\n".join(names)+"\n",encoding="utf-8")
+        listing=Path(tmp)/"names";listing.write_text("\n".join(sorted(x.name for x in root.iterdir()))+"\n",encoding="utf-8")
         drain(["a","-tzip" if is_zip else "-t7z","-bd","-bsp0","-bb0","-y","-spd","-scsUTF-8",*opts,str(out),"@"+str(listing)],pw,root)
         with out.open("rb") as src,open(destination,"wb") as dest:
             while data:=src.read(CHUNK):dest.write(data)

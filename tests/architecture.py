@@ -66,8 +66,9 @@ class WorkspaceBoundaryTest(unittest.TestCase):
         self.assertIn("file-ui", files["features"]["desktop"])
         self.assertNotIn("indexer", files["features"])
         self.assertNotIn("rusqlite", {dep["name"] for dep in files["dependencies"]})
+        self.assertEqual(set(files["features"]["transfer-engine"]), {"dep:rustix", "dep:tempfile"})
         self.assertEqual(set(files["features"]["file-ui"]), {
-            "dep:futures-lite", "dep:gtk", "dep:mosaic-platform", "dep:rustix", "dep:tempfile",
+            "transfer-engine", "dep:futures-lite", "dep:gtk", "dep:mosaic-platform", "dep:rustix", "dep:tempfile",
         })
         self.assertTrue(all(dep["optional"] for dep in files["dependencies"]))
         dependencies = {dep["name"] for dep in files["dependencies"]}

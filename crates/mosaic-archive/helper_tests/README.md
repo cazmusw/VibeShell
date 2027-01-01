@@ -1,5 +1,7 @@
 # Archive engine: real capabilities and reproducible checks
 
+> Current overlay on this baseline: [capabilities, restrictions and exact checks (RU)](../../../docs/archive/20261230-conformance.ru.md). The optional licensed RAR backend is not part of the default runtime.
+
 The original ZIP implementation in Mosaic Files uses Rust's zip crate for member metadata, cancellation, regular-file staging and no-clobber creation. It is not a TAR/RAR backend. The standalone GTK application invokes a separate, bounded process; it never implements an archive codec. The old ZIP component is retained for interoperability tests; production Mosaic Files now delegates to the standalone application. The native worker disallows extraction-to-disk library calls: a checked reader emits numbered members and bounded chunks, and the host's security module decides what may be published.
 
 | Operation | Backend and boundary |

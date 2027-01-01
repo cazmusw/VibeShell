@@ -198,7 +198,7 @@ impl DesktopMenu {
         let menu = self.clone();
         glib::spawn_future_local(async move {
             let batch = Batch { sources, kind };
-            let result = apply_batch(batch, &directory, desktop, None).await;
+            let result = apply_batch(window.upcast_ref(), batch, &directory, desktop, None).await;
             menu.entries.schedule();
             menu.busy.set(false);
             if let Err(error) = result {
@@ -257,7 +257,16 @@ impl DesktopMenu {
                 popup.popdown();
             }
             let result = match batch {
-                Ok(batch) => apply_batch(batch, &menu.entries.directory, true, Some(&offer)).await,
+                Ok(batch) => {
+                    apply_batch(
+                        window.upcast_ref(),
+                        batch,
+                        &menu.entries.directory,
+                        true,
+                        Some(&offer),
+                    )
+                    .await
+                }
                 Err(error) => Err(error),
             };
             menu.entries.watch();
@@ -323,6 +332,7 @@ pub(super) async fn ensure_directory(
 }
 
 async fn apply_batch(
+    parent: &gtk::Window,
     batch: Batch,
     directory: &gio::File,
     create_root: bool,
@@ -335,31 +345,15 @@ async fn apply_batch(
             .path()
             .ok_or_else(|| error(tr("Нужен файл или папка")))?
     };
-    let sources = batch.sources.clone();
-    let kind = batch.kind;
-    let (completed, result) = gio::spawn_blocking(move || {
-        let mut completed = HashSet::new();
-        let mut first_error = None;
-        for source in sources {
-            match transfer(&source, &destination, kind, false) {
-                Ok(_) => {
-                    completed.insert(source);
-                }
-                Err(failure) => {
-                    first_error.get_or_insert(failure);
-                }
-            }
-        }
-        (completed, first_error)
-    })
-    .await
-    .map_err(|_| error(tr("Не удалось вставить объекты")))?;
+    let report = transfer_dialog::run(parent, batch.clone(), destination).await;
     if let Some(offer) = offer
-        && offer.finish(batch, &completed).is_err()
+        && offer.finish(batch, &report.completed).is_err()
     {
         diagnostics::event("shell", "desktop_clipboard_update_failed", 1);
     }
-    result.map_or(Ok(()), |failure| Err(error(&failure.to_string())))
+    report
+        .first_error
+        .map_or(Ok(()), |failure| Err(error(&failure.to_string())))
 }
 
 pub(super) fn error(message: &str) -> glib::Error {

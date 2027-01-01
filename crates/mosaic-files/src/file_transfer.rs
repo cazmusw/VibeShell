@@ -1,13 +1,27 @@
-use crate::files_locale::tr;
-use gtk::{gio, glib, prelude::*};
+//! Shared local transfer engine. No GTK calls or clipboard access on the worker.
+#[cfg(feature = "file-ui")]
+pub mod dialog;
+mod metadata;
+mod staged;
+
+use rustix::fs::{CWD, RenameFlags, renameat_with};
 use std::{
     collections::HashSet,
+    ffi::{OsStr, OsString},
     fmt, fs, io,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(feature = "file-ui")]
+use crate::files_locale::tr;
+#[cfg(not(feature = "file-ui"))]
+fn tr(s: &str) -> &str {
+    s
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Copy,
     Move,
@@ -22,32 +36,167 @@ pub struct Batch {
 impl Batch {
     pub fn after_paste(mut self, completed: &HashSet<PathBuf>) -> Option<Self> {
         if self.kind == Kind::Move {
-            self.sources.retain(|path| !completed.contains(path));
+            self.sources.retain(|p| !completed.contains(p));
         }
         (!self.sources.is_empty()).then_some(self)
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConflictPolicy {
+    Ask,
+    Replace,
+    KeepBoth,
+    Skip,
+    ReplaceIfNewer,
+    ReplaceIfSizeDiffers,
+    Rename(OsString),
+    MergeDirectories,
+    Cancel,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Published(PathBuf),
+    PublishedWithMetadataWarning(PathBuf),
+    Skipped,
+}
+
 #[derive(Debug)]
 pub enum TransferError {
+    Metadata(PathBuf),
     Conflict,
+    Changed(PathBuf),
+    Cancelled,
+    Recovery(PathBuf, io::Error),
     Io(io::Error),
-    Gio(glib::Error),
 }
-
 impl From<io::Error> for TransferError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
+    fn from(e: io::Error) -> Self {
+        Self::Io(e)
     }
 }
-
 impl fmt::Display for TransferError {
-    fn fmt(&self, text: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Conflict => text.write_str(tr("Имя уже используется")),
-            Self::Io(error) => error.fmt(text),
-            Self::Gio(error) => error.fmt(text),
+            Self::Metadata(p) => write!(
+                out,
+                "{}: {}",
+                tr("Не удалось сохранить права, владельца или атрибуты. Источник не удалён"),
+                p.display()
+            ),
+            Self::Conflict => out.write_str(tr("Имя уже используется")),
+            Self::Changed(p) => write!(
+                out,
+                "{}: {}",
+                tr("Объект изменился во время операции"),
+                p.display()
+            ),
+            Self::Cancelled => out.write_str(tr("Операция отменена")),
+            Self::Recovery(p, e) => write!(
+                out,
+                "{}: {} ({e})",
+                tr("Предыдущий объект сохранён для восстановления"),
+                p.display()
+            ),
+            Self::Io(e) => e.fmt(out),
         }
+    }
+}
+impl std::error::Error for TransferError {}
+type Result<T> = std::result::Result<T, TransferError>;
+
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+pub enum ObjectType {
+    File,
+    Directory,
+    Link,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    pub ty: ObjectType,
+    pub size: u64,
+    pub modified: Option<SystemTime>,
+    dev: u64,
+    ino: u64,
+    ctime: (i64, i64),
+    mode: u32,
+}
+impl Snapshot {
+    fn new(m: &fs::Metadata) -> Self {
+        Self {
+            ty: if m.is_symlink() {
+                ObjectType::Link
+            } else if m.is_file() {
+                ObjectType::File
+            } else if m.is_dir() {
+                ObjectType::Directory
+            } else {
+                ObjectType::Other
+            },
+            size: m.len(),
+            modified: m.modified().ok(),
+            dev: m.dev(),
+            ino: m.ino(),
+            ctime: (m.ctime(), m.ctime_nsec()),
+            mode: m.mode(),
+        }
+    }
+    fn read(path: &Path) -> Result<Self> {
+        Ok(Self::new(&fs::symlink_metadata(path)?))
+    }
+    fn optional(path: &Path) -> Result<Option<Self>> {
+        match fs::symlink_metadata(path) {
+            Ok(m) => Ok(Some(Self::new(&m))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn same_id(&self, other: &Self) -> bool {
+        (self.dev, self.ino, self.ty) == (other.dev, other.ino, other.ty)
+    }
+    fn unchanged_after_rename(&self, other: &Self) -> bool {
+        self.same_id(other)
+            && self.modified == other.modified
+            && self.mode == other.mode
+            && self.size == other.size
+    }
+    fn verify(&self, path: &Path) -> Result<()> {
+        if Self::read(path)? != *self {
+            return Err(TransferError::Changed(path.to_owned()));
+        }
+        Ok(())
+    }
+    fn verify_id(&self, path: &Path) -> Result<()> {
+        if !self.same_id(&Self::read(path)?) {
+            return Err(TransferError::Changed(path.to_owned()));
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Conflict {
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub incoming: Snapshot,
+    pub existing: Snapshot,
+}
+pub trait Observer {
+    fn decide(&mut self, conflict: &Conflict) -> ConflictPolicy;
+    fn checkpoint(&mut self) -> Result<()> {
+        Ok(())
+    }
+    fn begin_entry(&mut self, _path: &Path) {}
+    fn bytes(&mut self, _count: u64) {}
+    fn published(&mut self, _path: &Path) {}
+    fn metadata_warning(&mut self) {}
+}
+struct Fixed(ConflictPolicy);
+impl Observer for Fixed {
+    fn decide(&mut self, _: &Conflict) -> ConflictPolicy {
+        self.0.clone()
     }
 }
 
@@ -55,184 +204,252 @@ pub fn transfer(
     source: &Path,
     directory: &Path,
     kind: Kind,
-    keep_both: bool,
-) -> Result<PathBuf, TransferError> {
-    let name = source
-        .file_name()
-        .ok_or_else(|| io::Error::other(tr("Нужен файл или папка")))?;
-    let directory = directory.canonicalize()?;
-    let same_folder = source.parent().is_some_and(|parent| {
-        parent
-            .canonicalize()
-            .is_ok_and(|parent| parent == directory)
-    });
-    let metadata = fs::symlink_metadata(source)?;
-    if metadata.is_dir() && directory.starts_with(source.canonicalize()?) {
-        return Err(io::Error::other(tr("Папку нельзя поместить внутрь неё самой")).into());
+    policy: ConflictPolicy,
+) -> Result<Outcome> {
+    if policy == ConflictPolicy::Cancel {
+        return Err(TransferError::Cancelled);
     }
-    if same_folder && kind == Kind::Move {
-        return Ok(directory.join(name));
-    }
-    let keep_both = keep_both || same_folder;
-    let target = available_name(&directory, Path::new(name), metadata.is_dir(), keep_both)?;
-    let prepared = if kind == Kind::Copy {
-        let staging = Staging::new(&directory)?;
-        let staged_item = staging.path.join("item");
-        copy_tree(source, &staged_item, staging.identity)?;
-        Some((staging, staged_item))
-    } else {
-        None
-    };
-    let item = prepared.as_ref().map_or(source, |(_, staged)| staged);
-    match gio::File::for_path(item).move_(
-        &gio::File::for_path(&target),
-        gio::FileCopyFlags::NOFOLLOW_SYMLINKS | gio::FileCopyFlags::NO_FALLBACK_FOR_MOVE,
-        gio::Cancellable::NONE,
-        None,
-    ) {
-        Ok(()) => Ok(target),
-        Err(error)
-            if error.matches(gio::IOErrorEnum::Exists)
-                || error.matches(gio::IOErrorEnum::WouldMerge)
-                || error.matches(gio::IOErrorEnum::IsDirectory) =>
-        {
-            Err(TransferError::Conflict)
-        }
-        Err(error) => Err(TransferError::Gio(error)),
-    }
+    transfer_with(source, directory, kind, &mut Fixed(policy))
 }
 
-fn available_name(
-    directory: &Path,
-    name: &Path,
-    is_directory: bool,
-    keep_both: bool,
-) -> Result<PathBuf, TransferError> {
-    let extension = (!is_directory).then(|| name.extension()).flatten();
-    let stem = extension
+fn checked_name(name: &OsStr) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.as_bytes().iter().any(|b| matches!(b, b'/' | 0))
+}
+fn next_name(target: &Path, is_dir: bool) -> Result<PathBuf> {
+    let name = Path::new(
+        target
+            .file_name()
+            .ok_or_else(|| io::Error::other(tr("Нужен файл или папка")))?,
+    );
+    let ext = (!is_dir).then(|| name.extension()).flatten();
+    let stem = ext
         .and_then(|_| name.file_stem())
         .unwrap_or(name.as_os_str());
-    for index in 0..10_000 {
-        let mut candidate = name.as_os_str().to_os_string();
-        if index > 0 {
-            candidate = stem.to_os_string();
-            candidate.push(" — копия");
-            if index > 1 {
-                candidate.push(format!(" ({index})"));
-            }
-            if let Some(extension) = extension {
-                candidate.push(".");
-                candidate.push(extension);
-            }
+    for idx in 1..10_000 {
+        let mut candidate = stem.to_owned();
+        candidate.push(" — копия");
+        if idx > 1 {
+            candidate.push(format!(" ({idx})"));
         }
-        let destination = directory.join(candidate);
-        match fs::symlink_metadata(&destination) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(destination),
-            Err(error) => return Err(error.into()),
-            Ok(_) if !keep_both => return Err(TransferError::Conflict),
-            Ok(_) => {}
+        if let Some(ext) = ext {
+            candidate.push(".");
+            candidate.push(ext);
+        }
+        let p = target.with_file_name(candidate);
+        if Snapshot::optional(&p)?.is_none() {
+            return Ok(p);
         }
     }
     Err(TransferError::Conflict)
 }
-
-fn copy_tree(source: &Path, target: &Path, stage: (u64, u64)) -> Result<(), TransferError> {
-    let mut directories = Vec::new();
-    copy_entry(source, target, stage, &mut directories)?;
-    while let Some(directory) = directories.last_mut() {
-        if let Some(entry) = directory.children.next() {
-            let entry = entry?;
-            let target = directory.target.join(entry.file_name());
-            copy_entry(&entry.path(), &target, stage, &mut directories)?;
-        } else {
-            fs::set_permissions(
-                &directory.target,
-                fs::Permissions::from_mode(directory.mode & 0o777),
-            )?;
-            directories.pop();
-        }
+fn noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(Into::into)
+}
+fn verify_target(target: &Path, expected: Option<&Snapshot>) -> Result<()> {
+    if Snapshot::optional(target)?.as_ref() != expected {
+        return Err(TransferError::Changed(target.to_owned()));
     }
     Ok(())
 }
 
-struct CopyDirectory {
-    children: fs::ReadDir,
-    target: PathBuf,
-    mode: u32,
-}
-
-fn copy_entry(
+pub fn transfer_with(
     source: &Path,
-    target: &Path,
-    stage: (u64, u64),
-    directories: &mut Vec<CopyDirectory>,
-) -> Result<(), TransferError> {
-    let entry = fs::symlink_metadata(source)?;
-    if entry.is_dir() {
-        if (entry.dev(), entry.ino()) == stage {
-            return Err(io::Error::other(tr("Папку нельзя поместить внутрь неё самой")).into());
-        }
-        fs::create_dir(target)?;
-        directories.push(CopyDirectory {
-            children: fs::read_dir(source)?,
-            target: target.to_owned(),
-            mode: entry.mode(),
-        });
-    } else if entry.is_file() || entry.is_symlink() {
-        gio::File::for_path(source)
-            .copy(
-                &gio::File::for_path(target),
-                gio::FileCopyFlags::NOFOLLOW_SYMLINKS,
-                gio::Cancellable::NONE,
-                None,
-            )
-            .map_err(TransferError::Gio)?;
+    directory: &Path,
+    kind: Kind,
+    obs: &mut dyn Observer,
+) -> Result<Outcome> {
+    let name = source
+        .file_name()
+        .ok_or_else(|| io::Error::other(tr("Нужен файл или папка")))?;
+    let dir = directory.canonicalize()?;
+    let parent = source
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    let source = parent.join(name);
+    let snapshot = Snapshot::read(&source)?;
+    if snapshot.ty == ObjectType::Directory && dir.starts_with(&source) {
+        return Err(io::Error::other(tr("Папку нельзя поместить внутрь неё самой")).into());
+    }
+    let raw = dir.join(name);
+    if parent == dir && kind == Kind::Move {
+        return Ok(Outcome::Published(raw));
+    }
+    let mut target = if parent == dir {
+        next_name(&raw, snapshot.ty == ObjectType::Directory)?
     } else {
-        return Err(io::Error::other(tr("Этот тип объекта нельзя скопировать")).into());
-    }
-    Ok(())
-}
-
-struct Staging {
-    path: PathBuf,
-    identity: (u64, u64),
-}
-
-impl Staging {
-    fn new(parent: &Path) -> io::Result<Self> {
-        let path = glib::mkdtemp(parent.join(".mosaic-transfer-XXXXXX"))
-            .ok_or_else(io::Error::last_os_error)?;
-        let metadata = path.symlink_metadata()?;
-        Ok(Self {
-            path,
-            identity: (metadata.dev(), metadata.ino()),
-        })
-    }
-}
-
-impl Drop for Staging {
-    fn drop(&mut self) {
-        if !self.path.symlink_metadata().is_ok_and(|metadata| {
-            metadata.is_dir() && (metadata.dev(), metadata.ino()) == self.identity
-        }) {
-            return;
-        }
-        if fs::remove_dir_all(&self.path).is_ok() {
-            return;
-        }
-        // Staged directories may already have inherited read-only permissions.
-        let mut pending = vec![self.path.clone()];
-        while let Some(path) = pending.pop() {
-            if path
-                .symlink_metadata()
-                .is_ok_and(|metadata| metadata.is_dir())
-            {
-                let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o700));
-                if let Ok(entries) = fs::read_dir(path) {
-                    pending.extend(entries.filter_map(Result::ok).map(|entry| entry.path()));
+        raw
+    };
+    let base = ParentIds {
+        source: Snapshot::read(&parent)?,
+        target: Snapshot::read(&dir)?,
+    };
+    let mut pending = vec![Work::Entry(source.clone(), target.clone(), 0, base)];
+    let mut skipped = false;
+    let mut warnings = false;
+    while let Some(work) = pending.pop() {
+        obs.checkpoint()?;
+        match work {
+            Work::Finish(src, identity, parents) => {
+                parents.source.verify_id(src.parent().unwrap())?;
+                if kind == Kind::Move {
+                    identity.verify_id(&src)?;
+                    match fs::remove_dir(&src) {
+                        Ok(()) => obs.published(&src),
+                        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => skipped = true,
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
+            Work::Entry(src, mut dst, depth, parents) => {
+                parents.source.verify_id(src.parent().unwrap())?;
+                parents.target.verify_id(dst.parent().unwrap())?;
+                if depth > 256 {
+                    return Err(io::Error::other(tr("Слишком большая глубина каталогов")).into());
+                }
+                let incoming = Snapshot::read(&src)?;
+                let dest_parent = dst.parent().unwrap().to_owned();
+                let dest_dir = Snapshot::read(&dest_parent)?;
+                if dest_dir.ty != ObjectType::Directory {
+                    return Err(TransferError::Changed(dest_parent));
+                }
+                let mut existing = Snapshot::optional(&dst)?;
+                if let Some(old) = existing.clone() {
+                    let info = Conflict {
+                        source: src.clone(),
+                        target: dst.clone(),
+                        incoming: incoming.clone(),
+                        existing: old.clone(),
+                    };
+                    let choice = obs.decide(&info);
+                    obs.checkpoint()?;
+                    incoming.verify(&src)?;
+                    parents.source.verify_id(src.parent().unwrap())?;
+                    dest_dir.verify_id(&dest_parent)?;
+                    verify_target(&dst, Some(&old))?;
+                    match choice {
+                        ConflictPolicy::Ask => return Err(TransferError::Conflict),
+                        ConflictPolicy::Cancel => return Err(TransferError::Cancelled),
+                        ConflictPolicy::Skip => {
+                            skipped = true;
+                            continue;
+                        }
+                        ConflictPolicy::KeepBoth => {
+                            dst = next_name(&dst, incoming.ty == ObjectType::Directory)?;
+                            existing = None;
+                        }
+                        ConflictPolicy::Rename(name) => {
+                            if !checked_name(&name) {
+                                return Err(io::Error::other(tr("Недопустимое имя файла")).into());
+                            }
+                            dst = dst.with_file_name(name);
+                            if Snapshot::optional(&dst)?.is_some() {
+                                return Err(TransferError::Conflict);
+                            }
+                            existing = None;
+                        }
+                        ConflictPolicy::MergeDirectories
+                            if incoming.ty == ObjectType::Directory
+                                && old.ty == ObjectType::Directory =>
+                        {
+                            if incoming.same_id(&old)
+                                || dst.canonicalize()?.starts_with(src.canonicalize()?)
+                            {
+                                return Err(TransferError::Conflict);
+                            }
+                            let children = fs::read_dir(&src)?.collect::<io::Result<Vec<_>>>()?;
+                            let children_parents = ParentIds {
+                                source: incoming.clone(),
+                                target: old,
+                            };
+                            pending.push(Work::Finish(src, incoming, parents));
+                            for child in children.into_iter().rev() {
+                                pending.push(Work::Entry(
+                                    child.path(),
+                                    dst.join(child.file_name()),
+                                    depth + 1,
+                                    children_parents.clone(),
+                                ));
+                            }
+                            continue;
+                        }
+                        ConflictPolicy::MergeDirectories => return Err(TransferError::Conflict),
+                        policy => {
+                            if incoming.ty == ObjectType::Directory
+                                || old.ty == ObjectType::Directory
+                                || matches!(incoming.ty, ObjectType::Other)
+                                || matches!(old.ty, ObjectType::Other)
+                                || incoming.same_id(&old)
+                            {
+                                return Err(TransferError::Conflict);
+                            }
+                            let eligible = match policy {
+                                ConflictPolicy::Replace => true,
+                                ConflictPolicy::ReplaceIfSizeDiffers => incoming.size != old.size,
+                                ConflictPolicy::ReplaceIfNewer => {
+                                    matches!((incoming.modified,old.modified),(Some(a),Some(b)) if a>b)
+                                }
+                                _ => unreachable!(),
+                            };
+                            if !eligible {
+                                skipped = true;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                if depth == 0 {
+                    target = dst.clone();
+                }
+                obs.begin_entry(&src);
+                obs.checkpoint()?;
+                incoming.verify(&src)?;
+                parents.source.verify_id(src.parent().unwrap())?;
+                dest_dir.verify_id(&dest_parent)?;
+                verify_target(&dst, existing.as_ref())?;
+                if kind == Kind::Move && existing.is_none() {
+                    match noreplace(&src, &dst) {
+                        Ok(()) => {
+                            obs.published(&dst);
+                            continue;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                if staged::install(
+                    &src,
+                    &dst,
+                    &incoming,
+                    &dest_dir,
+                    existing.as_ref(),
+                    (kind, &parents.source),
+                    obs,
+                )? {
+                    warnings = true;
+                    obs.metadata_warning();
                 }
             }
         }
-        let _ = fs::remove_dir_all(&self.path);
     }
+    Ok(if skipped {
+        Outcome::Skipped
+    } else if warnings {
+        Outcome::PublishedWithMetadataWarning(target)
+    } else {
+        Outcome::Published(target)
+    })
+}
+#[derive(Clone)]
+struct ParentIds {
+    source: Snapshot,
+    target: Snapshot,
+}
+enum Work {
+    Entry(PathBuf, PathBuf, usize, ParentIds),
+    Finish(PathBuf, Snapshot, ParentIds),
 }
