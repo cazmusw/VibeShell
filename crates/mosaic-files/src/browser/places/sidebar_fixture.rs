@@ -58,6 +58,74 @@ fn shot(label: &str) -> std::path::PathBuf {
     path
 }
 
+type PhysicalRect = (u32, u32, u32, u32);
+fn wide_roi(img: &image::RgbaImage) -> PhysicalRect {
+    (
+        0,
+        img.height() * 3 / 4,
+        (img.width() as f64 * 266. / 1280.).floor() as u32,
+        img.height(),
+    )
+}
+fn physical_row(
+    img: &image::RgbaImage,
+    bounds: &gtk::graphene::Rect,
+    dx: f64,
+    dy: f64,
+) -> PhysicalRect {
+    let sx = img.width() as f64 / 1280.;
+    let sy = img.height() as f64 / 800.;
+    // Same exact ROI and two-physical-pixel outer-boundary inset as before.
+    (
+        ((f64::from(bounds.x()) - dx) * sx).ceil() as u32 + 2,
+        ((f64::from(bounds.y()) - dy) * sy).ceil() as u32 + 2,
+        ((f64::from(bounds.x() + bounds.width()) - dx) * sx).floor() as u32 - 2,
+        ((f64::from(bounds.y() + bounds.height()) - dy) * sy).floor() as u32 - 2,
+    )
+}
+fn roi_equal(a: &image::RgbaImage, b: &image::RgbaImage, rect: PhysicalRect) -> bool {
+    assert_eq!(a.dimensions(), b.dimensions());
+    let (x0, y0, x1, y1) = rect;
+    assert!(x0 < x1 && y0 < y1 && x1 <= a.width() && y1 <= a.height());
+    (y0..y1).all(|y| (x0..x1).all(|x| a.get_pixel(x, y) == b.get_pixel(x, y)))
+}
+// No animation is disabled or cropped out. Keep sampling the ORIGINAL exact
+// ROI, including its stock overlay scrollbar, until natural paint is stable.
+// A deadline or persistent instability fails rather than relaxes the test.
+fn stable_capture(
+    label: &str,
+    roi: impl Fn(&image::RgbaImage) -> PhysicalRect,
+) -> std::path::PathBuf {
+    let start = Instant::now();
+    let mut previous = image::open(shot(label)).unwrap().to_rgba8();
+    let mut streak = 0;
+    let mut attempts = 1;
+    loop {
+        spin(250);
+        let path = shot(label);
+        let frame = image::open(&path).unwrap().to_rgba8();
+        attempts += 1;
+        if roi_equal(&previous, &frame, roi(&frame)) {
+            streak += 1;
+        } else {
+            streak = 0;
+        }
+        if streak >= 3 && start.elapsed() >= Duration::from_secs(1) {
+            println!(
+                "GTK sidebar stable phase={label} attempts={attempts} elapsed-ms={} exact-roi={:?}",
+                start.elapsed().as_millis(),
+                roi(&frame)
+            );
+            return path;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(6),
+            "native paint did not stabilize: {label}, attempts={attempts}"
+        );
+        previous = frame;
+    }
+}
+
 fn lower_edge_hover_and_click(
     b: &Rc<Browser>,
     tab: &Rc<Tab>,
@@ -84,6 +152,10 @@ fn lower_edge_hover_and_click(
     window.fullscreen();
     spin(650);
     assert!(window.is_fullscreen());
+    assert!(
+        sidebar.is_overlay_scrolling(),
+        "fixture must retain the native overlay scrollbar"
+    );
     let surface = window.surface().unwrap();
     assert_eq!((surface.width(), surface.height()), (1280, 800));
     let locate = || {
@@ -154,33 +226,42 @@ fn lower_edge_hover_and_click(
     spin(200);
     let (label, button, _, _, _, x, y) = locate();
     assert!(!label.layout().is_ellipsized());
+    // Separate scrollbar settling from native tooltip timing, without changing
+    // geometry or the query callback. The real pointer never leaves the target
+    // between stable captures. Native popup lifetimes are checked separately.
+    assert!(button.has_tooltip());
+    button.set_has_tooltip(false);
+    eprintln!("MOSAIC_SIDEBAR_PHASE WIDE_BASELINE_BEGIN");
     hover(x, y, &button);
-    let wide_before = shot("edge-wide-hover-short");
+    let wide_before = stable_capture("edge-wide-hover-short", wide_roi);
+    eprintln!("MOSAIC_SIDEBAR_PHASE WIDE_BASELINE_END");
+    eprintln!("MOSAIC_SIDEBAR_PHASE WIDE_TOOLTIP_BEGIN");
+    button.set_has_tooltip(true);
+    button.trigger_tooltip_query();
     spin(750);
-    let wide_after = shot("edge-wide-hover");
-    if expected == 22 {
+    let wide_after = stable_capture("edge-wide-hover", wide_roi);
+    eprintln!("MOSAIC_SIDEBAR_PHASE WIDE_TOOLTIP_END");
+    let wide_changed = if expected == 22 {
         let before = image::open(wide_before).unwrap().to_rgba8();
         let after = image::open(wide_after).unwrap().to_rgba8();
-        // A fitting This PC label needs no overlay anywhere on its lower-edge
-        // area. Compare just the sidebar's lower quarter, not changing content.
-        let x1 = (before.width() as f64 * 266. / 1280.).floor() as u32;
-        let y0 = before.height() * 3 / 4;
-        for yy in y0..before.height() {
-            for xx in 0..x1 {
-                assert_eq!(
-                    before.get_pixel(xx, yy),
-                    after.get_pixel(xx, yy),
-                    "redundant lower-edge tooltip at {xx},{yy}"
-                );
-            }
-        }
-    }
+        // Keep the whole original lower-quarter ROI, including the scrollbar.
+        // Delay the unchanged assertion until after narrow/click/negative
+        // evidence is collected, even if a future wide case fails.
+        let diff = pixel_difference(&before, &after, wide_roi(&before));
+        println!("GTK sidebar diagnostic wide complete ROI diff={diff:?}");
+        diff.row_count
+    } else {
+        0
+    };
     paned.set_position(128);
     spin(200);
     let (label, button, bounds, dx, dy, x, y) = locate();
     if expected == 22 {
         assert!(label.layout().is_ellipsized());
     }
+    assert!(button.has_tooltip());
+    button.set_has_tooltip(false);
+    eprintln!("MOSAIC_SIDEBAR_PHASE NARROW_BASELINE_BEGIN");
     hover(x, y, &button);
     let record_row = |phase: &str| {
         let row = button.parent().unwrap();
@@ -207,11 +288,16 @@ fn lower_edge_hover_and_click(
             label.layout().is_ellipsized()
         );
     };
+    let row_roi = |img: &image::RgbaImage| physical_row(img, &bounds, dx, dy);
+    let before = stable_capture("edge-hover-short", row_roi);
     record_row("short");
-    let before = shot("edge-hover-short");
+    eprintln!("MOSAIC_SIDEBAR_PHASE NARROW_BASELINE_END");
+    eprintln!("MOSAIC_SIDEBAR_PHASE NARROW_TOOLTIP_BEGIN");
+    button.set_has_tooltip(true);
+    button.trigger_tooltip_query();
     spin(750);
+    let after = stable_capture("edge-hover-tooltip", row_roi);
     record_row("tooltip");
-    let after = shot("edge-hover-tooltip");
     spin(200);
     record_row("tooltip-stable");
     let stable = shot("edge-hover-stable");
@@ -221,16 +307,9 @@ fn lower_edge_hover_and_click(
         let before = image::open(before).unwrap().to_rgba8();
         let after = image::open(after).unwrap().to_rgba8();
         assert_eq!(before.dimensions(), after.dimensions());
-        let sx = before.width() as f64 / 1280.;
-        let sy = before.height() as f64 / 800.;
-        // The entire location row must remain unobscured, even with an active
-        // tooltip next to it. Ignore two physical pixels at outer boundaries.
-        let x0 = ((f64::from(bounds.x()) - dx) * sx).ceil() as u32 + 2;
-        let y0 = ((f64::from(bounds.y()) - dy) * sy).ceil() as u32 + 2;
-        let x1 = ((f64::from(bounds.x() + bounds.width()) - dx) * sx).floor() as u32 - 2;
-        let y1 = ((f64::from(bounds.y() + bounds.height()) - dy) * sy).floor() as u32 - 2;
+        let row = row_roi(&before);
+        let (x0, y0, x1, y1) = row;
         let stable = image::open(stable).unwrap().to_rgba8();
-        let row = (x0, y0, x1, y1);
         let short_tooltip = pixel_difference(&before, &after, row);
         let tooltip_stable = pixel_difference(&after, &stable, row);
         println!(
@@ -254,6 +333,7 @@ fn lower_edge_hover_and_click(
             .unwrap();
     }
     // The active tooltip cannot intercept the real mouse click.
+    eprintln!("MOSAIC_SIDEBAR_PHASE NARROW_TOOLTIP_END");
     send("button 272 1");
     spin(30);
     send("button 272 0");
@@ -263,6 +343,74 @@ fn lower_edge_hover_and_click(
         assert!(opened, "lower-edge tooltip intercepted click");
     }
     println!("GTK sidebar edge hover: real pointer at {x},{y}, clicked This PC, opened={opened}");
+    if expected == 22 {
+        // Negative control: a REAL GTK popup intentionally anchored to a point
+        // inside this exact row. Same native scrollbar, same physical ROI, no
+        // color threshold and no synthetic injection of pixels.
+        button.set_has_tooltip(false);
+        send("move 800 100");
+        spin(200);
+        let (_, negative_button, negative_bounds, ndx, ndy, _, _) = locate();
+        negative_button.set_has_tooltip(false);
+        let negative_roi = |img: &image::RgbaImage| physical_row(img, &negative_bounds, ndx, ndy);
+        eprintln!("MOSAIC_SIDEBAR_PHASE OVERLAP_BASELINE_BEGIN");
+        let blank = image::open(stable_capture("edge-overlap-before", negative_roi))
+            .unwrap()
+            .to_rgba8();
+        eprintln!("MOSAIC_SIDEBAR_PHASE OVERLAP_BASELINE_END");
+        let popup = gtk::Popover::new();
+        popup.set_parent(&negative_button);
+        popup.set_has_arrow(false);
+        popup.set_autohide(false);
+        popup.set_position(gtk::PositionType::Bottom);
+        popup.set_pointing_to(Some(&gdk::Rectangle::new(
+            negative_button.width() / 2,
+            negative_button.height() / 2,
+            1,
+            1,
+        )));
+        popup.set_child(Some(&gtk::Label::new(Some("Intentional overlap"))));
+        eprintln!("MOSAIC_SIDEBAR_PHASE OVERLAP_POPUP_BEGIN");
+        popup.popup();
+        spin(350);
+        let covered = image::open(stable_capture("edge-overlap-popup", negative_roi))
+            .unwrap()
+            .to_rgba8();
+        let popup_surface = popup.surface().unwrap();
+        let popup_rect = popup_surface.clone().downcast::<gdk::Popup>().unwrap();
+        assert_eq!(popup_rect.parent().unwrap(), window.surface().unwrap());
+        let px = f64::from(popup_rect.position_x());
+        let py = f64::from(popup_rect.position_y());
+        let pw = f64::from(popup_surface.width());
+        let ph = f64::from(popup_surface.height());
+        let scx = covered.width() as f64 / 1280.;
+        let scy = covered.height() as f64 / 800.;
+        let (nx0, ny0, nx1, ny1) = negative_roi(&blank);
+        let overlap = (
+            nx0.max((px * scx).ceil() as u32),
+            ny0.max((py * scy).ceil() as u32),
+            nx1.min(((px + pw) * scx).floor() as u32),
+            ny1.min(((py + ph) * scy).floor() as u32),
+        );
+        assert!(
+            overlap.0 < overlap.2 && overlap.1 < overlap.3,
+            "negative popup must actually intersect checked row: {overlap:?}"
+        );
+        let negative = pixel_difference(&blank, &covered, negative_roi(&blank));
+        let changed_in_popup = pixel_difference(&blank, &covered, overlap).row_count;
+        println!(
+            "GTK sidebar negative control native-popup=({px},{py},{pw},{ph}) overlap={overlap:?} changed-in-intersection={changed_in_popup} row-diff={negative:?}"
+        );
+        assert!(
+            negative.row_count > 0 && changed_in_popup > 0,
+            "original detector must catch native overlap"
+        );
+        eprintln!("MOSAIC_SIDEBAR_PHASE OVERLAP_POPUP_END");
+        popup.popdown();
+        popup.unparent();
+        negative_button.set_has_tooltip(true);
+        button.set_has_tooltip(true);
+    }
     writeln!(writer, "quit").unwrap();
     writer.flush().unwrap();
     drop(writer);
@@ -270,6 +418,10 @@ fn lower_edge_hover_and_click(
     // Do not turn diagnostics into a pass: the strict original zero-changed
     // pixel test still gates success, after collecting click-through evidence.
     if expected == 22 {
+        assert_eq!(
+            wide_changed, 0,
+            "redundant lower-edge tooltip changed {wide_changed} pixels"
+        );
         assert_eq!(
             row_changed, 0,
             "tooltip covers or changes {row_changed} pixels of its target row"
