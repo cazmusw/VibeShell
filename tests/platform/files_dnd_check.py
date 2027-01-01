@@ -7,8 +7,25 @@ import time
 
 from gi.repository import Gio, GLib
 
+from files_dnd_evidence import protocol_report, target_chain
+
 
 def run(args, env, root, children, logs, wait):
+    # Preserve the original failing assertion even if a diagnostic query fails.
+    evidence = {}
+    try:
+        _run(args, env, root, children, logs, wait, evidence)
+    except Exception:
+        for name, observe in evidence.items():
+            try:
+                value = observe()
+            except Exception as error:
+                value = {"diagnostic_error": str(error)}
+            print("FILES_DND_DIAGNOSTIC", json.dumps({name: value}, ensure_ascii=False), flush=True)
+        raise
+
+
+def _run(args, env, root, children, logs, wait, evidence):
     env = dict(env, MOSAIC_LANGUAGE="en")
     pref = Path(env["XDG_CONFIG_HOME"]) / "mosaic-files"
     pref.mkdir(exist_ok=True)
@@ -37,7 +54,16 @@ def run(args, env, root, children, logs, wait):
         return proc
 
     spawn([args.wtype, "-s", "180000"], "persistent-keyboard")
-    app = spawn([args.files_dnd, str(base)], "files-dnd")
+    # Only the tested application uses tracing. Keep the unfiltered trace in
+    # the temporary fixture, not in vertical.py's list of logs to print.
+    trace = root / "files-dnd-private.log"
+    with trace.open("wb") as stream:
+        app = subprocess.Popen([args.files_dnd, str(base)], stdout=stream, stderr=stream,
+                               env=dict(env, WAYLAND_DEBUG="client", MOSAIC_FILES_DND_TRACE="1"))
+    children.append(app)
+    offset = 0
+    evidence["protocol"] = lambda: protocol_report(trace, offset)
+    evidence["process"] = lambda: {"returncode": app.poll()}
     bus = Gio.DBusConnection.new_for_address_sync(
         env["DBUS_SESSION_BUS_ADDRESS"],
         Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
@@ -131,10 +157,13 @@ def run(args, env, root, children, logs, wait):
     width, height = map(int, head.split(b"\n", 2)[1].split())
     pointer = spawn([args.pointer, str(width), str(height)], "files-pointer", True)
 
+    sent = []
+    evidence["pointer"] = lambda: sent
     def send(command):
         pointer.stdin.write(command + "\n")
         pointer.stdin.flush()
         assert select.select([pointer.stdout], [], [], 3)[0] and pointer.stdout.readline().strip() == "ok"
+        sent.append(command)
 
     def move(point):
         assert 0 <= point[0] < width and 0 <= point[1] < height, point
@@ -155,6 +184,10 @@ def run(args, env, root, children, logs, wait):
 
     checks = {}
     for case in cases:
+        offset = trace.stat().st_size
+        sent.clear()
+        evidence.pop("atspi", None)
+        evidence["case"] = lambda: case
         parent, src, dst = cases[case]
         view = "grid" if case in ("grid", "crumb", "ctrl") else "details"
         files = [src / (case + "-" + s + ".dat") for s in ("first", "second")]
@@ -176,6 +209,27 @@ def run(args, env, root, children, logs, wait):
             target = find(dst.name, view)
         a = hit(anchor, view)
         z = hit(target, view, case in ("crumb", "details-crumb", "current"))
+        def atspi_evidence():
+            tree = snapshot()
+            result = {"screen": (width, height), "source": anchor, "destination": target,
+                      "source_point": a, "destination_point": z,
+                      "selection": [target_chain(tree, r[0])[:1] for r in rows],
+                      "source_chain": target_chain(tree, anchor[0]),
+                      "target_chain": target_chain(tree, target[0]),
+                      "hints": [dict(object=p, role=e[7], name=e[6], description=e[8])
+                                for p, e in tree.items() if any(token in e[6] + e[8] for token in
+                                                               ("Move to:", "Переместить в:"))][:16]}
+            picks = []
+            for p, e in tree.items():
+                if e[2][1] == origin and any(i.rsplit(".", 1)[-1] == "Component" for i in e[5]):
+                    try:
+                        picked = at(p, "Component", "GetAccessibleAtPoint", "(iiu)", (*z, 1))
+                        picks.append({"window": p, "extents": rect(p), "picked": picked,
+                                      "chain": target_chain(tree, picked[1])})
+                    except GLib.Error as error:
+                        picks.append({"window": p, "diagnostic_error": str(error)})
+            return dict(result, picks=picks)
+        evidence["atspi"] = atspi_evidence
         before = inventory(case)
         move(a)
         time.sleep(.10)

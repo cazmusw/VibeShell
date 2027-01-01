@@ -1,5 +1,6 @@
 //! Private same-process move. Public URI and FileList offers remain COPY-only:
 //! no clipboard mutation, and no foreign drag source is ever told to delete.
+use super::trace::{check, note};
 use super::{file_clipboard, local_move::MoveSelection, source_with_offer};
 use crate::files_locale::tr;
 use gtk::{gdk, gio, glib, prelude::*};
@@ -47,6 +48,7 @@ impl Payload {
         widget.update_property(&[gtk::accessible::Property::Description(&message)]);
         widget.announce(&message, gtk::AccessibleAnnouncementPriority::Medium);
         self.hint(Some(&message));
+        note("target.hint-shown");
     }
     fn clear(&self, widget: &gtk::Widget) {
         if self.owner.upgrade().as_ref() == Some(widget) {
@@ -54,6 +56,7 @@ impl Payload {
             widget.remove_css_class("files-move-target");
             widget.reset_property(gtk::AccessibleProperty::Description);
             self.hint(None);
+            note("target.hint-cleared");
         }
     }
 }
@@ -94,12 +97,15 @@ pub fn move_source(widget: &impl IsA<gtk::Widget>, files: impl Fn() -> Vec<gio::
 }
 
 fn local(drop: &gdk::Drop) -> Option<LocalDrag> {
-    drop.drag()?
-        .content()
-        .value(LocalDrag::static_type())
-        .ok()?
-        .get()
-        .ok()
+    let Some(drag) = drop.drag() else {
+        note("target.no-local-drag");
+        return None;
+    };
+    let Ok(value) = drag.content().value(LocalDrag::static_type()) else {
+        note("target.no-private-value");
+        return None;
+    };
+    value.get().ok()
 }
 
 fn wants_move(controller: &gtk::DropTargetAsync, drop: &gdk::Drop) -> bool {
@@ -138,17 +144,31 @@ pub fn move_target<T: 'static>(
             }
         })
     };
-    target.connect_accept(|_, drop| local(drop).is_some());
+    target.connect_accept(|_, drop| {
+        let accepted = local(drop).is_some();
+        note(if accepted {
+            "target.accept-private"
+        } else {
+            "target.reject-private"
+        });
+        accepted
+    });
     let motion = {
         let hovered = hovered.clone();
         let clear = clear.clone();
         let resolve = resolve.clone();
         move |controller: &gtk::DropTargetAsync, drop: &gdk::Drop, _: f64, _: f64| {
-            if wants_move(controller, drop)
-                && let (Some((path, _)), Some(drag), Some(widget)) =
-                    (resolve(), local(drop), controller.widget())
-                && !drag.0.claimed.get()
-                && drag.0.files.allows(&path)
+            if check(wants_move(controller, drop), "target.modifiers-denied")
+                && let (Some((path, _)), Some(drag), Some(widget)) = (
+                    resolve().or_else(|| {
+                        note("target.not-a-ready-folder");
+                        None
+                    }),
+                    local(drop),
+                    controller.widget(),
+                )
+                && check(!drag.0.claimed.get(), "target.already-claimed")
+                && check(drag.0.files.allows(&path), "target.selection-denied")
             {
                 if !hovered
                     .borrow()
@@ -166,7 +186,11 @@ pub fn move_target<T: 'static>(
             }
         }
     };
-    target.connect_drag_enter(motion.clone());
+    let enter = motion.clone();
+    target.connect_drag_enter(move |c, d, x, y| {
+        note("target.enter");
+        enter(c, d, x, y)
+    });
     target.connect_drag_motion(motion);
     let leave = clear.clone();
     target.connect_drag_leave(move |_, _| leave());
@@ -174,6 +198,7 @@ pub fn move_target<T: 'static>(
     widget.connect_unmap(move |_| on_unmap());
     let on_drop = clear.clone();
     target.connect_drop(move |controller, drop, _, _| {
+        note("target.drop");
         let hovered = hovered.borrow().clone();
         on_drop();
         let (Some((hover_path, previous)), Some((path, _)), Some(drag)) =

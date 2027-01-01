@@ -4,6 +4,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 mod local_move;
 mod move_target;
+mod trace;
 pub use move_target::{move_source, move_target};
 
 pub fn source(widget: &impl IsA<gtk::Widget>, files: impl Fn() -> Vec<gio::File> + 'static) {
@@ -34,7 +35,10 @@ fn source_with_offer(
     let gesture = gtk::GestureDrag::new();
     let started = Rc::new(Cell::new(false));
     let reset = started.clone();
-    gesture.connect_drag_begin(move |_, _, _| reset.set(false));
+    gesture.connect_drag_begin(move |_, _, _| {
+        trace::note("source.gesture-begin");
+        reset.set(false);
+    });
     gesture.connect_drag_update(move |gesture, dx, dy| {
         let (Some(widget), Some(device)) = (gesture.widget(), gesture.device()) else {
             return;
@@ -43,19 +47,28 @@ fn source_with_offer(
         {
             return;
         }
+        trace::note("source.threshold");
         let files = files();
         if files.is_empty() || files.iter().any(|file| file.path().is_none()) {
+            trace::note("source.rejected-files");
             return;
         }
         let Some(surface) = widget.native().and_then(|native| native.surface()) else {
+            trace::note("source.no-surface");
             return;
         };
         let Some((offer, hint)) = prepare(&files) else {
+            trace::note("source.no-offer");
             return;
         };
         if let Some(drag) =
             gdk::Drag::begin(&surface, &device, &offer, gdk::DragAction::COPY, dx, dy)
         {
+            trace::note(if hint.is_some() {
+                "source.local-drag"
+            } else {
+                "source.public-drag"
+            });
             started.set(true);
             gesture.set_state(gtk::EventSequenceState::Claimed);
             begin(&drag, &files);
@@ -70,8 +83,16 @@ fn source_with_offer(
             } else {
                 drag_icon.set_child(Some(&icon));
             }
-            drag.connect_cancel(|drag, _| drag.drop_done(false));
-            drag.connect_dnd_finished(|drag| drag.drop_done(true));
+            drag.connect_cancel(|drag, _| {
+                trace::note("source.cancelled");
+                drag.drop_done(false);
+            });
+            drag.connect_dnd_finished(|drag| {
+                trace::note("source.finished");
+                drag.drop_done(true);
+            });
+        } else {
+            trace::note("source.begin-failed");
         }
     });
     widget.add_controller(gesture);
