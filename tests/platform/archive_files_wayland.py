@@ -2,7 +2,7 @@
 import hashlib, json, os, select, shutil, subprocess, sys, tempfile, threading, time, zipfile
 from pathlib import Path
 from gi.repository import Gio, GLib
-from archive_atspi import pair_member
+from archive_atspi import pair_member, pair_row
 
 def main():
     archive_app,files_app,pointer_bin,registry,out=map(Path,sys.argv[1:6])
@@ -154,29 +154,55 @@ def main():
                         seen.append(bool(e and visible(owner,e)))
                 observed['expected_rows_visible']=seen
                 return actual==root_address+path and len(seen)==len(members) and all(seen)
-            def address(path,members):
-                # If already there, still prove both the actual address and visible member rows.
-                if route_state(path,members):return
-                (owner,p,(x,y,w,h)),_=wait(entry_with_text)
-                # The old hardcoded (200,30) point is not the measured entry. Use its visible
-                # bounds and verify real text before Return; an accepted key event is not navigation.
-                cmd('move %d %d'%(10+x+min(w//2,25),10+y+h//2));cmd('button 272 1');cmd('button 272 0')
-                def field_focused():
-                    # GtkEntry may delegate focus to GtkText. Only accept this entry or a
-                    # reachable descendant on the same connection, never another window.
-                    nodes=[p];seen={p}
-                    for q in nodes:
-                        if db(owner,q,prefix+'Accessible','GetState')[0][0] & (1<<12):
-                            observed['entry_focused']=True;return True
-                        for dest,child in db(owner,q,prefix+'Accessible','GetChildren')[0]:
-                            if dest==owner and child not in seen:seen.add(child);nodes.append(child)
-                        assert len(nodes)<=24,'unexpected location subtree'
-                    observed['entry_focused']=False;return False
-                wait(field_focused)
-                call(['wtype','-M','ctrl','-k','a','-m','ctrl',root_address+path])
-                wait(lambda:(v:=entry_with_text()) and v[1]==root_address+path)
-                call(['wtype','-k','Return'])
-                wait(lambda:route_state(path,members))
+            def click(point):
+                cmd('move %d %d'%point);cmd('button 272 1');cmd('button 272 0')
+            def go_root():
+                members=['Target','sentinel.txt']
+                def where():
+                    if route_state('',members):return 'root'
+                    actual=entry_with_text()
+                    if actual and actual[1]==root_address+'Target':return 'target'
+                if wait(where)=='target':
+                    # Use the actual Up control if spring-loading has entered Target.
+                    _,_,(x,y,w,h)=wait(lambda:lookup('Up',43,owners['Archive']))
+                    click((10+x+w//2,10+y+h//2))
+                    wait(lambda:route_state('',members))
+            def target_selected():
+                for owner,entries in current_entries(owners['Archive']):
+                    row=pair_row(entries,'Target')
+                    observed['unique_target_row']=bool(row)
+                    observed['single_target_selected']=False
+                    if not row:continue
+                    single=any(e[7]==29 and e[6].startswith('Selected: 1 (')
+                               and visible(owner,e) for e in entries)
+                    if not single:continue
+                    chosen=db(owner,row[2][1],prefix+'Selection','GetSelectedChild','(i)',(0,))[0]
+                    if list(chosen)==list(row[0]):
+                        observed['single_target_selected']=True
+                        return True
+                return False
+            def open_target(members):
+                # Dedicated archive_window_smoke already verifies address keyboard
+                # navigation. In the actual pair failure Ctrl+A selected table rows,
+                # and the exact typed-text precondition failed BEFORE Return.
+                # This pair needs normal, native folder entry, not another key retry.
+                go_root()
+                point=at('Target','Archive')
+                click(point);wait(target_selected)
+                # Separate the preparatory selection click from the actual two-click
+                # gesture. This delay is only to delimit gestures, not load/readiness.
+                time.sleep(.6)
+                assert target_selected(),'target selection changed before activation'
+                assert at('Target','Archive')==point,'target geometry changed'
+                begin=time.monotonic()
+                click(point)
+                time.sleep(.065)
+                click(point)
+                observed['activation_clicks']=2
+                observed['activation_elapsed_ms']=round((time.monotonic()-begin)*1000)
+                assert observed['activation_elapsed_ms']<250,'double-click input too slow'
+                print('Real Wayland folder double-click:',point,observed['activation_elapsed_ms'],flush=True)
+                wait(lambda:route_state('Target',members))
             def loaded_size(byte_count):
                 # Published inode precedes the 330 ms scheduler UI poll and asynchronous catalog
                 # inspection. Require the exact new size in the native archive-status label.
@@ -200,7 +226,7 @@ def main():
             threshold=1000 if large else 45
             for i,src in enumerate(sources):
                 stage=f'forward-{i}-route'
-                address('', ['Target','sentinel.txt'])
+                go_root()
                 prior=archive.stat();stage=f'forward-{i}-drop'
                 drag(at(src.name,'Files',True),at('Target','Archive'));choose('Add new')
                 wait(lambda:archive.stat().st_ino!=prior.st_ino,threshold)
@@ -208,7 +234,7 @@ def main():
                 assert GLib.format_size(prior.st_size)!=GLib.format_size(size),'fixture revisions must be distinguishable'
                 stage=f'forward-{i}-published-ui';wait(lambda:loaded_size(size))
             stage='verify-forward';correct_zip()
-            stage='open-target';address('Target',[p.name for p in sources])
+            stage='open-target';open_target([p.name for p in sources])
             for i,src in enumerate(sources):
                 stage=f'reverse-{i}'
                 dst=dest/src.name
@@ -217,7 +243,10 @@ def main():
                 else:wait(lambda:dst.is_file() and dst.stat().st_size==src.stat().st_size,threshold)
                 assert inventory(dst)==expected[src.name] and inventory(src)==expected[src.name]
             correct_zip()
-            report={'cases':[], 'sentinel_unchanged':True,'exact_sha256_tree_both_directions':True,'cancel_preserves_zip':not large}
+            report={'cases':[], 'sentinel_unchanged':True,'exact_sha256_tree_both_directions':True,'cancel_preserves_zip':not large,
+                    'folder_activation':{'physical_clicks':observed['activation_clicks'],
+                                         'elapsed_ms':observed['activation_elapsed_ms'],
+                                         'single_target_selected':observed['single_target_selected']}}
             for src in sources:
                 case={'source':src.name,'regular_files':sum(v is not None for v in expected[src.name].values()),'directories':sum(v is None for v in expected[src.name].values())}
                 if not src.is_dir():case.update(logical_bytes=src.stat().st_size,source_allocated=src.stat().st_blocks*512,destination_allocated=(dest/src.name).stat().st_blocks*512,sha256=expected[src.name][''])

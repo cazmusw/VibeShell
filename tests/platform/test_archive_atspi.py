@@ -1,6 +1,6 @@
 """Regression for a bounded accessibility traversal with many archive windows."""
 import unittest
-from archive_atspi import walk_ids, scoped_entries, live_frame, dropdown_state, pair_member
+from archive_atspi import walk_ids, scoped_entries, live_frame, dropdown_state, pair_member, pair_row
 
 def entry(key, parent, name, role):
     return [('owner', key), None, ('owner', parent), 0, 0, (), name, role]
@@ -67,6 +67,18 @@ class ArchiveAtSpiTests(unittest.TestCase):
         self.assertEqual(pair_member([other,table,column,real], 'Target'), real)
         self.assertIsNone(pair_member([other,column,real], 'Target'))
         self.assertIsNone(pair_member([other,table,entry('cycle','cycle','Target',29)], 'Target'))
+
+    def test_native_folder_click_identifies_unique_table_row_for_selection_check(self):
+        table=entry('table','main','Archive contents',55)
+        row=entry('row','table','Target details',90)
+        label=entry('label','row','Target',29)
+        other=entry('tree-label','sidebar','Target',29)
+        self.assertEqual(pair_row([other,table,row,label], 'Target'), row)
+        self.assertIsNone(pair_row([other,table,row], 'Target'))
+        dup=[entry('otherrow','table','Target details',90),
+             entry('otherlabel','otherrow','Target',29)]
+        self.assertIsNone(pair_row([table,row,label]+dup,'Target'))
+        self.assertIsNone(pair_row([row,label],'Target'))
 
 if __name__=='__main__':
     unittest.main()
