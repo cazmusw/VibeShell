@@ -24,14 +24,20 @@ fn connect_item_actions(
 ) {
     let drag_item = item.downgrade();
     let drag_context = context.clone();
-    file_drag::source(widget, move || {
+    file_drag::move_source(widget, move || {
         let (Some(tab), Some(item)) = (drag_context.borrow().upgrade(), drag_item.upgrade()) else {
             return Vec::new();
         };
-        if tab.loading() || tab.mutating.get() {
+        if tab.loading() || tab.mutating.get() || tab.clipboard.busy.get() {
             return Vec::new();
         }
         let position = item.position();
+        if position >= tab.selection.n_items()
+            || item.item().is_none()
+            || item.item() != tab.selection.item(position)
+        {
+            return Vec::new();
+        }
         if tab.selection.is_selected(position) {
             tab.selected_files()
         } else {
@@ -40,6 +46,20 @@ fn connect_item_actions(
                 .unwrap_or_default()
         }
     });
+
+    let bound = item.downgrade();
+    let owner = context.clone();
+    let clear = Tab::connect_folder_drop(widget, move || {
+        let tab = owner.borrow().upgrade()?;
+        let item = bound.upgrade()?;
+        let data = item.item()?.downcast::<glib::BoxedAnyObject>().ok()?;
+        if tab.selection.item(item.position()).as_ref() != Some(data.upcast_ref()) {
+            return None;
+        }
+        let entry = data.borrow::<FileEntry>();
+        entry.is_directory.then(|| (tab, entry.file.clone()))
+    });
+    item.connect_item_notify(move |_| clear());
 
     let actions = gio::SimpleActionGroup::new();
     let select = gio::SimpleAction::new("select", None);

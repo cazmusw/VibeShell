@@ -72,6 +72,7 @@ pub(super) fn button(
     directory: &gio::File,
     hidden: Rc<Cell<bool>>,
     navigate: impl Fn(&gio::File) + Clone + 'static,
+    bind_drop: impl Fn(&gtk::Button, &gio::File) + Clone + 'static,
 ) -> gtk::MenuButton {
     let tooltip = format!(
         "{}: {}",
@@ -111,6 +112,7 @@ pub(super) fn button(
         let directory = directory.clone();
         let show_hidden = hidden.get();
         let navigate = navigate.clone();
+        let bind_drop = bind_drop.clone();
         let task = glib::spawn_future_local(async move {
             let result = children(&directory, show_hidden).await;
             if weak.upgrade().is_none_or(|popup| !popup.is_visible()) {
@@ -137,6 +139,7 @@ pub(super) fn button(
                             .child(&label)
                             .build();
                         item.set_tooltip_text(Some(&folder.parse_name()));
+                        bind_drop(&item, &folder);
                         let weak = weak.clone();
                         let navigate = navigate.clone();
                         item.connect_clicked(move |_| {
@@ -172,6 +175,7 @@ pub(super) fn button(
 pub(super) fn ancestors(
     parents: &[gio::File],
     navigate: impl Fn(&gio::File) + Clone + 'static,
+    bind_drop: impl Fn(&gtk::Button, &gio::File) + Clone + 'static,
 ) -> gtk::MenuButton {
     let title = tr("Родительские папки");
     let button = gtk::MenuButton::builder()
@@ -200,6 +204,7 @@ pub(super) fn ancestors(
                 .child(&label)
                 .build();
             item.set_tooltip_text(Some(&file.parse_name()));
+            bind_drop(&item, file);
             let target = file.clone();
             let open = navigate.clone();
             let weak = popup.downgrade();

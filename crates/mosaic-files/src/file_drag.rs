@@ -2,6 +2,10 @@ use crate::file_clipboard;
 use gtk::{gdk, gio, glib, prelude::*};
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
+mod local_move;
+mod move_target;
+pub use move_target::{move_source, move_target};
+
 pub fn source(widget: &impl IsA<gtk::Widget>, files: impl Fn() -> Vec<gio::File> + 'static) {
     source_with_start(widget, files, |_, _| {});
 }
@@ -10,6 +14,20 @@ pub fn source(widget: &impl IsA<gtk::Widget>, files: impl Fn() -> Vec<gio::File>
 pub fn source_with_start(
     widget: &impl IsA<gtk::Widget>,
     files: impl Fn() -> Vec<gio::File> + 'static,
+    begin: impl Fn(&gdk::Drag, &[gio::File]) + 'static,
+) {
+    source_with_offer(
+        widget,
+        files,
+        |files| Some((file_clipboard::file_offer(files), None)),
+        begin,
+    );
+}
+
+fn source_with_offer(
+    widget: &impl IsA<gtk::Widget>,
+    files: impl Fn() -> Vec<gio::File> + 'static,
+    prepare: impl Fn(&[gio::File]) -> Option<(gdk::ContentProvider, Option<gtk::Label>)> + 'static,
     begin: impl Fn(&gdk::Drag, &[gio::File]) + 'static,
 ) {
     // Claim a drag from an icon before the view starts a rubber band.
@@ -32,7 +50,9 @@ pub fn source_with_start(
         let Some(surface) = widget.native().and_then(|native| native.surface()) else {
             return;
         };
-        let offer = file_clipboard::file_offer(&files);
+        let Some((offer, hint)) = prepare(&files) else {
+            return;
+        };
         if let Some(drag) =
             gdk::Drag::begin(&surface, &device, &offer, gdk::DragAction::COPY, dx, dy)
         {
@@ -41,7 +61,15 @@ pub fn source_with_start(
             begin(&drag, &files);
             let icon = gtk::Image::from_icon_name("text-x-generic-symbolic");
             icon.set_pixel_size(32);
-            gtk::DragIcon::for_drag(&drag).set_child(Some(&icon));
+            let drag_icon = gtk::DragIcon::for_drag(&drag);
+            if let Some(hint) = hint {
+                let body = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+                body.append(&icon);
+                body.append(&hint);
+                drag_icon.set_child(Some(&body));
+            } else {
+                drag_icon.set_child(Some(&icon));
+            }
             drag.connect_cancel(|drag, _| drag.drop_done(false));
             drag.connect_dnd_finished(|drag| drag.drop_done(true));
         }

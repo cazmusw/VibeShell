@@ -14,10 +14,52 @@ impl Tab {
         let Some(directory) = self.directory().path() else {
             return;
         };
+        self.transfer_batch_to(directory, dropped);
+    }
+
+    pub(in crate::tab) fn connect_folder_drop(
+        widget: &impl IsA<gtk::Widget>,
+        target: impl Fn() -> Option<(Rc<Tab>, gio::File)> + 'static,
+    ) -> Rc<dyn Fn()> {
+        file_drag::move_target(
+            widget,
+            move || {
+                let (tab, folder) = target()?;
+                if !tab.loaded.get()
+                    || !tab.page.is_mapped()
+                    || tab.loading()
+                    || tab.mutating.get()
+                    || tab.clipboard.busy.get()
+                    || !tab.directory().is_native()
+                    || !folder.is_native()
+                {
+                    return None;
+                }
+                Some((folder.path()?, tab))
+            },
+            |tab, checked| match checked {
+                Ok((directory, sources)) => tab.transfer_batch_to(
+                    directory,
+                    Some(Batch {
+                        sources,
+                        kind: Kind::Move,
+                    }),
+                ),
+                Err(error) => {
+                    tab.show_error(tr("Не удалось переместить объекты"), &error);
+                    false
+                }
+            },
+        )
+    }
+
+    fn transfer_batch_to(self: &Rc<Self>, directory: PathBuf, dropped: Option<Batch>) -> bool {
         let system_clipboard = self.page.clipboard();
-        let parent = self.parent_window();
+        let Some(parent) = self.parent_window() else {
+            return false;
+        };
         if self.clipboard.busy.replace(true) {
-            return;
+            return false;
         }
         self.mutating.set(true);
         self.notice.set_visible(false);
@@ -33,7 +75,7 @@ impl Tab {
             let _hold = hold;
             let offer = dropped
                 .is_none()
-                .then(|| file_clipboard::Offer::watch(&system_clipboard, parent.as_ref()));
+                .then(|| file_clipboard::Offer::watch(&system_clipboard, Some(&parent)));
             let incoming = match dropped {
                 Some(batch) => Ok(batch),
                 None => file_clipboard::read(&system_clipboard).await,
@@ -51,10 +93,6 @@ impl Tab {
             let total = batch.sources.len();
             let kind = batch.kind;
             let sources = batch.sources.clone();
-            let Some(parent) = parent else {
-                finish_paste(&clipboard, &tab);
-                return;
-            };
             let report = transfer::dialog::run(&parent, batch.clone(), directory.clone()).await;
             let inserted = report.completed.len();
             if let Some(offer) = offer
@@ -113,5 +151,6 @@ impl Tab {
                 tab.notice.set_visible(true);
             }
         });
+        true
     }
 }

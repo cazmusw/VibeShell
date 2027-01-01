@@ -5,6 +5,8 @@ pub struct FileEntry {
     pub file: gio::File,
     pub name: glib::GString,
     pub name_key: glib::FilenameCollationKey,
+    // Use the display name itself when it is already case-folded.
+    folded_name: Option<Box<str>>,
     pub type_label: glib::GString,
     pub icon: Option<gio::Icon>,
     pub is_directory: bool,
@@ -14,6 +16,12 @@ pub struct FileEntry {
     pub modified: Option<glib::DateTime>,
     pub created: Option<glib::DateTime>,
     pub thumbnail_candidate: bool,
+}
+
+impl FileEntry {
+    pub(crate) fn filter_text(&self) -> &str {
+        self.folded_name.as_deref().unwrap_or(self.name.as_str())
+    }
 }
 
 pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, glib::Error> {
@@ -60,6 +68,8 @@ pub async fn read_directory(directory: &gio::File) -> Result<Vec<FileEntry>, gli
             FileEntry {
                 file,
                 name_key: glib::FilenameCollationKey::from(&folded_name),
+                folded_name: (folded_name.as_str() != name.as_str())
+                    .then(|| Box::from(folded_name.as_str())),
                 type_label,
                 name,
                 icon: Some(icon),
@@ -147,7 +157,53 @@ pub fn resolve_location(text: &str, directory: &gio::File) -> gio::File {
 
 #[cfg(test)]
 mod tests {
-    use super::permission_label;
+    use super::{permission_label, read_directory};
+    use gtk::{gio, glib, prelude::*};
+
+    #[test]
+    fn filter_reuses_the_exact_casefold_of_each_enumerated_display_name() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let fixture = tempfile::tempdir().unwrap();
+        for name in [
+            OsStr::new("без-изменений"),
+            OsStr::new("Straße"),
+            OsStr::new("İSTANBUL"),
+            OsStr::new("ΑςΣ"),
+            OsStr::new("E\u{301}"),
+            OsStr::new("㍍"),
+            OsStr::from_bytes(b"Case-\xff"),
+        ] {
+            std::fs::write(fixture.path().join(name), []).unwrap();
+        }
+        let rows = glib::MainContext::new()
+            .block_on(read_directory(&gio::File::for_path(fixture.path())))
+            .unwrap();
+        assert_eq!(rows.len(), 7);
+        assert!(rows.iter().any(|r| {
+            r.file
+                .path()
+                .is_some_and(|p| p.ends_with(OsStr::from_bytes(b"Case-\xff")))
+        }));
+        for row in rows {
+            let expected = glib::casefold(row.name.as_str());
+            let first = row.filter_text();
+            let second = row.filter_text();
+            assert_eq!(first.as_bytes(), expected.as_bytes());
+            assert_eq!(
+                first.as_bytes().as_ptr(),
+                second.as_bytes().as_ptr(),
+                "filter queries must not reallocate the key for {}",
+                row.name
+            );
+            if expected == row.name {
+                assert_eq!(
+                    first.as_bytes().as_ptr(),
+                    row.name.as_bytes().as_ptr(),
+                    "the display name itself is the folded key"
+                );
+            }
+        }
+    }
 
     #[test]
     fn attributes_render_unix_permissions_without_file_type_bits() {

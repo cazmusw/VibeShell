@@ -31,6 +31,7 @@ p.add_argument('--session-actions',action='store_true')
 p.add_argument('--launcher-check', action='store_true')
 p.add_argument('--alt-tab')
 p.add_argument('--files')
+p.add_argument('--files-dnd', help='Run only the private, full-screen GTK Files drag-and-drop fixture')
 p.add_argument('--files-trash')
 p.add_argument('--mime-data')
 p.add_argument('--pulseaudio')
@@ -69,6 +70,8 @@ p.add_argument('--pointer')
 p.add_argument('--randr')
 p.add_argument('--scale',type=float,default=1)
 a=p.parse_args()
+if a.files_dnd and not (a.pointer and a.wtype and a.grim and a.atspi_registry):
+    p.error('--files-dnd requires a virtual pointer, keyboard, screenshot tool and private AT-SPI registry')
 if a.notifications and not (a.pointer and a.grim and a.randr):
     p.error('--notifications requires --pointer, --grim and --randr')
 if a.notification_history and not (a.pointer and a.grim and a.wtype):
@@ -127,6 +130,9 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             '<action name="MoveTo" x="930" y="400" />'
             '<action name="ToggleAlwaysOnTop" />'
             '</windowRule></windowRules></labwc_config>\n')
+    if a.files_dnd:
+        (cfg/'rc.xml').write_text('<labwc_config><windowRules><windowRule identifier="org.mosaic.Files">'
+                                  '<action name="ToggleFullscreen"/></windowRule></windowRules></labwc_config>\n')
     if a.alt_tab:
         subprocess.run([sys.executable, a.alt_tab, '--config', cfg/'rc.xml', '--apply'],
                        check=True, timeout=5)
@@ -219,6 +225,10 @@ with tempfile.TemporaryDirectory(prefix='mosaic-vertical-') as directory:
             return (runtime / 'wayland-0').is_socket()
 
         wait(compositor_ready)
+        if a.files_dnd:
+            from files_dnd_check import run
+            run(a, env, root, children, logs, wait)
+            raise SystemExit(0)  # Existing finally still shuts down our private compositor and bus clients.
         if a.monitors:
             subprocess.run([a.randr,'--output','HEADLESS-1','--custom-mode','1280x720@60Hz','--pos=-1280,0','--output','HEADLESS-2','--custom-mode','1920x1080@60Hz','--scale','1.5','--pos','0,0'],env=env,check=True,timeout=6)
         if a.overflow:

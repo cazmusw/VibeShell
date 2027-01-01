@@ -173,7 +173,7 @@ impl Tab {
                 .expect("file list rows use BoxedAnyObject")
                 .borrow::<FileEntry>();
             (show_hidden || !item.is_hidden)
-                && (query.is_empty() || glib::casefold(item.name.as_str()).contains(query.as_str()))
+                && (query.is_empty() || item.filter_text().contains(query.as_str()))
         });
         self.update_status();
     }
@@ -331,15 +331,16 @@ impl Tab {
             // Revealing a specific hidden file is not a user preference.
             self.display_hidden(true);
         }
-        let mut positions = (0..self.selection.n_items()).filter(|&position| {
-            self.entry_target(position)
+        let desired = gtk::Bitset::new_empty();
+        for position in 0..self.selection.n_items() {
+            if self
+                .entry_target(position)
                 .is_some_and(|(file, _)| targets.contains(&file.uri()))
-        });
-        if let Some(first) = positions.next() {
-            self.selection.select_item(first, true);
-            for position in positions {
-                self.selection.select_item(position, false);
+            {
+                desired.add(position);
             }
+        }
+        if let Some(first) = replace_reveal_selection(&self.selection, &desired) {
             self.update_status();
             if let Some((file, _)) = self.entry_target(first) {
                 let tab = Rc::downgrade(self);
@@ -371,3 +372,19 @@ impl Tab {
         }
     }
 }
+
+fn replace_reveal_selection(selection: &gtk::MultiSelection, desired: &gtk::Bitset) -> Option<u32> {
+    if desired.is_empty() {
+        return None;
+    }
+    // Clear previously selected rows and select all matching rows in one change.
+    // The returned selection is a model snapshot; only mutate our private copy.
+    let affected = selection.selection().copy();
+    affected.union(desired);
+    selection.set_selection(desired, &affected);
+    Some(desired.minimum())
+}
+
+#[cfg(test)]
+#[path = "controls_reveal_tests.rs"]
+mod reveal_tests;

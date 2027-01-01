@@ -39,13 +39,30 @@ impl Tab {
     pub(super) fn sync_address(self: &Rc<Self>) {
         crate::browser::sync_place_selection(&self.pinned, &self.directory());
         let tab = Rc::downgrade(self);
-        self.address.update(&self.directory(), move |target| {
-            if let Some(tab) = tab.upgrade()
-                && !target.equal(&tab.directory())
-            {
-                tab.open_directory(target.clone());
-            }
-        });
+        let drop_tab = Rc::downgrade(self);
+        let location = self.directory();
+        let displayed = location.clone();
+        self.address.update(
+            &location,
+            move |target| {
+                if let Some(tab) = tab.upgrade()
+                    && !target.equal(&tab.directory())
+                {
+                    tab.open_directory(target.clone());
+                }
+            },
+            move |button, folder| {
+                let tab = drop_tab.clone();
+                let folder = folder.clone();
+                let displayed = displayed.clone();
+                Tab::connect_folder_drop(button, move || {
+                    let tab = tab.upgrade()?;
+                    tab.directory()
+                        .equal(&displayed)
+                        .then(|| (tab, folder.clone()))
+                });
+            },
+        );
     }
 
     pub fn directory(&self) -> gio::File {

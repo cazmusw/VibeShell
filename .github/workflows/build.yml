@@ -44,8 +44,16 @@ jobs:
           cargo test --locked -p mosaic-files --features native-fs-tests --test transfer_filesystems
           python3 -B tests/fs_test_context.py native
       - name: Build and check the package
+        id: package
         run: nix build . --no-write-lock-file --print-build-logs --max-jobs 1 --cores 2
+      - name: Verify Files drag-and-drop on a private Labwc seat
+        run: |
+          report=$(nix build .#checks.x86_64-linux.files-dnd --no-link --no-write-lock-file \
+            --print-build-logs --print-out-paths --max-jobs 1 --cores 2)
+          mkdir -p ci-platform-reports
+          cp -RL "$report" ci-platform-reports/files-dnd
       - name: Run Labwc integration checks
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         env:
           PLATFORM_PROFILE: ${{ inputs.platform_profile || 'smoke' }}
         run: bash scripts/check-platform.sh "$PLATFORM_PROFILE" ci-platform-reports

@@ -151,7 +151,12 @@ impl AddressBar {
         self.trail.add_controller(click);
     }
 
-    pub fn update(&self, file: &gio::File, navigate: impl Fn(&gio::File) + Clone + 'static) {
+    pub fn update(
+        &self,
+        file: &gio::File,
+        navigate: impl Fn(&gio::File) + Clone + 'static,
+        bind_drop: impl Fn(&gtk::Button, &gio::File) + Clone + 'static,
+    ) {
         for row in [&self.ancestors, &self.current] {
             while let Some(child) = row.first_child() {
                 row.remove(&child);
@@ -191,8 +196,11 @@ impl AddressBar {
         for (index, component) in components.iter().enumerate() {
             if components.len() > 4 && (1..tail).contains(&index) {
                 if index == 1 {
-                    self.ancestors
-                        .append(&folders::ancestors(&components[1..tail], navigate.clone()));
+                    self.ancestors.append(&folders::ancestors(
+                        &components[1..tail],
+                        navigate.clone(),
+                        bind_drop.clone(),
+                    ));
                 }
                 continue;
             }
@@ -215,6 +223,7 @@ impl AddressBar {
             if component.equal(file) {
                 button.add_css_class("current-segment");
             }
+            bind_drop(&button, component);
             let target = component.clone();
             let open = navigate.clone();
             button.connect_clicked(move |_| open(&target));
@@ -223,6 +232,7 @@ impl AddressBar {
                 component,
                 self.show_hidden.clone(),
                 navigate.clone(),
+                bind_drop.clone(),
             ));
         }
         let first_frame = std::cell::Cell::new(true);
