@@ -1,6 +1,6 @@
 # Optional managed Rust Windows candidate. Not a replacement for the
 # installed Windows service until actual Wine/Proton and migration parity is proven.
-{ lib, rustPlatform, sqlite, pkg-config, python3, systemd }:
+{ lib, rustPlatform, sqlite, pkg-config, python3, systemd, legacyWindows }:
 rustPlatform.buildRustPackage {
   pname = "mosaic-windows-catalog";
   version = "0.1.0";
@@ -26,7 +26,7 @@ rustPlatform.buildRustPackage {
   installCheckPhase = ''
     runHook preInstallCheck
     mkdir -p "$TMPDIR/parity/windows-native/tests"
-    cp -R ${../windows} "$TMPDIR/parity/windows"
+    cp -R ${legacyWindows} "$TMPDIR/parity/windows"
     cp tests/{parity,fixtures,formats,downloads,lifecycle,maintenance,managed_launch}.py "$TMPDIR/parity/windows-native/tests/"
     python3 -B "$TMPDIR/parity/windows-native/tests/parity.py" "$out/bin/mosaic-windows-catalog"
     python3 -B "$TMPDIR/parity/windows-native/tests/formats.py" "$out/bin/mosaic-windows-catalog"
