@@ -68,7 +68,7 @@ pub fn root_chain(dir: &Path) -> R<()> {
     }
     Ok(())
 }
-fn store_root(p: &Path) -> R<PathBuf> {
+pub(crate) fn store_root(p: &Path) -> R<PathBuf> {
     let r = p.canonicalize().map_err(|_| "trust-unavailable")?;
     if !store_path(r.to_str().ok_or("untrusted-input")?) {
         return Err("untrusted-input");
@@ -79,7 +79,7 @@ fn store_root(p: &Path) -> R<PathBuf> {
     }
     Ok(r)
 }
-fn immutable_path(p: &Path) -> R<PathBuf> {
+pub(crate) fn immutable_path(p: &Path) -> R<PathBuf> {
     immutable_under(Path::new("/nix/store"), p, 0)
 }
 fn immutable_under(store: &Path, p: &Path, uid: u32) -> R<PathBuf> {
@@ -113,7 +113,7 @@ fn immutable_under(store: &Path, p: &Path, uid: u32) -> R<PathBuf> {
     }
     Ok(r)
 }
-fn immutable(p: &Path) -> R<Vec<u8>> {
+pub(crate) fn immutable(p: &Path) -> R<Vec<u8>> {
     let f = File::open(immutable_path(p)?).map_err(|_| "read-failed")?;
     let m = f.metadata().map_err(|_| "read-failed")?;
     if !m.is_file() || m.uid() != 0 || m.mode() & 0o022 != 0 || m.len() > 4_194_304 {

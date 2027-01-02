@@ -70,7 +70,11 @@ async fn grant(c: &Connection, h: &Header<'_>, p: &Record) -> R<()> {
         )
         .await
         .map_err(|_| "authorization-unavailable")?;
-    let (authorized, challenge, _): (bool, bool, HashMap<String, String>) = reply
+    polkit_granted(&reply)
+}
+pub fn polkit_granted(reply: &zbus::Message) -> R<()> {
+    type Reply = (bool, bool, HashMap<String, String>);
+    let ((authorized, challenge, _),): (Reply,) = reply
         .body()
         .deserialize()
         .map_err(|_| "authorization-unavailable")?;

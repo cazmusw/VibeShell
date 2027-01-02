@@ -48,3 +48,12 @@ fn system_service_is_not_an_environment_override() {
     assert!(!policy.contains("_keep"));
     assert!(!policy.contains(">yes<"));
 }
+#[test]
+fn authority_returns_one_struct_not_three_out_args() {
+    let extras = std::collections::HashMap::<String, String>::new();
+    let reply = zbus::Message::signal("/t", "org.mosaic.Test", "Test")
+        .unwrap()
+        .build(&((true, false, extras),))
+        .unwrap();
+    assert!(bus::polkit_granted(&reply).is_ok());
+}

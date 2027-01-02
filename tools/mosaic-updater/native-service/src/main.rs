@@ -1,6 +1,5 @@
 use mosaic_updater_service::{
     bus::{Service, NAME, PATH},
-    host::Machine,
     Broker,
 };
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -9,7 +8,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     futures_lite::future::block_on(async {
         let b = Broker::open(std::path::Path::new("/var/lib/mosaic-updater"), 0)?;
-        let service = Service::new(b, Machine::default());
+        #[cfg(not(feature = "acceptance-vm"))]
+        let service = Service::new(b, mosaic_updater_service::host::Machine::default());
+        #[cfg(feature = "acceptance-vm")]
+        let service = {
+            let backend = mosaic_updater_service::fixture::Acceptance::open()?;
+            backend.reconcile(&b)?;
+            Service::new(b, backend)
+        };
         let _c = zbus::connection::Builder::address("unix:path=/run/dbus/system_bus_socket")?
             .serve_at(PATH, service)?
             .name(NAME)?
