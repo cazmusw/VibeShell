@@ -786,6 +786,12 @@ impl Backend for Acceptance {
             }
             changes.push(json!({"action":action,"id":id,"fromVersion":aa.map(|b|&b.version),"toVersion":zz.map(|b|&b.version),"previousDeclaration":a["applications"].get(id),"nextDeclaration":z["applications"].get(id),"affectedIds":[id],"inputLockHash":old.snap.hashes.get("lock"),"resultLockHash":new.snap.hashes.get("lock")}));
         }
+        let old_lock: Value = serde_json::from_slice(&old.lock).map_err(|_| "invalid-lock")?;
+        let new_lock: Value = serde_json::from_slice(&new.lock).map_err(|_| "invalid-lock")?;
+        if let Some(first) = changes.first_mut() {
+            first["lockChanges"] = review_lock(&old_lock, &new_lock)?;
+            first["lockFormattingOnly"] = json!(old.lock != new.lock && old_lock == new_lock);
+        }
         Ok(Proposal {
             before: old.snap,
             after: new.snap,
@@ -822,4 +828,105 @@ impl Backend for Acceptance {
             .map_err(|_| "worker-unavailable")?;
         Ok(())
     }
+}
+/// Review-only overlay. The original bytes and immutable plan hashes remain the
+/// authorization boundary. Never return URLs, paths, query strings or arbitrary
+/// source fields. Follows expressions are identified by digest, not guessed.
+pub fn review_lock(before: &Value, after: &Value) -> R<Value> {
+    type Ob = serde_json::Map<String, Value>;
+    fn name(s: &str) -> bool {
+        !s.is_empty()
+            && s.len() <= 128
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    }
+    fn dig(v: &Value) -> String {
+        hash(v.to_string().as_bytes())
+    }
+    fn parts(v: &Value) -> R<(&Ob, &str, Option<&Ob>)> {
+        let all = v["nodes"].as_object().ok_or("invalid-lock")?;
+        let root = v["root"]
+            .as_str()
+            .filter(|v| name(v))
+            .ok_or("invalid-lock")?;
+        if all.len() > 2048 || !all.contains_key(root) {
+            return Err("invalid-lock");
+        }
+        let inputs = all[root].get("inputs");
+        if inputs.is_some_and(|x| !x.is_object()) {
+            return Err("invalid-lock");
+        }
+        Ok((all, root, inputs.and_then(Value::as_object)))
+    }
+    fn brief(v: Option<&Value>) -> Value {
+        let Some(v) = v else { return Value::Null };
+        let x = &v["locked"];
+        let rev = x["rev"]
+            .as_str()
+            .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|c| c.is_ascii_hexdigit()));
+        let nar = x["narHash"].as_str().filter(|s| {
+            s.strip_prefix("sha256-").is_some_and(|h| {
+                h.len() == 44
+                    && h.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"+/=".contains(&c))
+            })
+        });
+        json!({"revision":rev,"contentHash":nar,"nodeDigest":dig(v)})
+    }
+    fn target<'a>(all: &'a Ob, link: Option<&Value>) -> (Value, Option<&'a str>) {
+        match link {
+            None => (Value::Null, None),
+            Some(v) => match v.as_str().and_then(|k| all.get_key_value(k)) {
+                Some((k, node)) => (brief(Some(node)), Some(k)),
+                None => (
+                    json!({"revision":null,"resolution":"unknown","referenceDigest":dig(v)}),
+                    None,
+                ),
+            },
+        }
+    }
+    fn push(rows: &mut Vec<Value>, scope: &str, input: &str, l: Value, r: Value) -> R<()> {
+        if !name(input) {
+            return Err("lock-name-unreviewable");
+        }
+        if rows.len() >= 64 {
+            return Err("lock-diff-too-large");
+        }
+        rows.push(json!({"input":input,"scope":scope,"change":if l.is_null(){"added"}else if r.is_null(){"removed"}else{"changed"},"before":l,"after":r}));
+        Ok(())
+    }
+    let (a, ar, al) = parts(before)?;
+    let (b, br, bl) = parts(after)?;
+    let keys: BTreeSet<_> = al
+        .into_iter()
+        .flat_map(|x| x.keys())
+        .chain(bl.into_iter().flat_map(|x| x.keys()))
+        .collect();
+    let mut represented = BTreeSet::<String>::new();
+    let mut rows = Vec::new();
+    for id in keys {
+        let l = al.and_then(|m| m.get(id));
+        let r = bl.and_then(|m| m.get(id));
+        let (lv, lk) = target(a, l);
+        let (rv, rk) = target(b, r);
+        if l != r || lv != rv {
+            push(&mut rows, "root-input", id, lv, rv)?
+        }
+        if lk == rk {
+            if let Some(k) = lk {
+                represented.insert(k.to_owned());
+            }
+        }
+    }
+    let keys: BTreeSet<_> = a.keys().chain(b.keys()).collect();
+    for k in keys {
+        if (k == ar || k == br) || represented.contains(k) || a.get(k) == b.get(k) {
+            continue;
+        }
+        push(&mut rows, "lock-node", k, brief(a.get(k)), brief(b.get(k)))?
+    }
+    if before != after && rows.is_empty() {
+        rows.push(json!({"input":"root","scope":"lock-metadata","change":"changed","before":{"nodeDigest":dig(before)},"after":{"nodeDigest":dig(after)}}))
+    }
+    Ok(Value::Array(rows))
 }

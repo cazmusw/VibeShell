@@ -61,3 +61,39 @@ fn prepared_exchange_keeps_displaced_foreign_inode() {
         .collect::<Vec<_>>();
     assert_eq!(contents, vec![b"foreign".to_vec()]);
 }
+#[test]
+fn preview_lock_delta_names_input_and_revisions_not_private_data() {
+    let a = serde_json::json!({"version":7,"root":"root","nodes":{"root":{"inputs":{"apps":"apps"}},"apps":{"locked":{"rev":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","url":"https://not-returned.invalid/private"}}}});
+    let mut z = a.clone();
+    z["nodes"]["apps"]["locked"]["rev"] =
+        serde_json::json!("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let v = mosaic_updater_service::fixture::review_lock(&a, &z).unwrap();
+    assert_eq!(v[0]["input"], "apps");
+    assert_eq!(
+        v[0]["before"]["revision"],
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    );
+    assert_ne!(v[0]["before"], v[0]["after"]);
+    assert!(!v.to_string().contains("not-returned"));
+    assert_eq!(
+        mosaic_updater_service::fixture::review_lock(&a, &a).unwrap(),
+        serde_json::json!([])
+    );
+}
+#[test]
+fn unresolved_follows_stays_unknown_and_oversize_diff_is_not_truncated() {
+    let a = serde_json::json!({"version":7,"root":"root","nodes":{"root":{"inputs":{"apps":["unresolved","private/path"]}}}});
+    let mut b = a.clone();
+    b["nodes"]["root"]["inputs"]["apps"] = serde_json::json!(["other", "?secret"]);
+    let v = mosaic_updater_service::fixture::review_lock(&a, &b).unwrap();
+    assert_eq!(v[0]["before"]["resolution"], "unknown");
+    assert!(!v.to_string().contains("private/path"));
+    let mut z = a.clone();
+    for n in 0..65 {
+        z["nodes"][format!("n{n}")] = serde_json::json!({"locked":{}});
+    }
+    assert_eq!(
+        mosaic_updater_service::fixture::review_lock(&a, &z).unwrap_err(),
+        "lock-diff-too-large"
+    );
+}
