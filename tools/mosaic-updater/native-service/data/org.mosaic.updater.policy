@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig><action id="org.mosaic.updater.apply">
+<description>Apply a reviewed Mosaic system package plan</description>
+<description xml:lang="ru">Применить проверенный план изменения системных приложений Mosaic</description>
+<message>Administrator authentication is required to apply this exact system package plan.</message>
+<message xml:lang="ru">Для применения этого плана изменений требуется подтверждение администратора.</message>
+<defaults><allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>auth_admin</allow_active></defaults>
+</action></policyconfig>

@@ -94,8 +94,8 @@ fn main() -> std::process::ExitCode {
             return;
         }
         let w = window::Window::new(app, io);
+        w.show_system();
         w.present();
-        w.open(path.clone());
         state.replace(Some(w));
     });
     let state = active;
@@ -104,6 +104,7 @@ fn main() -> std::process::ExitCode {
         let w = old.unwrap_or_else(|| window::Window::new(app, io));
         w.present();
         if let Some(path) = files.first().and_then(|f| f.path()) {
+            w.show_project("overview");
             w.open(path);
         }
         state.replace(Some(w));
