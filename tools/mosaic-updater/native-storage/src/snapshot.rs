@@ -232,6 +232,21 @@ impl Capture<'_> {
             }
             let file = self.policy.files.contains(&p);
             let dir = self.policy.dirs.contains(&p);
+            // This exact project-local tool is not a flake input. Record the top-level
+            // directory identity only: never enumerate it, read credentials or stage it.
+            if p == Path::new("tools/agent-desktops") {
+                if !matches!(self.scan, Scan::Source) || file || dir || !meta.is_dir() {
+                    return Err(err(libc::EINVAL));
+                }
+                let mut identity = Sha256::new();
+                identity.update(meta.dev().to_le_bytes());
+                identity.update(meta.ino().to_le_bytes());
+                identity.update(meta.ctime().to_le_bytes());
+                identity.update(meta.ctime_nsec().to_le_bytes());
+                self.entries
+                    .insert(p, (meta.mode() & 0o7777, Some(identity.finalize().into())));
+                continue;
+            }
             if !(file || dir || matches!(self.scan, Scan::Source) && audited(&p))
                 || file && !meta.is_file()
                 || dir && !meta.is_dir()

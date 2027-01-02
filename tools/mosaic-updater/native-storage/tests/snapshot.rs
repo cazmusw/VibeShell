@@ -209,3 +209,28 @@ fn successful_build_link_must_keep_exact_target_and_identity() {
     symlink("/tmp/private", &link).unwrap();
     assert!(s.record_result(expected).is_err());
 }
+
+#[test]
+fn private_agent_desktops_is_opaque_only_in_the_source() {
+    let source = base();
+    let mut names = inputs();
+    names.push("tools/mosaic-updater/package.nix".into());
+    let tools = source.path().join("tools");
+    fs::create_dir_all(tools.join("mosaic-updater")).unwrap();
+    fs::write(tools.join("mosaic-updater/package.nix"), b"{}").unwrap();
+    let private = tools.join("agent-desktops");
+    fs::create_dir(&private).unwrap();
+    symlink("/private/must-not-be-followed", private.join("unread")).unwrap();
+    let snapshot = Snapshot::capture(source.path(), &names).unwrap();
+    assert!(!snapshot.path().join("tools/agent-desktops").exists());
+    snapshot.verify().unwrap();
+    fs::create_dir(snapshot.path().join("tools/agent-desktops")).unwrap();
+    assert!(snapshot.verify().is_err());
+    fs::remove_file(private.join("unread")).unwrap();
+    fs::remove_dir(&private).unwrap();
+    symlink(source.path(), &private).unwrap();
+    assert!(Snapshot::capture(source.path(), &names).is_err());
+    fs::remove_file(&private).unwrap();
+    fs::create_dir(tools.join("agent-desktops-other")).unwrap();
+    assert!(Snapshot::capture(source.path(), &names).is_err());
+}
