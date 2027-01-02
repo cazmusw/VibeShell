@@ -130,3 +130,18 @@ fn typed_wire_only() {
     }
     assert!(validate(&[]).is_err());
 }
+#[test]
+fn authorized_build_may_outlast_preview_but_drift_releases_lock() {
+    let t = tempdir().unwrap();
+    let b = broker(&t);
+    let p = b.prepare(c(3), proposal(), 1).unwrap();
+    b.begin(&c(3), &p.id, &s('a'), 2, true).unwrap();
+    assert!(b.built(&p.id, &s('a'), &s('b'), 3 + TTL).is_ok());
+    let t2 = tempdir().unwrap();
+    let b2 = broker(&t2);
+    let p = b2.prepare(c(3), proposal(), 1).unwrap();
+    b2.begin(&c(3), &p.id, &s('a'), 2, true).unwrap();
+    assert!(b2.built(&p.id, &s('c'), &s('b'), 3 + TTL).is_err());
+    assert_eq!(b2.status(&c(3), &p.id).unwrap().state, Stage::BuildFailed);
+    assert!(b2.prepare(c(3), proposal(), 4 + TTL).is_ok());
+}

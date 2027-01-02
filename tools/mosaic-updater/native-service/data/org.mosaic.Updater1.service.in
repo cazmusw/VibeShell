@@ -1,0 +1,6 @@
+[D-BUS Service]
+Name=org.mosaic.Updater1
+Exec=@out@/bin/mosaic-updater-service
+User=root
+SystemdService=mosaic-updater.service
+

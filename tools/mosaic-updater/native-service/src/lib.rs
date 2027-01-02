@@ -339,20 +339,36 @@ impl Broker {
             Ok(r.clone())
         })
     }
-    pub fn built(&self, id: &str, before: &Snapshot, candidate: &Snapshot, now: u64) -> R<()> {
-        self.change(|d| {
+    pub fn built(&self, id: &str, before: &Snapshot, candidate: &Snapshot, _now: u64) -> R<()> {
+        let valid = self.change(|d| {
             let r = d.rows.get_mut(id).ok_or("unknown-plan")?;
             if r.state != Stage::Building {
                 return Err("not-building");
             }
-            if now < r.created
-                || now >= r.expires
-                || r.plan.before != *before
-                || r.plan.after != *candidate
-            {
-                return Err("changed-inputs");
+            let valid = r.plan.before == *before && r.plan.after == *candidate;
+            r.state = if valid {
+                Stage::Committing
+            } else {
+                Stage::BuildFailed
+            };
+            Ok(valid)
+        })?;
+        if valid {
+            Ok(())
+        } else {
+            Err("changed-inputs")
+        }
+    }
+    pub fn build_failed(&self, id: &str) -> R<()> {
+        self.change(|d| {
+            let r = d.rows.get_mut(id).ok_or("unknown-plan")?;
+            if r.state == Stage::Cancelled {
+                return Ok(());
             }
-            r.state = Stage::Committing;
+            if r.state != Stage::Building {
+                return Err("not-building");
+            }
+            r.state = Stage::BuildFailed;
             Ok(())
         })
     }
@@ -396,3 +412,5 @@ impl Broker {
 fn valid_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
+
+pub mod bus;

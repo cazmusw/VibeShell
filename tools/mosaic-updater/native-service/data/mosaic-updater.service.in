@@ -1,0 +1,26 @@
+[Unit]
+Description=Mosaic system package manager
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.mosaic.Updater1
+ExecStart=@out@/bin/mosaic-updater-service
+User=root
+Group=root
+StateDirectory=mosaic-updater
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+

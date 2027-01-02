@@ -4,6 +4,7 @@ edition = "2021"
 version = "0.1.0"
 publish = false
 [dependencies]
+mosaic-updater-core = {path="../native"}
 zbus = "5.19"
 futures-lite = "2"
 serde = {version = "1", features = ["derive"]}
