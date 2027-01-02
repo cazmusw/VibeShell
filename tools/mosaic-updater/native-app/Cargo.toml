@@ -1,0 +1,19 @@
+[package]
+name = "mosaic-updater-application"
+version = "0.3.0"
+edition = "2021"
+publish = false
+[[bin]]
+name = "mosaic-updater"
+path = "src/main.rs"
+[dependencies]
+gio-unix = "=0.22.11"
+gtk = { version = "=0.11.5", package = "gtk4", features = ["v4_20"] }
+mosaic-updater-shell = { path = "../native-gtk" }
+mosaic-updater-core = { path = "../native" }
+mosaic-updater-storage = { path = "../native-storage" }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

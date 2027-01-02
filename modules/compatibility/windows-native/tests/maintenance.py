@@ -1,0 +1,222 @@
+"""Nonexecuting maintenance and reversible retirement of disposable v1 data."""
+from pathlib import Path
+import tempfile, os, sys, json, sqlite3, subprocess, unittest, struct, hashlib, fcntl
+sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
+from windows.catalog import Catalog
+from fixtures import pe
+BINARY=Path(sys.argv.pop(1)).absolute()
+class NativeMaintenance(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+        self.data=Path(self.tmp.name)/"data";self.data.mkdir()
+        self.db=Catalog(self.data);self.addCleanup(self.db.close)
+        source=self.data/'installer.exe';source.write_bytes(pe())
+        self.installer=self.db.identity(source);self.prefix=self.db.prefix(self.installer)
+        self.target=self.prefix/'drive_c/Program Files/Example/Main.exe';self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(pe())
+        self.app=self.db.register(self.prefix,{'DisplayName':'Example'},self.target)
+        self.db.status(self.installer,'installer-finished')
+        self.saved=self.prefix/'drive_c/users/user/saved.dat';self.saved.parent.mkdir(parents=True);self.saved.write_bytes(b'keep actual save')
+        self.src=source
+    def call(self,*args,ok=True):
+        p=subprocess.run([BINARY,'--maintenance',*args],text=True,capture_output=True,env={'XDG_DATA_HOME':str(self.data),'PATH':'/no-programs','HOME':self.tmp.name})
+        if not ok:
+            self.assertNotEqual(p.returncode,0);self.assertFalse(p.stdout);return
+        self.assertEqual(p.returncode,0,p.stderr);return json.loads(p.stdout)
+    def uninstall(self,value):
+        self.db.db.execute('update applications set uninstall=? where id=?',(value,self.app))
+    def test_registered_msi_and_refresh(self):
+        guid='{12345678-1234-1234-1234-123456789abc}'
+        self.uninstall('MsiExec.EXE /I'+guid)
+        u=self.call('--uninstall-preview',self.app)
+        r=self.call('--repair-preview',self.app)
+        self.assertEqual(u['command'],['msiexec','/x',guid])
+        self.assertEqual(r['command'],['msiexec','/f',guid])
+        self.assertNotEqual(r['approval'],u['approval'])
+        self.target.unlink()
+        self.assertEqual(self.call('--uninstall-preview',self.app)['command'],u['command'])
+        self.assertNotEqual(self.call('--uninstall-preview',self.app)['approval'],u['approval'])
+        self.uninstall('msiexec /x '+guid+' & calc')
+        self.call('--uninstall-preview',self.app,ok=False)
+        self.assertTrue(self.src.exists());self.assertEqual(self.saved.read_bytes(),b'keep actual save')
+    def test_sibling_uninstaller_executable(self):
+        exe=self.target.parent/'unins000.exe';exe.write_bytes(pe())
+        self.uninstall('"C:\\Program Files\\Example\\unins000.exe" /uninstall')
+        p=self.call('--uninstall-preview',self.app)
+        self.assertEqual(p['command'],[str(exe),'/uninstall'])
+        exe.write_bytes(pe()+b'substitution')
+        self.assertNotEqual(self.call('--uninstall-preview',self.app)['approval'],p['approval'])
+        exe.unlink();exe.symlink_to(self.src);self.call('--uninstall-preview',self.app,ok=False)
+        self.call('--repair-preview',self.app,ok=False)
+    def test_retire_and_restore(self):
+        p=self.call('--retire-preview',self.app)
+        self.assertEqual({r['id'] for r in p['applications']},{self.installer,self.app})
+        self.assertTrue(p['eligible'])
+        self.call('--retire-id',self.app,'--approved-plan',p['approval'],ok=False)
+        result=self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'])
+        back=Path(result['backup']);self.assertFalse(self.prefix.exists());self.assertTrue(back.is_dir())
+        self.assertEqual((back/self.saved.relative_to(self.prefix)).read_bytes(),b'keep actual save')
+        self.assertTrue(self.src.exists());self.assertEqual(self.db.row(self.app)['status'],'retired')
+        self.assertEqual(self.db.row(self.app)['prefix_path'],str(back))
+        rp=self.call('--restore-preview',result['journal'])
+        self.assertTrue(rp['eligible']);self.call('--restore-id',result['journal'],'--confirm','--approved-plan',rp['approval'])
+        self.assertEqual(self.db.row(self.app)['status'],'installed')
+        self.assertEqual(self.db.row(self.installer)['status'],'installer-finished')
+        self.assertEqual(self.saved.read_bytes(),b'keep actual save')
+        self.assertEqual(self.db.row(self.app)['prefix_path'],str(self.prefix))
+    def test_shared_busy_and_stale(self):
+        p=self.call('--retire-preview',self.app)
+        new=self.target.with_name('Another.exe');new.write_bytes(pe());extra=self.db.register(self.prefix,{'DisplayName':'Another'},new)
+        self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'],ok=False)
+        p=self.call('--retire-preview',self.app);self.assertFalse(p['eligible']);self.assertIn(extra,[r['id'] for r in p['applications']])
+        self.db.status(extra,'removed')
+        p=self.call('--retire-preview',self.app);self.assertTrue(p['eligible'])
+        locks=self.db.root/'.locks';locks.mkdir(mode=0o700,exist_ok=True)
+        prefid=self.db.row(self.app)['prefix']
+        with (locks/('env-'+prefid)).open('wb') as lock:
+            os.fchmod(lock.fileno(),0o600);fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'],ok=False)
+        self.assertTrue(self.saved.exists())
+    def test_restore_refuses_substitute(self):
+        p=self.call('--retire-preview',self.app);result=self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'])
+        self.prefix.mkdir(mode=0o700);foreign=self.prefix/'new-user-file';foreign.write_bytes(b'new')
+        rp=self.call('--restore-preview',result['journal']);self.assertFalse(rp['eligible'])
+        self.assertEqual(foreign.read_bytes(),b'new');self.assertEqual(self.db.row(self.app)['status'],'retired')
+    def test_recover_crash_states(self):
+        for state in ['after_move_before_db','after_restore_move_before_db']:
+            p1=self.call('--retire-preview',self.app)
+            r=self.call('--retire-id',self.app,'--confirm','--approved-plan',p1['approval'])
+            dest=Path(r['backup']);prefix=self.db.row(self.app)['prefix']
+            if state=='after_move_before_db':
+                self.db.db.execute('update prefixes set path=? where id=?',(str(self.prefix),prefix))
+                self.db.db.execute('update applications set status=? where id=?',('installed',self.app))
+                self.db.db.execute('update applications set status=? where id=?',('installer-finished',self.installer))
+            else:
+                dest.rename(self.prefix)
+            p=self.call('--restore-preview',r['journal'])
+            self.assertTrue(p['eligible'],p);self.call('--restore-id',r['journal'],'--confirm','--approved-plan',p['approval'])
+            self.assertEqual(self.db.row(self.app)['status'],'installed')
+            self.assertEqual(self.db.row(self.installer)['status'],'installer-finished')
+            self.assertEqual(self.db.row(self.app)['prefix_path'],str(self.prefix))
+            self.assertEqual(self.saved.read_bytes(),b'keep actual save')
+            p2=self.call('--restore-preview',r['journal'])
+            result=self.call('--restore-id',r['journal'],'--confirm','--approved-plan',p2['approval'])
+            self.assertFalse(result['changed'])
+    def test_no_reuse_of_retired_identity(self):
+        p=self.call('--retire-preview',self.app);r=self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'])
+        self.call('--uninstall-preview',self.app,ok=False)
+        self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'],ok=False)
+        self.assertEqual(self.db.row(self.app)['prefix_path'],r['backup'])
+        self.assertTrue(self.src.exists())
+    def test_leftover_exact_single_file_and_restore(self):
+        self.db.status(self.app,'uninstall-returned')
+        reviewed=self.call('--leftovers-id',self.app)
+        self.assertEqual(reviewed['file'],str(self.target))
+        self.assertEqual(reviewed['size'],self.target.stat().st_size)
+        self.call('--cleanup-id',self.app,'--confirm',ok=False)
+        result=self.call('--cleanup-id',self.app,'--confirm','--approved-plan',reviewed['approval'])
+        self.assertFalse(self.target.exists());self.assertEqual(self.saved.read_bytes(),b'keep actual save')
+        self.assertEqual(Path(result['backup']).read_bytes(),pe())
+        self.assertEqual(self.db.row(self.app)['status'],'removed')
+        p=self.call('--restore-file-preview',result['journal'])
+        self.assertTrue(p['eligible'],p);self.call('--restore-file-id',result['journal'],'--confirm','--approved-plan',p['approval'])
+        self.assertEqual(self.target.read_bytes(),pe());self.assertEqual(self.db.row(self.app)['status'],'uninstall-returned')
+    def test_leftover_refuse_modified_link_and_shared(self):
+        self.db.status(self.app,'uninstall-returned')
+        approved=self.call('--leftovers-id',self.app)
+        self.target.write_bytes(pe()+b'changed');self.call('--cleanup-id',self.app,'--confirm','--approved-plan',approved['approval'],ok=False)
+        self.assertTrue(self.target.exists())
+        self.target.unlink();self.target.symlink_to(self.src);self.call('--leftovers-id',self.app,ok=False)
+        self.assertTrue(self.src.exists());self.target.unlink();self.target.write_bytes(pe())
+        other=self.target.with_name('Other.exe');other.write_bytes(pe());self.db.register(self.prefix,{'DisplayName':'Other'},other)
+        self.call('--leftovers-id',self.app,ok=False)
+    def scope(self,id,mode):
+        root=self.data/'scope-fixtures';root.mkdir(exist_ok=True)
+        (root/id).write_text(mode)
+        (root/(id+'.count')).unlink(missing_ok=True)
+    def test_orphan_sibling_scope_blocks_retire_cleanup_restore(self):
+        # No env flock: simulate parent crash with descendants still registered
+        # under an installer-finished sibling scope.
+        p=self.call('--retire-preview',self.app)
+        for id,mode in [(self.installer,'active'),(self.app,'unknown'),(self.app,'unavailable'),(self.app,'malformed')]:
+            self.scope(id,mode)
+            self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'],ok=False)
+            self.assertTrue(self.target.exists());self.assertTrue(self.saved.exists())
+            self.assertEqual(self.db.row(self.app)['status'],'installed')
+            self.scope(id,'inactive')
+        self.db.status(self.app,'uninstall-returned')
+        reviewed=self.call('--leftovers-id',self.app)
+        self.scope(self.installer,'active')
+        self.call('--cleanup-id',self.app,'--confirm','--approved-plan',reviewed['approval'],ok=False)
+        self.assertTrue(self.target.exists());self.scope(self.installer,'inactive')
+        r=self.call('--cleanup-id',self.app,'--confirm','--approved-plan',reviewed['approval'])
+        p=self.call('--restore-file-preview',r['journal'])
+        self.scope(self.installer,'active')
+        self.call('--restore-file-id',r['journal'],'--confirm','--approved-plan',p['approval'],ok=False)
+        self.assertFalse(self.target.exists());self.scope(self.installer,'inactive')
+        self.call('--restore-file-id',r['journal'],'--confirm','--approved-plan',p['approval'])
+        p=self.call('--retire-preview',self.app)
+        r=self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'])
+        p=self.call('--restore-preview',r['journal'])
+        self.scope(self.installer,'unknown')
+        self.call('--restore-id',r['journal'],'--confirm','--approved-plan',p['approval'],ok=False)
+        self.assertFalse(self.prefix.exists());self.assertTrue(Path(r['backup']).is_dir())
+        self.scope(self.installer,'inactive')
+        self.call('--restore-id',r['journal'],'--confirm','--approved-plan',p['approval'])
+        self.assertTrue(self.saved.exists())
+    def test_scope_rechecked_immediately_before_move(self):
+        p=self.call('--retire-preview',self.app)
+        self.scope(self.installer,'late-active')
+        self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'],ok=False)
+        self.assertTrue(self.saved.exists());self.assertEqual(self.db.row(self.app)['status'],'installed')
+        self.assertGreaterEqual(int((self.data/'scope-fixtures'/(self.installer+'.count')).read_text()),2)
+    def test_scope_timeout_fail_closed(self):
+        import time
+        p=self.call('--retire-preview',self.app);self.scope(self.app,'hang')
+        start=time.monotonic();self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'],ok=False)
+        self.assertLess(time.monotonic()-start,10)
+        self.assertTrue(self.saved.exists())
+    def test_all_move_types_recheck_and_explicit_not_found(self):
+        self.db.status(self.app,'uninstall-returned')
+        reviewed=self.call('--leftovers-id',self.app)
+        self.scope(self.installer,'late-active')
+        self.call('--cleanup-id',self.app,'--confirm','--approved-plan',reviewed['approval'],ok=False)
+        self.assertTrue(self.target.exists())
+        self.scope(self.installer,'not-found')
+        r=self.call('--cleanup-id',self.app,'--confirm','--approved-plan',reviewed['approval'])
+        p=self.call('--restore-file-preview',r['journal'])
+        self.scope(self.installer,'late-active')
+        self.call('--restore-file-id',r['journal'],'--confirm','--approved-plan',p['approval'],ok=False)
+        self.assertFalse(self.target.exists())
+        self.scope(self.installer,'not-found')
+        self.call('--restore-file-id',r['journal'],'--confirm','--approved-plan',p['approval'])
+        p=self.call('--retire-preview',self.app);r=self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'])
+        p=self.call('--restore-preview',r['journal'])
+        self.scope(self.installer,'late-active')
+        self.call('--restore-id',r['journal'],'--confirm','--approved-plan',p['approval'],ok=False)
+        self.assertFalse(self.prefix.exists());self.assertTrue(Path(r['backup']).exists())
+        self.scope(self.installer,'not-found')
+        self.call('--restore-id',r['journal'],'--confirm','--approved-plan',p['approval'])
+        self.assertTrue(self.saved.exists())
+    def late_swap(self,path):
+        self.scope(self.installer,'late-swap')
+        (self.data/'scope-fixtures/swap-source').write_text(str(path.relative_to(self.data)))
+    def test_scope_callback_source_substitution_fails_before_rename(self):
+        self.db.status(self.app,'uninstall-returned')
+        reviewed=self.call('--leftovers-id',self.app)
+        self.late_swap(self.target)
+        self.call('--cleanup-id',self.app,'--confirm','--approved-plan',reviewed['approval'],ok=False)
+        self.assertEqual(self.target.read_bytes(),b'foreign')
+        self.assertEqual(self.target.with_name('held-original').read_bytes(),pe())
+        self.assertEqual(self.db.row(self.app)['status'],'uninstall-returned')
+    def test_scope_callback_parent_substitution_fails_before_rename(self):
+        p=self.call('--retire-preview',self.app)
+        self.late_swap(self.prefix.parent)
+        # Foreign directory at the original parent; anchored original moved
+        # only by the fixture, never by maintenance into its journal.
+        self.call('--retire-id',self.app,'--confirm','--approved-plan',p['approval'],ok=False)
+        held=self.prefix.parent.with_name('held-original')/self.prefix.name
+        self.assertEqual((held/self.saved.relative_to(self.prefix)).read_bytes(),b'keep actual save')
+        self.assertEqual((self.prefix.parent/'foreign').read_bytes(),b'foreign')
+        self.assertEqual(self.db.row(self.app)['status'],'installed')
+if __name__=='__main__':unittest.main()

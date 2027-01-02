@@ -1,0 +1,691 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mosaic package sources, version 2",
+  "$defs": {
+    "package": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "enum": [
+            "nixpkgs",
+            "appimage",
+            "archive",
+            "github",
+            "fetchzip",
+            "tarball",
+            "sourceOverride",
+            "binaryRecipe"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+        },
+        "attribute": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+        },
+        "group": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_+-]+$"
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "order": {
+          "type": "integer"
+        },
+        "expectedVersion": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+~-]*$"
+        },
+        "release": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string",
+              "maxLength": 160,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+~-]*$"
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$"
+            },
+            "hash": {
+              "type": "string",
+              "pattern": "^([a-fA-F0-9]{64}|sha256-[A-Za-z0-9+/]{43}=)$"
+            },
+            "buildNumber": {
+              "type": "string",
+              "maxLength": 160,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+~-]*$"
+            },
+            "src": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "pattern": "^https://[^\\s]+$"
+                },
+                "hash": {
+                  "type": "string",
+                  "pattern": "^([a-fA-F0-9]{64}|sha256-[A-Za-z0-9+/]{43}=)$"
+                }
+              },
+              "required": [
+                "url",
+                "hash"
+              ]
+            }
+          }
+        },
+        "repo": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "archiveHash": {
+          "type": "string",
+          "pattern": "^([a-fA-F0-9]{64}|sha256-[A-Za-z0-9+/]{43}=)$"
+        },
+        "urlTemplate": {
+          "type": "string",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "changelogTemplate": {
+          "type": "string",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "builderSource": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+        },
+        "recipe": {
+          "type": "string",
+          "minLength": 1
+        },
+        "arguments": {
+          "type": "object"
+        },
+        "patches": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+          }
+        },
+        "mimeTypes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "program": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+        },
+        "module": {
+          "type": "string",
+          "minLength": 1
+        },
+        "toolNameTemplate": {
+          "type": "string",
+          "minLength": 1
+        },
+        "replace": {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "string",
+              "minLength": 1
+            },
+            "to": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "from",
+            "to"
+          ]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "appimage"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "release"
+            ],
+            "properties": {
+              "release": {
+                "required": [
+                  "version",
+                  "url",
+                  "hash"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "archive"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "release"
+            ],
+            "properties": {
+              "release": {
+                "required": [
+                  "version",
+                  "url",
+                  "hash",
+                  "buildNumber"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "github"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "repo",
+              "release"
+            ],
+            "properties": {
+              "release": {
+                "required": [
+                  "version",
+                  "hash"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "fetchzip"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "expectedVersion",
+              "archiveHash",
+              "urlTemplate"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "tarball"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "expectedVersion",
+              "archiveHash",
+              "urlTemplate"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "sourceOverride"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "builderSource",
+              "recipe",
+              "arguments",
+              "release"
+            ],
+            "properties": {
+              "release": {
+                "required": [
+                  "version",
+                  "src"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "binaryRecipe"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "builderSource",
+              "recipe",
+              "release"
+            ],
+            "properties": {
+              "release": {
+                "required": [
+                  "version",
+                  "url",
+                  "hash"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "application": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+~-]*$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^([a-fA-F0-9]{64}|sha256-[A-Za-z0-9+/]{43}=)$"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1
+        },
+        "buildNumber": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+~-]*$"
+        },
+        "mimeTypes": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "url": {
+          "type": "string",
+          "pattern": "^https://[^\\s]+$"
+        },
+        "urlTemplate": {
+          "type": "string",
+          "pattern": "^https://[^\\s]+$"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "sha256"
+      ]
+    },
+    "module": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requires": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+          }
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
+    "views": {
+      "type": "object",
+      "properties": {
+        "formatVersion": {
+          "const": 2
+        },
+        "packages": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/package"
+          }
+        },
+        "choices": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "stable",
+              "unstable"
+            ]
+          }
+        },
+        "appImages": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/application"
+          }
+        },
+        "editor": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "version": {
+              "type": "string",
+              "maxLength": 160,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+~-]*$"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^([a-fA-F0-9]{64}|sha256-[A-Za-z0-9+/]{43}=)$"
+            },
+            "category": {
+              "type": "string",
+              "minLength": 1
+            },
+            "buildNumber": {
+              "type": "string",
+              "maxLength": 160,
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.+~-]*$"
+            },
+            "mimeTypes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "url": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$"
+            },
+            "urlTemplate": {
+              "type": "string",
+              "pattern": "^https://[^\\s]+$"
+            }
+          },
+          "required": [
+            "name",
+            "version",
+            "sha256",
+            "buildNumber"
+          ]
+        },
+        "local": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "builder",
+              "pname",
+              "urlTemplate",
+              "release"
+            ],
+            "properties": {
+              "builder": {
+                "enum": [
+                  "binaryBundle",
+                  "embeddedAppImage"
+                ]
+              },
+              "pname": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_+-]+$"
+              },
+              "urlTemplate": {
+                "type": "string",
+                "pattern": "^https://[A-Za-z0-9._~%/:?&=+#,@{}-]+$"
+              },
+              "release": {
+                "type": "object",
+                "required": [
+                  "version",
+                  "hash"
+                ],
+                "properties": {
+                  "version": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_+-][A-Za-z0-9._+-]*$"
+                  },
+                  "hash": {
+                    "type": "string",
+                    "pattern": "^([a-fA-F0-9]{64}|sha256-[A-Za-z0-9+/]{43}=)$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "shell": {
+          "type": "object",
+          "properties": {
+            "repo": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$"
+            },
+            "ref": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rev": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "narHash": {
+              "type": "string",
+              "pattern": "^([a-fA-F0-9]{64}|sha256-[A-Za-z0-9+/]{43}=)$"
+            },
+            "package": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+            }
+          }
+        },
+        "libraries": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+          }
+        },
+        "modules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/module"
+          }
+        },
+        "desktopModules": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/module"
+          }
+        },
+        "updater": {
+          "type": "object"
+        },
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^([a-fA-F0-9]{64}|sha256-[A-Za-z0-9+/]{43}=)$"
+            }
+          },
+          "required": [
+            "version",
+            "sha256"
+          ]
+        }
+      }
+    }
+  },
+  "type": "object",
+  "required": [
+    "formatVersion",
+    "applications"
+  ],
+  "properties": {
+    "formatVersion": {
+      "const": 2
+    },
+    "libraries": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+      }
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/module"
+      }
+    },
+    "desktopModules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/module"
+      }
+    },
+    "applications": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_+-]+([.][A-Za-z0-9_+-]+)*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "enum": [
+              "package",
+              "appimage",
+              "appimageOverride",
+              "archive",
+              "github",
+              "fetchzip",
+              "tarball",
+              "sourceOverride",
+              "binaryRecipe",
+              "local",
+              "selection",
+              "shell",
+              "editor",
+              "runtime",
+              "updater"
+            ]
+          },
+          "settings": {
+            "type": "object"
+          }
+        }
+      }
+    }
+  },
+  "propertyNames": {
+    "not": {
+      "enum": [
+        "packages",
+        "choices",
+        "appImages",
+        "editor",
+        "local",
+        "shell",
+        "updater",
+        "runtime"
+      ]
+    }
+  }
+}

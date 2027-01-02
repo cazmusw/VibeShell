@@ -1,0 +1,9 @@
+[package]
+name = "mosaic-updater-shell"
+version = "0.3.0"
+edition = "2021"
+publish = false
+[lib]
+crate-type = ["cdylib", "rlib"]
+[dependencies]
+gtk = { package="gtk4", version="=0.11.5", features=["v4_20"] }

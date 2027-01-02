@@ -1,0 +1,1486 @@
+{
+  "coverage": "Classification only. Four locally linked benign programs; other files are synthetic parser fixtures. No third-party product acceptance.",
+  "unique_hashes": 53,
+  "cases": [
+    {
+      "case": "x86 windows",
+      "origin": "locally linked benign PE",
+      "sha256": "666eb18f9f9e2e0613cbf75265bba306e2f55b243d9fae5dcb0e13b6ef352bce",
+      "expect": {
+        "kind": "choice",
+        "arch": "x86",
+        "family": "PE",
+        "suggestion": "launch"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "PE",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "choice",
+        "managed_runtime": false,
+        "reason": "GUI subsystem; application purpose not proven",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "launch",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 windows Inno Setup",
+      "origin": "synthetic family marker",
+      "sha256": "d57e217a6010fe7f8453f13086e842a5d65348070a89e17379c4cbb3a3ad59bd",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "Inno Setup",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "Inno Setup",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 windows NSIS",
+      "origin": "synthetic family marker",
+      "sha256": "ea3c581aefc78696763be567ed058a29426b4eed4654cbf60b898761b54128d1",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "NSIS",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "NSIS",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 windows InstallShield",
+      "origin": "synthetic family marker",
+      "sha256": "2c609c64016fda131c3b3661c345970420f719f4e91bcd23985c3977868a4448",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "InstallShield",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "InstallShield",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 windows Squirrel",
+      "origin": "synthetic family marker",
+      "sha256": "8509203ebe3845c73c6703b1ff531b328c16f87e39e2fbeb0c2a24afcee5ea07",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "Squirrel",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "Squirrel",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 windows WiX Burn",
+      "origin": "synthetic family marker",
+      "sha256": "c228c46110a928348ac4c75e93ea5d17dd1898127c1e4a037a5d7ef00fb26dea",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "WiX Burn",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "WiX Burn",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 windows MSI Bootstrapper",
+      "origin": "synthetic family marker",
+      "sha256": "1c6da9c319208be477b7c2f707616721fe61e4c89bd153431f6b5cfa0ae96e8e",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "MSI Bootstrapper",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "MSI Bootstrapper",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 windows CLR",
+      "origin": "synthetic CLR header",
+      "sha256": "7625b09245f9d35cae15eba7249bd48fa27d8e5f6eb12d5e48ab4fb8a4bfb8a6",
+      "expect": {
+        "kind": "choice",
+        "arch": "x86",
+        "family": "PE",
+        "suggestion": "launch"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "PE",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "choice",
+        "managed_runtime": true,
+        "reason": "GUI subsystem; application purpose not proven",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "launch",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 console",
+      "origin": "locally linked benign PE",
+      "sha256": "60e42e116ccf6d0e5e8532a405966b28ab7b94fd1614a5bfd4c2384e4e509a3f",
+      "expect": {
+        "kind": "choice",
+        "arch": "x86",
+        "family": "PE",
+        "suggestion": "terminal"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "PE",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "choice",
+        "managed_runtime": false,
+        "reason": "console subsystem",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "terminal",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 console Inno Setup",
+      "origin": "synthetic family marker",
+      "sha256": "0832d25d8ed689080a77c23157a42c4a749df8d93c6a6792a40f4ec3160d6240",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "Inno Setup",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "Inno Setup",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 console NSIS",
+      "origin": "synthetic family marker",
+      "sha256": "fe6d466e45b04f80a18ade90bae932da451b3ab87d1b67c5e1aa9194ddb19142",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "NSIS",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "NSIS",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 console InstallShield",
+      "origin": "synthetic family marker",
+      "sha256": "2eab0108f7251215a5d2a2f6cd40f3e930f48be5e330755ee0b202a684d78c06",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "InstallShield",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "InstallShield",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 console Squirrel",
+      "origin": "synthetic family marker",
+      "sha256": "61e331604a4fe617e82736deacb0c1e7496403cc296b767246beb087aefe9cfa",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "Squirrel",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "Squirrel",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 console WiX Burn",
+      "origin": "synthetic family marker",
+      "sha256": "dabefe22cdbd8c9243b0a576c7f49cc798e589513be4de426334554668d558ab",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "WiX Burn",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "WiX Burn",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 console MSI Bootstrapper",
+      "origin": "synthetic family marker",
+      "sha256": "e4f30df718283068c7e7be1613bd6d5997e13d361b671974845c81cc1ef2b18d",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86",
+        "family": "MSI Bootstrapper",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "MSI Bootstrapper",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86 console CLR",
+      "origin": "synthetic CLR header",
+      "sha256": "d1d6bcc830e3e081d6f448da760c4308a069c7320361817f0d39a29a7a10b543",
+      "expect": {
+        "kind": "choice",
+        "arch": "x86",
+        "family": "PE",
+        "suggestion": "terminal"
+      },
+      "actual": {
+        "arch": "x86",
+        "can_launch": true,
+        "executed": false,
+        "family": "PE",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "choice",
+        "managed_runtime": true,
+        "reason": "console subsystem",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "terminal",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 windows",
+      "origin": "locally linked benign PE",
+      "sha256": "b44dbeae8223f3f6b4925ebfc11d34143fc96c0773cf8b405f46dc48cc2fa8eb",
+      "expect": {
+        "kind": "choice",
+        "arch": "x86-64",
+        "family": "PE",
+        "suggestion": "launch"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "PE",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "choice",
+        "managed_runtime": false,
+        "reason": "GUI subsystem; application purpose not proven",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "launch",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 windows Inno Setup",
+      "origin": "synthetic family marker",
+      "sha256": "f9a430a2a69b51e9744b49b74308639dd2e910ff28dd2ee5845fd14e8a7c3e8d",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "Inno Setup",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "Inno Setup",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 windows NSIS",
+      "origin": "synthetic family marker",
+      "sha256": "0777faaebcbd2f4e46ac1c6ae031c5e1eb1f3abd7b89dc9d5f15c070bb9ff52d",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "NSIS",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "NSIS",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 windows InstallShield",
+      "origin": "synthetic family marker",
+      "sha256": "35a9c806a9ba7aa2b392557826583f81a3e067f20beb3615798440fee7ce22d7",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "InstallShield",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "InstallShield",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 windows Squirrel",
+      "origin": "synthetic family marker",
+      "sha256": "d1b73b226484fe2bd48cf40828227df466e238b7343b506661bd232513dca454",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "Squirrel",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "Squirrel",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 windows WiX Burn",
+      "origin": "synthetic family marker",
+      "sha256": "d6fa758fce002c6811f887989e5330bc500e56301f28a0c5e227041c33b3415f",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "WiX Burn",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "WiX Burn",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 windows MSI Bootstrapper",
+      "origin": "synthetic family marker",
+      "sha256": "f4b0d0541bc116f0be57679a9059c477d82f39720fc1b5c6b99459b256d0790e",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "MSI Bootstrapper",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "MSI Bootstrapper",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 windows CLR",
+      "origin": "synthetic CLR header",
+      "sha256": "8814ef453b1e08c4c144eb4fa6b46d44f181cc8be89f4b4406f8104de4c6e159",
+      "expect": {
+        "kind": "choice",
+        "arch": "x86-64",
+        "family": "PE",
+        "suggestion": "launch"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "PE",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "choice",
+        "managed_runtime": true,
+        "reason": "GUI subsystem; application purpose not proven",
+        "requires_confirmation": true,
+        "subsystem": "gui",
+        "suggestion": "launch",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 console",
+      "origin": "locally linked benign PE",
+      "sha256": "573063e1db1521129df4329b048ecd22acdfe53569ed7950dcee1d47d0eeb23d",
+      "expect": {
+        "kind": "choice",
+        "arch": "x86-64",
+        "family": "PE",
+        "suggestion": "terminal"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "PE",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "choice",
+        "managed_runtime": false,
+        "reason": "console subsystem",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "terminal",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 console Inno Setup",
+      "origin": "synthetic family marker",
+      "sha256": "2137fcafd9158c4459b1b3bc22d5102bcfec2f8677acb1944b2c37937432e71d",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "Inno Setup",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "Inno Setup",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 console NSIS",
+      "origin": "synthetic family marker",
+      "sha256": "7dc5dfaa4560fd8061835d182f124b34de1b0ecb0ebfa36e12d61ed383f103ef",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "NSIS",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "NSIS",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 console InstallShield",
+      "origin": "synthetic family marker",
+      "sha256": "5bf1fe4e3b6cb0eb8b9e41f6a630818d5814a653e5d0f98ba5137fd48b89ef58",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "InstallShield",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "InstallShield",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 console Squirrel",
+      "origin": "synthetic family marker",
+      "sha256": "a32f26b2d47a805f661c09fb77cc5af862db4b8c12f9afb24aa30f34bc35880a",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "Squirrel",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "Squirrel",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 console WiX Burn",
+      "origin": "synthetic family marker",
+      "sha256": "a7796e6eb21beb3bf4737658eaaa6b20be27604b1d83de3d49eeb7842b71758d",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "WiX Burn",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "WiX Burn",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 console MSI Bootstrapper",
+      "origin": "synthetic family marker",
+      "sha256": "fb1a4c0442113aa2ff81e73d9709c650e07eb55a17ba12f3919702c45afab47c",
+      "expect": {
+        "kind": "installer",
+        "arch": "x86-64",
+        "family": "MSI Bootstrapper",
+        "suggestion": "install"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "MSI Bootstrapper",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "installer",
+        "managed_runtime": false,
+        "reason": "installer-family marker; not a signature or execution permission",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "install",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "x86-64 console CLR",
+      "origin": "synthetic CLR header",
+      "sha256": "9a8c15e45efe2a6a7d4158afb679f06e768eb22034c8803a3c183a37882f3d7f",
+      "expect": {
+        "kind": "choice",
+        "arch": "x86-64",
+        "family": "PE",
+        "suggestion": "terminal"
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": true,
+        "executed": false,
+        "family": "PE",
+        "import_hints": [],
+        "inspection_warnings": [],
+        "kind": "choice",
+        "managed_runtime": true,
+        "reason": "console subsystem",
+        "requires_confirmation": true,
+        "subsystem": "console",
+        "suggestion": "terminal",
+        "unverified_metadata": true,
+        "version_metadata": {}
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "ARM",
+      "origin": "synthetic unsupported header",
+      "sha256": "21b5ac398866da8c71922a8faa436e45b5b18ab900330e1c7896017cdfe65c76",
+      "expect": {
+        "kind": "unsupported",
+        "arch": "ARM",
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "arch": "ARM",
+        "can_launch": false,
+        "executed": false,
+        "family": "PE",
+        "kind": "unsupported",
+        "reason": "architecture, DLL, driver or subsystem not supported by this application launcher",
+        "requires_confirmation": true,
+        "subsystem": "gui"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "ARM64",
+      "origin": "synthetic unsupported header",
+      "sha256": "6fb7b5cdb5d8285c1f748bbed5cc29396bb364c009a9466621979b075fc18265",
+      "expect": {
+        "kind": "unsupported",
+        "arch": "ARM64",
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "arch": "ARM64",
+        "can_launch": false,
+        "executed": false,
+        "family": "PE",
+        "kind": "unsupported",
+        "reason": "architecture, DLL, driver or subsystem not supported by this application launcher",
+        "requires_confirmation": true,
+        "subsystem": "gui"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "DLL",
+      "origin": "synthetic unsupported header",
+      "sha256": "72b834352a4485abb030e43e8edee2f335677ef365bc98111ce973ffcface5b3",
+      "expect": {
+        "kind": "unsupported",
+        "arch": "x86-64",
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": false,
+        "executed": false,
+        "family": "PE",
+        "kind": "unsupported",
+        "reason": "architecture, DLL, driver or subsystem not supported by this application launcher",
+        "requires_confirmation": true,
+        "subsystem": "gui"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "driver",
+      "origin": "synthetic unsupported header",
+      "sha256": "acc7026326f10fe3f8d17543b87a8c214a2e8a3e8fe5a9bae606068b7a4c7b95",
+      "expect": {
+        "kind": "unsupported",
+        "arch": "x86-64",
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": false,
+        "executed": false,
+        "family": "PE",
+        "kind": "unsupported",
+        "reason": "architecture, DLL, driver or subsystem not supported by this application launcher",
+        "requires_confirmation": true,
+        "subsystem": "native"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "firmware",
+      "origin": "synthetic unsupported header",
+      "sha256": "bc2c31319a769c601aee6c95e2ce56d92280e957b189c33d81419282b090bb07",
+      "expect": {
+        "kind": "unsupported",
+        "arch": "x86-64",
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": false,
+        "executed": false,
+        "family": "PE",
+        "kind": "unsupported",
+        "reason": "architecture, DLL, driver or subsystem not supported by this application launcher",
+        "requires_confirmation": true,
+        "subsystem": "firmware"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "unknown-subsystem",
+      "origin": "synthetic unsupported header",
+      "sha256": "144257bba33debb9b136a3ccaf9c778faf2eb742b4b00ee8a1a198aa9724c253",
+      "expect": {
+        "kind": "unsupported",
+        "arch": "x86-64",
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "arch": "x86-64",
+        "can_launch": false,
+        "executed": false,
+        "family": "PE",
+        "kind": "unsupported",
+        "reason": "architecture, DLL, driver or subsystem not supported by this application launcher",
+        "requires_confirmation": true,
+        "subsystem": "other"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "truncated-0",
+      "origin": "synthetic invalid image",
+      "sha256": "9b8db510ef42b8ed54a3712636fda55a4f8cfcd5493e20b74ab00cd4f3979f2d",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: truncated 32-bit field"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "truncated-1",
+      "origin": "synthetic invalid image",
+      "sha256": "b3116b078cf7ae94630db82fdcd32c1ef390c7164c23fa50607bb8dd66a61aa6",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: range outside file"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "truncated-2",
+      "origin": "synthetic invalid image",
+      "sha256": "14d6efb509db41348a913b6b85784eba968957e4ba8d5098987ea2bd85fd5743",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: range outside file"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "truncated-3",
+      "origin": "synthetic invalid image",
+      "sha256": "00d6dacf74140e3c8f2e47bfdc6572064394a04d5f41bf9900a6725dd913e922",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: range outside file"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "truncated-4",
+      "origin": "synthetic invalid image",
+      "sha256": "7a135b0ee9341be20cfe7a7e8336eaab4c1e8287b220c2d58e0c2c1dd8eea0ef",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: invalid declared image headers"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "truncated-5",
+      "origin": "synthetic invalid image",
+      "sha256": "7f5d14ed6b6d5909dc8b695135fa26c0b50236583fc7999359224727c180a4af",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: overlapping or truncated section"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "truncated-6",
+      "origin": "synthetic invalid image",
+      "sha256": "5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: unknown file content; nothing executed"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "bad-offset",
+      "origin": "synthetic invalid image",
+      "sha256": "270b64b80f9b161cccc0b0a8c2f369ad22f0fbc53c7608177946932202107da0",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: range outside file"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "machine-mismatch",
+      "origin": "synthetic invalid image",
+      "sha256": "a3642fc578db0ff26171dbd1b054d367d62d183c1c222c27cee7eb3ae07cb6e4",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: machine/optional-header mismatch"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "no-sections",
+      "origin": "synthetic invalid image",
+      "sha256": "8d772fc5aff71b269613c5ec0025324dd2e74ddc7eed048ee6ca04ab475692f2",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: invalid section count or optional header size"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "section-count",
+      "origin": "synthetic invalid image",
+      "sha256": "5c5239e1d4d7afed5abb97d84745d19cfb8ef4ffa80b9b9ca3f698575666f567",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: invalid section count or optional header size"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "small-optional",
+      "origin": "synthetic invalid image",
+      "sha256": "98ae4ca3715b03b9c1bfa905f5d15673cbd861dbda560c30c8a2f439caf52001",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: invalid section count or optional header size"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "bad-magic",
+      "origin": "synthetic invalid image",
+      "sha256": "340c258d5681cdcf973aeeeee70c77877ec1bfc8f2a89ab9fff0d929bb0eca51",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: bad PE optional magic"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "bad-headers",
+      "origin": "synthetic invalid image",
+      "sha256": "0447b2666db1dbb545fe9484c04ca44a02946a2550f01e3bf98a243cb80d3153",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: invalid declared image headers"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    },
+    {
+      "case": "bad-section-offset",
+      "origin": "synthetic invalid image",
+      "sha256": "040bf0b353b81a3effaed469a6a814f0de1dcc1ad57147907167e3cad7830951",
+      "expect": {
+        "kind": "rejected",
+        "arch": null,
+        "family": null,
+        "suggestion": null
+      },
+      "actual": {
+        "kind": "rejected",
+        "reason": "Mosaic Windows: overlapping or truncated section"
+      },
+      "classification": "pass",
+      "installer_executed": false,
+      "ui": "not tested",
+      "launch": "not tested",
+      "removal": "not tested"
+    }
+  ]
+}

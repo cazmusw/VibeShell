@@ -2,7 +2,15 @@
 resolver = "3"
 members = ["crates/mosaic-archive", "crates/mosaic-design", "crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices", "crates/mosaic-files", "crates/mosaic-task-manager", "crates/mosaic-windows", "crates/win11-task-manager", "crates/win11-settings"]
 default-members = [".", "crates/mosaic-archive", "crates/mosaic-files", "crates/mosaic-task-manager", "crates/mosaic-windows", "crates/win11-task-manager", "crates/win11-settings"]
-exclude = ["probes/pointer"]
+exclude = [
+    "probes/pointer",
+    "modules/compatibility/proton-launch-rs",
+    "modules/compatibility/windows-native",
+    "tools/mosaic-updater/native-app",
+    "tools/mosaic-updater/native-gtk",
+    "tools/mosaic-updater/native-storage",
+    "tools/mosaic-updater/native",
+]
 
 [workspace.package]
 version = "0.4.10"
