@@ -119,3 +119,28 @@ fn desktop_target_must_be_a_child_of_the_verified_store_output() {
         assert!(output_name(p).is_none());
     }
 }
+#[test]
+fn progress_without_a_percentage_tracks_real_stages_and_suppresses_repeated_announcements() {
+    use mosaic_updater_application::system_model::{changed, progress};
+    for st in ["building", "committing", "verifying"] {
+        assert!(progress(Some(st)));
+        assert!(!changed(Some((st, false)), st, false));
+    }
+    for st in [
+        "prepared",
+        "cancelled",
+        "rolled-back",
+        "completed",
+        "recovery-required",
+        "unknown",
+    ] {
+        assert!(!progress(Some(st)))
+    }
+    assert!(!progress(None));
+    assert!(changed(Some(("building", true)), "committing", false));
+}
+#[test]
+fn invalid_filter_metadata_cannot_reach_a_gtk_string_model() {
+    let v = json!({"cards":[{"id":"ok","declared":true,"actual":"direct","source":"bad\0source","actions":[]}]});
+    assert!(mosaic_updater_application::system_model::cards(&v).is_err());
+}

@@ -46,14 +46,14 @@ fn main() -> std::process::ExitCode {
         }
     }
     let explicit = argument.clone();
-    let path = argument.unwrap_or_else(|| {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|p| p.join("NIXOS-CONFIG"))
-            .filter(|p| p.is_dir())
-            .unwrap_or_else(|| "/etc/nixos".into())
-    });
     if list {
+        let path = argument.unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|p| p.join("NIXOS-CONFIG"))
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(|| "/etc/nixos".into())
+        });
         return match mosaic_updater_application::location::project(&path)
             .and_then(|root| runtime_io::list_json(&root))
         {

@@ -20,6 +20,39 @@ fn tabs() -> [&'static str; 3] {
         t("Обновления", "Updates"),
     ]
 }
+fn blocked_reason(code: &str) -> String {
+    let s = match code {
+        "required-component" => t(
+            "От компонента зависят другие записи.",
+            "Other records require this component.",
+        ),
+        "not-a-managed-direct-installation" | "not-a-managed-installation" => t(
+            "Нет отдельной управляемой установки.",
+            "There is no separately managed installation.",
+        ),
+        "multiple-declarative-owners" => t(
+            "У этой установки несколько владельцев.",
+            "Multiple declarations own this installation.",
+        ),
+        "attached-source-not-an-application" => t(
+            "Это источник, связанный с программой.",
+            "This is a source attached to another application.",
+        ),
+        "ownership-unverified" | "unverified-state" => t(
+            "Происхождение активной установки не подтверждено.",
+            "The active installation has no verified owner.",
+        ),
+        "unsupported-type" | "unsupported-record" => t(
+            "Для этого типа удаление не поддерживается.",
+            "This record type cannot be removed.",
+        ),
+        _ => t(
+            "Политика не разрешает удаление.",
+            "Removal is blocked by policy.",
+        ),
+    };
+    format!("{s} [{code}]")
+}
 fn name(a: &str) -> &'static str {
     match a {
         "install" => t("Установить", "Install"),
@@ -51,6 +84,9 @@ fn stage_name(s: &str) -> &'static str {
 }
 fn err(code: &str) -> String {
     let hint = match code {
+        "protected-policy-unavailable"=>t("Политика системного применения не настроена.","System application policy is not configured."),
+        "recovery-required"=>t("Служба заблокировала изменения до проверки восстановления администратором.","Changes are blocked pending administrator recovery."),
+
         "shared-source-separate-plan"=>t("Общему источнику нужен отдельный план. Сначала завершите или очистите очередь.","A shared source needs its own plan. Finish or clear the current queue first."),
         "not-authorized"=>t("Авторизация не получена. Снова проверьте статус плана, прежде чем отменять или готовить новый.","Authorization was not granted. Check the plan status before cancelling or preparing a new one."),
         "unknown-plan"=>t("Служба не нашла план. Это не подтверждает отмену: сверьте активную систему перед повторной попыткой.","Plan not found. This does not confirm cancellation; reconcile the active system before retrying."),
@@ -321,9 +357,55 @@ impl Manager {
         self.render()
     }
     fn msg(&self, s: &str) {
+        if self.badge.text() == s {
+            return;
+        }
         self.badge.set_text(s);
         self.badge
             .announce(s, gtk::AccessibleAnnouncementPriority::Medium)
+    }
+    #[cfg(test)]
+    pub(super) fn assert_progress_focus(self: &Rc<Self>) {
+        // Exercise real GTK widgets with a labeled projection fixture, not a
+        // synthetic daemon operation or an assertion about host installation.
+        self.serial.set(self.serial.get() + 1);
+        let sample = serde_json::json!({"sample":{"title":"Sample","source":"test","version":"1"}});
+        self.summary.replace(Some(Ok(
+            m::read_only_cards(&sample, "trust-unavailable").unwrap()
+        )));
+        self.repopulate();
+        self.select(0);
+        self.render();
+        fn retry(w: &gtk::Widget) -> Option<gtk::Button> {
+            if let Some(b) = w.downcast_ref::<gtk::Button>().filter(|b| {
+                b.label().as_deref() == Some(t("Проверить службу снова", "Retry service"))
+            }) {
+                return Some(b.clone());
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                if let Some(b) = retry(&c) {
+                    return Some(b);
+                }
+                child = c.next_sibling()
+            }
+            None
+        }
+        let first = retry(self.pages[0].upcast_ref()).expect("read-only retry control");
+        assert!(first.grab_focus());
+        self.observed("building", true);
+        let focused = retry(self.pages[0].upcast_ref()).unwrap();
+        assert!(focused.has_focus());
+        assert!(self.loading.is_visible() && self.loading.is_spinning());
+        let message = self.badge.text();
+        self.observed("building", true);
+        assert!(focused.has_focus() && focused.is_mapped());
+        assert_eq!(self.badge.text(), message);
+        assert_eq!(
+            focused,
+            retry(self.pages[0].upcast_ref()).unwrap(),
+            "unchanged poll rebuilt the focused control"
+        );
     }
     #[cfg(test)]
     pub(super) fn test_notebook(&self) -> gtk::Notebook {
@@ -506,11 +588,23 @@ impl Manager {
                 .any(|k| field(c, k).to_lowercase().contains(&q))
     }
     fn render(self: &Rc<Self>) {
-        let replace_focus = self
+        let focus = self
             .owner
             .upgrade()
             .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w.window))
-            .is_some_and(|f| self.pages.iter().any(|p| f.is_ancestor(p)));
+            .and_then(|f| {
+                let page = self.pages.iter().position(|p| f.is_ancestor(p))?;
+                let mut cur = Some(f);
+                let mut key = String::new();
+                while let Some(w) = cur {
+                    if w.widget_name().starts_with("manager-focus:") {
+                        key = w.widget_name().to_string();
+                        break;
+                    }
+                    cur = w.parent()
+                }
+                Some((page, key))
+            });
         let selection = self.pending.borrow();
         self.queue.set_label(&format!(
             "{} · {}",
@@ -519,7 +613,15 @@ impl Manager {
         ));
         drop(selection);
         let data = self.summary.borrow();
-        let loading = data.is_none() || self.busy.get();
+        let tracking = self.tracking.borrow();
+        let working = tracking.as_ref().map(|(st, _)| st.as_str());
+        let loading = data.is_none() || self.busy.get() || m::progress(working);
+        if let Some(st) = working.filter(|s| m::progress(Some(s))) {
+            self.loading
+                .update_property(&[gtk::accessible::Property::Label(stage_name(st))]);
+            self.loading.set_tooltip_text(Some(stage_name(st)));
+        }
+        drop(tracking);
         self.loading.set_spinning(loading);
         self.loading.set_visible(loading);
         for (i, p) in self.pages.iter().enumerate() {
@@ -535,9 +637,11 @@ impl Manager {
                         p.append(&text(&format!(
                             "{}: {}",
                             t("Только просмотр", "Read only"),
-                            v["code"]
-                                .as_str()
-                                .unwrap_or(t("применение недоступно", "apply unavailable"))
+                            v["code"].as_str().map(err).unwrap_or_else(|| t(
+                                "применение недоступно",
+                                "apply unavailable"
+                            )
+                            .into())
                         )))
                     }
                     if v["catalogSnapshot"] == true {
@@ -617,8 +721,27 @@ impl Manager {
                 }
             }
         }
-        if replace_focus {
-            self.queue.grab_focus();
+        if let Some((n, key)) = focus {
+            fn match_widget(w: &gtk::Widget, key: &str) -> Option<gtk::Widget> {
+                if w.widget_name() == key {
+                    return Some(w.clone());
+                }
+                let mut child = w.first_child();
+                while let Some(c) = child {
+                    if let Some(found) = match_widget(&c, key) {
+                        return Some(found);
+                    }
+                    child = c.next_sibling()
+                }
+                None
+            }
+            let restored = !key.is_empty()
+                && match_widget(self.pages[n].upcast_ref(), &key).is_some_and(|w| {
+                    w.grab_focus() || w.child_focus(gtk::DirectionType::TabForward)
+                });
+            if !restored {
+                self.queue.grab_focus();
+            }
         }
         if let Some(e) = self.storage_block.borrow().as_ref() {
             self.msg(&format!(
@@ -632,15 +755,18 @@ impl Manager {
     }
     fn link(self: &Rc<Self>, p: &gtk::Box, label: &str, f: impl Fn(&Rc<Self>) + 'static) {
         let weak = Rc::downgrade(self);
-        add_item(p, label, move || {
+        let btn = button(label, move || {
             if let Some(s) = weak.upgrade() {
                 f(&s)
             }
-        })
+        });
+        btn.set_widget_name(&format!("manager-focus:{}:{}", p.widget_name(), label));
+        p.append(&btn);
     }
     fn row(self: &Rc<Self>, p: &gtk::Box, c: &Value, can: bool) {
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 4);
         outer.add_css_class("manager-card");
+        outer.set_widget_name(&format!("manager-card:{}", field(c, "id")));
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.append(&gtk::Image::from_icon_name(
             "application-x-executable-symbolic",
@@ -701,7 +827,7 @@ impl Manager {
                 outer.append(&text(&format!(
                     "{}: {}",
                     t("Почему нельзя удалить", "Why removal is unavailable"),
-                    display(field(reason, "reason"))
+                    blocked_reason(field(reason, "reason"))
                 )))
             }
         }
@@ -737,6 +863,7 @@ impl Manager {
             )))
         }
         let detail = gtk::Expander::new(Some(t("Подробности", "Details")));
+        detail.set_widget_name(&format!("manager-focus:details:{}", field(c, "id")));
         let l = text(&display(
             &serde_json::to_string_pretty(c).unwrap_or_default(),
         ));
@@ -1231,6 +1358,7 @@ impl Manager {
             match r.and_then(|v| m::stage(&v, &k)) {
                 Ok((st, can)) => s.observed(&st, can),
                 Err(e) => {
+                    s.tracking.take();
                     s.msg(&err(&e));
                     s.render()
                 }
@@ -1253,8 +1381,14 @@ impl Manager {
     }
     fn observed(self: &Rc<Self>, st: &str, can: bool) {
         let before = self.tracking.replace(Some((st.into(), can)));
+        let transient = m::progress(Some(st));
+        if !m::changed(before.as_ref().map(|(s, c)| (s.as_str(), *c)), st, can) {
+            if transient {
+                self.later()
+            }
+            return;
+        }
         self.msg(stage_name(st));
-        let transient = matches!(st, "building" | "committing" | "verifying");
         if !transient && st != "prepared" {
             let mut p = self.pending.borrow().clone();
             if let Some(id) = p.active.clone() {

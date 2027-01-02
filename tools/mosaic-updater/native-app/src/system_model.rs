@@ -140,6 +140,10 @@ pub fn cards(v: &Value) -> Result<&Vec<Value>, String> {
                 c["actual"].as_str(),
                 Some("direct" | "module" | "absent" | "unknown")
             )
+            || ["source", "group"]
+                .iter()
+                .filter_map(|f| c[f].as_str())
+                .any(|s| s.len() > 512 || s.chars().any(char::is_control))
             || !c["declared"].is_boolean()
             || !c["actions"].is_array()
         {
@@ -158,7 +162,12 @@ pub fn read_only_cards(cache: &Value, code: &str) -> Result<Value, String> {
         .ok_or("invalid-catalog")?;
     let mut cards = Vec::with_capacity(obj.len());
     for (k, v) in obj {
-        if !id(k) || !v.is_object() {
+        if !id(k)
+            || !v.is_object()
+            || v["source"]
+                .as_str()
+                .is_some_and(|s| s.len() > 512 || s.chars().any(char::is_control))
+        {
             return Err("invalid-catalog".into());
         }
         cards.push(serde_json::json!({"id":k,"title":v["title"].as_str().filter(|s|!s.is_empty()).unwrap_or(k),"source":v["source"].as_str(),"attribute":k,"catalogVersion":v["version"].as_str(),"availableVersion":null,"declared":null,"actual":"unknown","actualVersion":null,"externalProviders":[],"requiredBy":[],"expected":null,"actions":[],"updateState":"unchecked"}));
@@ -184,4 +193,11 @@ pub fn output_name(path: &str) -> Option<&str> {
         && n.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"+-._?=".contains(&b)))
     .then_some(n)
+}
+
+pub fn progress(state: Option<&str>) -> bool {
+    matches!(state, Some("building" | "committing" | "verifying"))
+}
+pub fn changed(previous: Option<(&str, bool)>, next: &str, cancel: bool) -> bool {
+    previous != Some((next, cancel))
 }

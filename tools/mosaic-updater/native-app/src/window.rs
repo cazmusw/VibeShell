@@ -1857,6 +1857,7 @@ mod tests {
             }
         }
         settings.set_gtk_xft_dpi(old_dpi);
+        m.assert_progress_focus();
         w.window.close();
     }
 }
