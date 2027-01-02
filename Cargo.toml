@@ -1,7 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/mosaic-archive", "crates/mosaic-design", "crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices", "crates/mosaic-files", "crates/mosaic-task-manager", "crates/mosaic-windows"]
-default-members = [".", "crates/mosaic-archive", "crates/mosaic-files", "crates/mosaic-task-manager", "crates/mosaic-windows"]
+members = ["crates/mosaic-archive", "crates/mosaic-design", "crates/mosaic-core", "crates/mosaic-platform", "crates/mosaic-ipc", "crates/mosaic-devices", "crates/mosaic-files", "crates/mosaic-task-manager", "crates/mosaic-windows", "crates/win11-task-manager"]
+default-members = [".", "crates/mosaic-archive", "crates/mosaic-files", "crates/mosaic-task-manager", "crates/mosaic-windows", "crates/win11-task-manager"]
 exclude = ["probes/pointer"]
 
 [workspace.package]
