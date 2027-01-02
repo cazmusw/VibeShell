@@ -1,6 +1,8 @@
 //! Pure, data-only transaction planning. `TrustedEvidence` is supplied by the
 //! privileged daemon, never by its IPC client. None of these methods authorizes
 //! or switches a system; plan content must be revalidated before use.
+mod search;
+pub use search::{bind_search, merge_search_details, SearchBinding, SearchMerge};
 mod generation;
 pub use generation::{load_current, GenerationInputs};
 mod plan;
