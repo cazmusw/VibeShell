@@ -7,7 +7,7 @@ mod plan;
 mod policy;
 use crate::project::{digest_bytes, key_ok, strict_value};
 pub use plan::{prepare, Change, Prepared};
-pub use policy::cards;
+pub use policy::{cards, preview_cards};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,6 +67,7 @@ pub struct Active {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SourceUpdate {
+    pub protected_ids: BTreeSet<String>,
     pub complete: bool,
     pub proposal: Value,
     pub affected: BTreeMap<String, Delta>,
@@ -97,6 +98,7 @@ pub struct Card {
     pub available_version: Option<String>,
     pub declared: bool,
     pub actual: String,
+    pub management: String,
     pub actual_version: Option<String>,
     pub store_path: Option<String>,
     pub external_providers: Vec<String>,

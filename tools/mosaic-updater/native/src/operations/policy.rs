@@ -91,6 +91,34 @@ pub(super) fn candidate_record(id: &str, c: &Entry) -> Option<Value> {
     let (k, s, a) = identity(id, v);
     (k == c.kind && s == c.source && a == c.attribute).then(|| v.clone())
 }
+pub(super) fn protected_impacts(
+    u: &SourceUpdate,
+    doc: &Value,
+    e: &TrustedEvidence,
+) -> Result<BTreeSet<String>, String> {
+    if !u.protected_ids.iter().all(|id| u.affected.contains_key(id)) {
+        return Err("invalid-protected-source-impact".into());
+    }
+    let mut ids = u.protected_ids.clone();
+    let required = module_consumers(doc)?;
+    for id in u.affected.keys() {
+        let r = &doc["applications"][id];
+        if r["type"].as_str().is_some_and(special)
+            || r.get("role").is_some()
+            || r.get("program").is_some()
+            || required.contains_key(id)
+            || e.entries.get(id).is_some_and(|x| {
+                !x.required_by.is_empty()
+                    || x.active
+                        .as_ref()
+                        .is_some_and(|a| !a.module_bindings.is_empty())
+            })
+        {
+            ids.insert(id.clone());
+        }
+    }
+    Ok(ids)
+}
 fn reason(
     action: &str,
     id: &str,
@@ -124,6 +152,9 @@ fn reason(
         || r.is_some_and(|v| v.get("role").is_some() || v.get("program").is_some())
         || !card.required_by.is_empty()
         || fact == "module";
+    if card.management == "dependency" {
+        return Some("not-a-managed-direct-installation");
+    }
     if !card.duplicate_ids.is_empty() {
         return Some("multiple-declarative-owners");
     }
@@ -173,7 +204,23 @@ fn reason(
                 let Some(update) = e.source_updates.get(input) else {
                     return Some("source-impact-unavailable");
                 };
-                if !key_ok(input)
+                let protected = match protected_impacts(update, doc, e) {
+                    Ok(v) => v,
+                    Err(_) => return Some("invalid-protected-source-impact"),
+                };
+                if !protected.is_empty() && !c.separate_plan_reviewed {
+                    return Some("separate-protected-plan-required");
+                }
+                let endpoints_match = update.affected.get(id).is_some_and(|d| {
+                    d.from_path == card.store_path
+                        && d.from_version == card.actual_version
+                        && d.to_path == c.store_path
+                        && d.to_version == c.version
+                        && d.from_path.is_some()
+                        && d.to_path.is_some()
+                });
+                if !endpoints_match
+                    || !key_ok(input)
                     || !update.complete
                     || !update.affected.contains_key(id)
                     || update.affected.is_empty()
@@ -236,6 +283,17 @@ pub fn cards(doc: &Value, e: &TrustedEvidence) -> Result<Vec<Card>, String> {
             .or_default()
             .insert(id.clone());
     }
+    let mut path_owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for (id, c) in &e.entries {
+        if !apps.contains_key(id) {
+            continue;
+        }
+        if let Some(a) = &c.active {
+            if store_path(&a.store_path) {
+                path_owners.entry(&a.store_path).or_default().insert(id);
+            }
+        }
+    }
     let missing = Entry::default();
     for id in ids {
         let r = apps.get(id);
@@ -254,13 +312,48 @@ pub fn cards(doc: &Value, e: &TrustedEvidence) -> Result<Vec<Card>, String> {
         if let Some(v) = active {
             required.extend(v.module_bindings.iter().cloned());
         }
-        let duplicate_ids = aliases
+        let mut dup: BTreeSet<_> = aliases
             .get(&(s.to_string(), a.to_string()))
             .into_iter()
             .flatten()
-            .filter(|k| *k != id)
-            .cloned()
+            .map(String::as_str)
             .collect();
+        for path in c
+            .active
+            .iter()
+            .map(|a| &a.store_path)
+            .chain(c.store_path.iter())
+        {
+            if let Some(owners) = path_owners.get(path.as_str()) {
+                dup.extend(owners);
+            }
+        }
+        dup.remove(id.as_str());
+        let duplicate_ids = dup.into_iter().map(str::to_string).collect();
+        let management = if matches!(
+            k,
+            "sourceOverride" | "appimageOverride" | "selection" | "source-only"
+        ) {
+            "attached-source"
+        } else if !required.is_empty()
+            || special(k)
+            || fact == "module"
+            || r.is_some_and(|v| v.get("role").is_some() || v.get("program").is_some())
+        {
+            "mandatory"
+        } else if k == "package"
+            && r.is_some_and(|v| v.get("group").is_none() && v.get("channelOverride").is_none())
+        {
+            "dependency"
+        } else if fact == "direct" && r.is_some() {
+            "managed"
+        } else if !c.external_providers.is_empty() {
+            "external"
+        } else if r.is_none() && fact == "absent" {
+            "available"
+        } else {
+            "unknown"
+        };
         let mut card = Card {
             id: id.clone(),
             title: r
@@ -275,6 +368,7 @@ pub fn cards(doc: &Value, e: &TrustedEvidence) -> Result<Vec<Card>, String> {
             available_version: matched.then(|| c.version.clone()).flatten(),
             declared: r.is_some(),
             actual: fact.into(),
+            management: management.into(),
             actual_version: active.and_then(|v| v.version.clone()),
             store_path: active.map(|a| a.store_path.clone()),
             external_providers: c.external_providers.clone(),
@@ -306,4 +400,30 @@ pub fn cards(doc: &Value, e: &TrustedEvidence) -> Result<Vec<Card>, String> {
         out.push(card);
     }
     Ok(out)
+}
+
+/// Overlay a *reviewed expectation*, not a successful installation. Does not
+/// change declaration, observed provenance, or available version on any card.
+pub fn preview_cards(doc: &Value, e: &TrustedEvidence, p: &Prepared) -> Result<Vec<Card>, String> {
+    if !coherent(e)
+        || !p.still_current(
+            &e.generation,
+            e.manifest_bytes.as_bytes(),
+            e.lock_bytes.as_bytes(),
+        )
+        || strict_value(e.manifest_bytes.as_bytes())? != *doc
+    {
+        return Err("stale-preview".into());
+    }
+    let mut rows = cards(doc, e)?;
+    let mut expected = BTreeMap::new();
+    for change in &p.changes {
+        for id in &change.affected_ids {
+            expected.insert(id.as_str(), change.action.as_str());
+        }
+    }
+    for c in &mut rows {
+        c.expected = expected.get(c.id.as_str()).map(|x| x.to_string());
+    }
+    Ok(rows)
 }

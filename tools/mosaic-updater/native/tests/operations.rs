@@ -223,7 +223,7 @@ fn source_impacts_are_not_silent_and_bound_to_inputs() {
     pin["lastModified"] = 2.into();
     let raw = old.to_string();
     v["lockBytes"] = raw.clone().into();
-    v["sourceUpdates"]["nixpkgs"] = json!({"complete":true,"proposal":{"file":"flake.lock","path":[],"before":old,"after":next,"baseline_sha256":digest_bytes(raw.as_bytes())},"affected":{"a":{"fromVersion":"1","toVersion":"2","fromPath":path("a"),"toPath":path("a-new")},"kernel":{"fromVersion":"1","toVersion":"2","fromPath":path("kernel"),"toPath":path("kernel-new")}}});
+    v["sourceUpdates"]["nixpkgs"] = json!({"complete":true,"protectedIds":[],"proposal":{"file":"flake.lock","path":[],"before":old,"after":next,"baseline_sha256":digest_bytes(raw.as_bytes())},"affected":{"a":{"fromVersion":"1","toVersion":"2","fromPath":path("a"),"toPath":path("a-new")},"kernel":{"fromVersion":"1","toVersion":"2","fromPath":path("kernel"),"toPath":path("kernel-new")}}});
     let a = &mut v["entries"]["a"];
     a["sourceInput"] = "nixpkgs".into();
     a["updateState"] = "available".into();
@@ -242,6 +242,29 @@ fn source_impacts_are_not_silent_and_bound_to_inputs() {
     assert!(!p.still_current(&path("other"), e.manifest_bytes.as_bytes(), raw.as_bytes()));
     assert_ne!(p.lock_hash, p.result_lock_hash);
     assert_eq!(p.input_manifest_hash, p.result_manifest_hash);
+    assert!(
+        prepare(
+            &m,
+            &e,
+            &actions(&[("update-source", "a"), ("install", "b")])
+        )
+        .is_err(),
+        "shared source must be reviewed separately"
+    );
+    let mut protected = m.clone();
+    protected["applications"]["kernel"] = json!({"type":"runtime","source":"stable"});
+    let mut pv = v.clone();
+    pv["manifestBytes"] = protected.to_string().into();
+    assert!(
+        prepare(&protected, &ev(&pv), &actions(&[("update-source", "a")])).is_err(),
+        "protected affected row must not inherit ordinary source consent"
+    );
+    pv["entries"]["a"]["separatePlanReviewed"] = true.into();
+    let isolated = prepare(&protected, &ev(&pv), &actions(&[("update-source", "a")])).unwrap();
+    assert_eq!(isolated.changes[0].protected_ids, ["kernel"]);
+    let mut mismatch = v.clone();
+    mismatch["sourceUpdates"]["nixpkgs"]["affected"]["a"]["toPath"] = json!(path("unrelated"));
+    assert!(prepare(&m, &ev(&mismatch), &actions(&[("update-source", "a")])).is_err());
     v["sourceUpdates"]["nixpkgs"]["complete"] = false.into();
     assert!(prepare(&m, &ev(&v), &actions(&[("update-source", "a")])).is_err());
 }
@@ -262,4 +285,37 @@ fn raw_guard_and_bounded_client_surface() {
     let mut v = trusted(&m);
     v["entries"]["a"]["unknownField"] = true.into();
     assert!(serde_json::from_value::<TrustedEvidence>(v).is_err());
+}
+#[test]
+fn shared_output_alias_is_not_safe_to_remove_and_group_less_is_not_an_app() {
+    let mut m = manifest();
+    m["applications"]["alias"] = json!({"type":"package","source":"stable","group":"desktop"});
+    let mut e = trusted(&m);
+    e["entries"]["alias"] = e["entries"]["a"].clone();
+    e["entries"]["alias"]["attribute"] = json!("alias");
+    e["entries"]["alias"]["active"]["id"] = json!("alias");
+    e["entries"]["alias"]["active"]["attribute"] = json!("alias");
+    let rows = cards(&m, &ev(&e)).unwrap();
+    assert_eq!(rows[0].duplicate_ids, ["alias"]);
+    assert!(prepare(&m, &ev(&e), &actions(&[("remove", "a")])).is_err());
+    let mut m = manifest();
+    m["applications"]["a"]
+        .as_object_mut()
+        .unwrap()
+        .remove("group");
+    let e = ev(&trusted(&m));
+    assert!(prepare(&m, &e, &actions(&[("remove", "a")])).is_err());
+}
+#[test]
+fn preview_does_not_convert_expected_to_installed() {
+    use mosaic_updater_core::operations::preview_cards;
+    let m = manifest();
+    let e = ev(&trusted(&m));
+    let p = prepare(&m, &e, &actions(&[("install", "b"), ("remove", "a")])).unwrap();
+    let rows = preview_cards(&m, &e, &p).unwrap();
+    assert_eq!(rows[0].actual, "direct");
+    assert_eq!(rows[0].expected.as_deref(), Some("remove"));
+    assert_eq!(rows[1].actual, "absent");
+    assert_eq!(rows[1].expected.as_deref(), Some("install"));
+    assert!(!rows[1].declared);
 }

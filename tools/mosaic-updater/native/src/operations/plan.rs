@@ -12,6 +12,7 @@ pub struct Change {
     pub to_path: Option<String>,
     pub external_providers: Vec<String>,
     pub removed_declaration: Option<Value>,
+    pub protected_ids: Vec<String>,
 }
 /// Exact byte outputs stay daemon-side. Hashes refer to those bytes, not a
 /// subsequently re-serialized representation. Review details have no authority.
@@ -162,6 +163,12 @@ pub fn prepare(
             }
         }
     }
+    // A flake input change expands to an independently confirmed whole-profile
+    // operation. Even disjoint ordinary actions cannot ride that consent.
+    let source_review = net.values().any(|op| *op == "update-source");
+    if source_review && net.iter().any(|(_, op)| *op != "update-source") {
+        return Err("separate-source-review-required".into());
+    }
     let listing = cards(doc, e)?;
     let by_id: BTreeMap<_, _> = listing.iter().map(|row| (row.id.as_str(), row)).collect();
     let mut result = doc.clone();
@@ -171,6 +178,7 @@ pub fn prepare(
     // Deliberately refuse to combine independently-reviewed postimages. A composed
     // lock change needs a newly evaluated complete profile, not a fieldwise merge.
     let mut planned_identities = BTreeSet::new();
+    let mut planned_paths = BTreeSet::new();
     for (&id, &op) in &net {
         let row = by_id[id];
         let c = e
@@ -191,15 +199,18 @@ pub fn prepare(
             || !row.required_by.is_empty()
             || doc["applications"][id].get("role").is_some()
             || doc["applications"][id].get("program").is_some();
-        if is_protected && net.len() != 1 {
+        if is_protected && net.len() != 1 && !source_review {
             return Err("separate-protected-plan-required".into());
         }
         let mut affected = vec![id.to_string()];
         let mut input = None;
         let mut removed = None;
+        let mut protected_ids = Vec::new();
         match op {
             "install" => {
-                if !planned_identities.insert((&c.source, &c.attribute)) {
+                if !planned_identities.insert((&c.source, &c.attribute))
+                    || !planned_paths.insert(c.store_path.as_deref().ok_or("missing-install-path")?)
+                {
                     return Err("duplicate-install-identity".into());
                 }
                 result["applications"][id] =
@@ -235,6 +246,9 @@ pub fn prepare(
                     return Err("combined-source-review-required".into());
                 }
                 locks.insert(src.clone(), reviewed.candidate().to_vec());
+                protected_ids = policy::protected_impacts(upd, doc, e)?
+                    .into_iter()
+                    .collect();
                 source_impacts.insert(src.clone(), upd.affected.clone());
                 affected = upd.affected.keys().cloned().collect();
                 input = Some(src.clone());
@@ -260,6 +274,7 @@ pub fn prepare(
             },
             external_providers: row.external_providers.clone(),
             removed_declaration: removed,
+            protected_ids,
         });
     }
     let result_manifest_bytes = if result == *doc {
