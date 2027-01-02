@@ -145,3 +145,33 @@ fn authorized_build_may_outlast_preview_but_drift_releases_lock() {
     assert_eq!(b2.status(&c(3), &p.id).unwrap().state, Stage::BuildFailed);
     assert!(b2.prepare(c(3), proposal(), 4 + TTL).is_ok());
 }
+#[test]
+fn restart_status_only_abandons_a_never_started_plan() {
+    let t = tempdir().unwrap();
+    let b = broker(&t);
+    let p = b.prepare(c(3), proposal(), 1).unwrap();
+    assert_eq!(
+        b.reconcile_preview(&c(4), &p.id, 2, false).unwrap().state,
+        Stage::Prepared
+    );
+    assert_eq!(
+        b.reconcile_preview(&c(4), &p.id, 2, true).unwrap().state,
+        Stage::Cancelled
+    );
+    assert!(b.begin(&c(3), &p.id, &s('a'), 2, true).is_err());
+    let p = b.prepare(c(3), proposal(), 3).unwrap();
+    b.begin(&c(3), &p.id, &s('a'), 4, true).unwrap();
+    assert_eq!(
+        b.reconcile_preview(&c(4), &p.id, 5, true).unwrap().state,
+        Stage::Building
+    );
+    let t2 = tempdir().unwrap();
+    let b = broker(&t2);
+    let p = b.prepare(c(3), proposal(), 1).unwrap();
+    assert_eq!(
+        b.reconcile_preview(&c(3), &p.id, 2 + TTL, false)
+            .unwrap()
+            .state,
+        Stage::Cancelled
+    );
+}

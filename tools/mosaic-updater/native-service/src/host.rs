@@ -46,6 +46,7 @@ pub fn store_path(s: &str) -> bool {
 use crate::{bus::Backend, Broker, Proposal, Record, Snapshot};
 use mosaic_updater_core::operations::{cards, load_current, GenerationInputs, TrustedEvidence};
 use serde_json::{json, Value};
+use std::os::unix::process::CommandExt;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -79,23 +80,36 @@ fn store_root(p: &Path) -> R<PathBuf> {
     Ok(r)
 }
 fn immutable_path(p: &Path) -> R<PathBuf> {
+    immutable_under(Path::new("/nix/store"), p, 0)
+}
+fn immutable_under(store: &Path, p: &Path, uid: u32) -> R<PathBuf> {
     let r = p.canonicalize().map_err(|_| "trust-unavailable")?;
-    let rel = r
-        .strip_prefix("/nix/store")
-        .map_err(|_| "untrusted-input")?;
-    let first = rel.iter().next().ok_or("untrusted-input")?;
-    let root = Path::new("/nix/store").join(first);
-    store_root(&root)?;
-    let mut a = r.parent();
-    while let Some(d) = a {
-        if d == root {
-            break;
-        }
-        let m = fs::symlink_metadata(d).map_err(|_| "untrusted-input")?;
-        if !m.is_dir() || m.uid() != 0 || m.mode() & 0o022 != 0 {
+    let rel = r.strip_prefix(store).map_err(|_| "untrusted-input")?;
+    let mut parts = rel.iter();
+    let first = parts
+        .next()
+        .and_then(|v| v.to_str())
+        .ok_or("untrusted-input")?;
+    if !store_path(&format!("/nix/store/{first}")) {
+        return Err("untrusted-input");
+    }
+    let mut cur = store.join(first);
+    let mut m = fs::symlink_metadata(&cur).map_err(|_| "untrusted-input")?;
+    if m.uid() != uid || m.mode() & 0o022 != 0 {
+        return Err("untrusted-input");
+    }
+    for part in parts {
+        if !m.is_dir() {
             return Err("untrusted-input");
         }
-        a = d.parent()
+        cur.push(part);
+        m = fs::symlink_metadata(&cur).map_err(|_| "untrusted-input")?;
+        if m.uid() != uid || m.mode() & 0o022 != 0 {
+            return Err("untrusted-input");
+        }
+    }
+    if !m.is_file() {
+        return Err("untrusted-input");
     }
     Ok(r)
 }
@@ -118,6 +132,7 @@ fn direct(g: &Path) -> R<BTreeSet<String>> {
     let sw = store_root(&g.join("sw"))?;
     let bin = immutable_path(&sw.join("bin/nix-store"))?;
     let mut child = Command::new(bin)
+        .arg0("nix-store")
         .env_clear()
         .env("HOME", "/var/empty")
         .env("LC_ALL", "C")
@@ -266,5 +281,33 @@ impl Backend for Machine {
     }
     fn start(&self, _: Arc<Broker>, _: Record) -> R<()> {
         Err("protected-policy-unavailable")
+    }
+}
+#[cfg(test)]
+mod immutable_paths_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    #[test]
+    fn nix_regular_output_and_nested_output_checked() {
+        let t = tempfile::tempdir().unwrap();
+        let owner = unsafe { libc::geteuid() };
+        let name = "00000000000000000000000000000000-etc-data";
+        let text = t.path().join(name);
+        fs::write(&text, "{}").unwrap();
+        assert_eq!(immutable_under(t.path(), &text, owner).unwrap(), text);
+        let d = t.path().join("00000000000000000000000000000000-directory");
+        fs::create_dir(&d).unwrap();
+        fs::write(d.join("catalog"), "{}").unwrap();
+        assert_eq!(
+            immutable_under(t.path(), &d.join("catalog"), owner).unwrap(),
+            d.join("catalog")
+        );
+        symlink(&text, d.join("forward")).unwrap();
+        assert_eq!(
+            immutable_under(t.path(), &d.join("forward"), owner).unwrap(),
+            text
+        );
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(immutable_under(t.path(), &d.join("catalog"), owner).is_err());
     }
 }

@@ -224,8 +224,11 @@ impl Broker {
                 return Err("busy");
             }
             // Each client is bounded; stale prepared plans retain no authority.
-            d.rows
-                .retain(|_, r| r.state != Stage::Prepared || r.expires > now);
+            for r in d.rows.values_mut() {
+                if r.state == Stage::Prepared && (r.expires <= now || r.created > now) {
+                    r.state = Stage::Cancelled;
+                }
+            }
             if d.rows
                 .values()
                 .filter(|r| r.owner.uid == owner.uid && r.state == Stage::Prepared)
@@ -284,6 +287,34 @@ impl Broker {
             .filter(|r| r.owner.uid == c.uid)
             .cloned()
             .ok_or("unknown-plan")
+    }
+    /// Reconcile under the same lock as Begin. A vanished initiating connection or expired preview cannot cross this point.
+    pub fn reconcile_preview(
+        &self,
+        c: &Caller,
+        id: &str,
+        now: u64,
+        disconnected: bool,
+    ) -> R<Record> {
+        let row = self.status(c, id)?;
+        if row.state != Stage::Prepared
+            || (!disconnected && now >= row.created && now < row.expires)
+        {
+            return Ok(row);
+        }
+        self.change(|d| {
+            let row = d
+                .rows
+                .get_mut(id)
+                .filter(|r| r.owner.uid == c.uid)
+                .ok_or("unknown-plan")?;
+            if row.state == Stage::Prepared
+                && (disconnected || now < row.created || now >= row.expires)
+            {
+                row.state = Stage::Cancelled
+            }
+            Ok(row.clone())
+        })
     }
     pub fn begin(
         &self,

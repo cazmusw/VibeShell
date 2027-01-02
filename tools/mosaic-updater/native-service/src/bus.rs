@@ -131,7 +131,25 @@ impl Service {
     ) -> String {
         let r = async {
             let who = caller(c, &h).await?;
-            self.broker.status(&who, id)
+            let row = self.broker.status(&who, id)?;
+            let disconnected = if row.state != crate::Stage::Prepared || row.owner == who {
+                false
+            } else if row.owner.bus != who.bus {
+                true
+            } else {
+                let proxy = zbus::fdo::DBusProxy::new(c)
+                    .await
+                    .map_err(|_| "caller-unavailable")?;
+                !proxy
+                    .name_has_owner(
+                        zbus::names::BusName::try_from(row.owner.unique.as_str())
+                            .map_err(|_| "corrupt-journal")?,
+                    )
+                    .await
+                    .map_err(|_| "caller-unavailable")?
+            };
+            self.broker
+                .reconcile_preview(&who, id, now()?, disconnected)
         }
         .await;
         r.map(|p| progress(&p).to_string()).unwrap_or_else(failure)
