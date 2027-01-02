@@ -1,6 +1,7 @@
 //! Single main-thread GTK owner. Project reads and Nix queries run off-thread.
 mod forms;
 mod inventory;
+mod manager;
 mod preflight;
 mod rebase;
 mod records;
@@ -20,6 +21,11 @@ use std::{
     rc::Rc,
 };
 const APP_CSS: &str = "
+.system-manager, .system-manager notebook > stack, .system-manager notebook > header, .system-manager notebook tab { background-color:#162029; color:#f8fafc; }
+.system-manager button, .system-manager entry, .system-manager searchentry { background-image:none; background-color:#273645; color:#f8fafc; }
+.system-manager notebook tab:checked { border-bottom:3px solid #ffc975; }
+.system-manager :focus-visible { outline:3px solid #ffc975; outline-offset:-3px; }
+.system-manager .manager-card { padding:8px; }
 .native-mosaic-apps .rail,.native-mosaic-apps .chrome { padding:8px; }
 .native-mosaic-apps .rail button { border-left:3px solid transparent; }
 .native-mosaic-apps .rail .current { border-left-color:currentColor; }
@@ -87,6 +93,8 @@ struct Data {
 }
 pub struct Window {
     io: Catalogue,
+    manager: RefCell<Option<Rc<manager::Manager>>>,
+    modes: gtk::Stack,
     window: gtk::ApplicationWindow,
     shell: Shell,
     body: gtk::Box,
@@ -112,15 +120,22 @@ pub struct Window {
 impl Window {
     pub fn new(app: &gtk::Application, io: Catalogue) -> Rc<Self> {
         let shell: Shell = glib::Object::new();
+        let modes = gtk::Stack::builder()
+            .hhomogeneous(false)
+            .vhomogeneous(false)
+            .build();
+        modes.add_named(&shell, Some("project"));
         let win = gtk::ApplicationWindow::builder()
             .application(app)
             .title(t("Приложения Mosaic", "Mosaic Applications"))
             .default_width(990)
             .default_height(700)
-            .child(&shell)
+            .child(&modes)
             .build();
         let w = Rc::new(Self {
             io,
+            manager: Default::default(),
+            modes,
             body: find(&shell, "content").unwrap(),
             menu: find(&shell, "menu").unwrap(),
             side: find(&shell, "side_scroll").unwrap(),
@@ -157,6 +172,37 @@ impl Window {
             query_pending: Cell::new(false),
             debouncer: Default::default(),
         });
+        let back = gtk::Button::with_label(t("К приложениям", "Applications"));
+        back.update_property(&[gtk::accessible::Property::Label(t(
+            "Вернуться к системным приложениям",
+            "Return to system applications",
+        ))]);
+        if let Some(toolbar) = w.queue.parent().and_downcast::<gtk::Box>() {
+            toolbar.prepend(&back)
+        }
+        let weak = Rc::downgrade(&w);
+        back.connect_clicked(move |_| {
+            if let Some(w) = weak.upgrade() {
+                w.show_system()
+            }
+        });
+        for (i, key) in ["system-catalog", "system-installed", "system-updates"]
+            .into_iter()
+            .enumerate()
+        {
+            let a = gio::SimpleAction::new(key, None);
+            let weak = Rc::downgrade(&w);
+            a.connect_activate(move |_, _| {
+                if let Some(w) = weak.upgrade() {
+                    w.show_system();
+                    if let Some(m) = w.manager.borrow().as_ref() {
+                        m.select(i as u32)
+                    }
+                }
+            });
+            w.window.add_action(&a);
+            app.set_accels_for_action(&format!("win.{key}"), &[&format!("<Alt>{}", i + 1)]);
+        }
         w.window.add_css_class("native-mosaic-apps");
         let provider = gtk::CssProvider::new();
         provider.load_from_string(APP_CSS);
@@ -179,6 +225,12 @@ impl Window {
         let owner = Rc::downgrade(&w);
         a.connect_activate(move |_, _| {
             if let Some(w) = owner.upgrade() {
+                if w.modes.visible_child_name().as_deref() == Some("system") {
+                    if let Some(m) = w.manager.borrow().as_ref() {
+                        m.search.grab_focus();
+                    }
+                    return;
+                }
                 w.navigate("catalog");
                 if let Some(e) = find::<gtk::Entry>(&w.body, "search") {
                     e.grab_focus();
@@ -261,6 +313,26 @@ impl Window {
         });
         w.render();
         w
+    }
+    /// Default desktop launch uses the service, not an implicit writable home project.
+    pub fn show_system(self: &Rc<Self>) {
+        if self.project_busy.get() {
+            return;
+        }
+        let create = self.manager.borrow().is_none();
+        if create {
+            let m = manager::Manager::new(self);
+            self.modes.add_named(&m.root, Some("system"));
+            self.manager.replace(Some(m.clone()));
+            self.modes.set_visible_child_name("system");
+            m.start();
+        } else {
+            self.modes.set_visible_child_name("system");
+        }
+    }
+    pub fn show_project(self: &Rc<Self>, route: &'static str) {
+        self.modes.set_visible_child_name("project");
+        self.navigate(route)
     }
     pub fn present(&self) {
         self.window.present()

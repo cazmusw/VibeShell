@@ -41,3 +41,7 @@ pub struct Catalogue {
     pub card: fn(&Path, &str, &str) -> JsonResult,
     pub inventory: fn(&Path, &Value, &Value) -> JsonResult,
 }
+
+mod system_bus;
+pub mod system_model;
+mod system_pending;
