@@ -353,3 +353,8 @@ impl Project {
         Ok(candidate)
     }
 }
+
+/// Bounded, duplicate-rejecting parser for daemon-owned manifest and lock bytes.
+pub(crate) fn strict_value(bytes: &[u8]) -> Result<Value, String> {
+    strict_json::decode(bytes)
+}
