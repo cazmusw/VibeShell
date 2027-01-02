@@ -48,3 +48,23 @@ fn system_service_is_not_an_environment_override() {
     assert!(!policy.contains("_keep"));
     assert!(!policy.contains(">yes<"));
 }
+#[test]
+fn authority_returns_one_struct_not_three_out_args() {
+    let extras = std::collections::HashMap::<String, String>::new();
+    let reply = zbus::Message::signal("/t", "org.mosaic.Test", "Test")
+        .unwrap()
+        .build(&((true, false, extras),))
+        .unwrap();
+    assert!(bus::polkit_granted(&reply).is_ok());
+}
+#[test]
+fn ordinary_unit_and_fixture_unit_are_separate() {
+    let prod = include_str!("../data/mosaic-updater.service.in");
+    let vm = include_str!("../data/mosaic-updater-acceptance.service.in");
+    assert!(prod.contains("ProtectSystem=strict"));
+    assert!(prod.contains("CapabilityBoundingSet="));
+    assert!(vm.contains("ConditionKernelCommandLine=mosaic.updater.acceptance_vm=1"));
+    assert!(vm.contains("ConditionVirtualization=yes"));
+    assert!(!vm.contains("ProtectSystem=strict"));
+    assert!(include_str!("../package.nix").contains("if acceptanceVM then ./data/mosaic-updater-acceptance.service.in else ./data/mosaic-updater.service.in"));
+}

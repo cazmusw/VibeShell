@@ -433,6 +433,40 @@ impl Broker {
             Err("verification-failed")
         }
     }
+    pub fn needs_recovery(&self) -> R<Vec<Record>> {
+        Ok(self
+            .rows
+            .lock()
+            .map_err(|_| "state-unavailable")?
+            .rows
+            .values()
+            .filter(|r| r.state == Stage::RecoveryRequired)
+            .cloned()
+            .collect())
+    }
+    pub fn mark_recovery(&self, id: &str) -> R<()> {
+        self.change(|d| {
+            let r = d.rows.get_mut(id).ok_or("unknown-plan")?;
+            if !matches!(
+                r.state,
+                Stage::Committing | Stage::Verifying | Stage::RecoveryRequired
+            ) {
+                return Err("not-committing");
+            }
+            r.state = Stage::RecoveryRequired;
+            Ok(())
+        })
+    }
+    pub fn rollback_verified(&self, id: &str, observed: &Snapshot) -> R<()> {
+        self.change(|d| {
+            let r = d.rows.get_mut(id).ok_or("unknown-plan")?;
+            if r.state != Stage::RecoveryRequired || r.plan.before != *observed {
+                return Err("recovery-required");
+            }
+            r.state = Stage::RolledBack;
+            Ok(())
+        })
+    }
     pub fn blocked(&self) -> bool {
         self.rows
             .lock()
@@ -445,3 +479,6 @@ fn valid_id(id: &str) -> bool {
 }
 
 pub mod bus;
+
+#[cfg(feature = "acceptance-vm")]
+pub mod fixture;
