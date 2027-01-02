@@ -10,3 +10,5 @@
 
 Проверки: `cargo test --locked --all-targets`; `cargo clippy --locked --all-targets -- -D warnings`. Для проверки реальной шины от обычного пользователя: `cargo build --locked --example private-bus`, затем `bash tests/bus.sh "$PWD/target/debug/examples/private-bus"`. Пример не устанавливается и отказывается запускаться от root.
 
+
+Отдельная сборка для ограниченной QEMU-проверки описана в [VM.ru.md](VM.ru.md). В обычном бинарнике этот драйвер отсутствует.

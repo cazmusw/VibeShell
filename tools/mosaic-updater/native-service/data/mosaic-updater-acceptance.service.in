@@ -1,0 +1,18 @@
+[Unit]
+Description=Mosaic system package manager (disposable QEMU acceptance only)
+After=dbus.service
+ConditionVirtualization=yes
+ConditionKernelCommandLine=mosaic.updater.acceptance_vm=1
+
+[Service]
+Type=dbus
+BusName=org.mosaic.Updater1
+ExecStart=@out@/bin/mosaic-updater-service
+User=root
+Group=root
+StateDirectory=mosaic-updater
+StateDirectoryMode=0700
+UMask=0077
+# Actual NixOS activation manipulates the guest's boot profile and services.
+# The ordinary package has neither this unit nor the activation backend.
+

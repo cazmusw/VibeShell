@@ -97,6 +97,15 @@ fn one(p: &str, cap: u64) -> R<Vec<u8>> {
 impl Registry {
     fn open() -> R<Self> {
         gate()?;
+        root_chain(Path::new(ROOTS))?;
+        if fs::symlink_metadata(POLICY)
+            .map_err(|_| "trust-unavailable")?
+            .mode()
+            & 0o077
+            != 0
+        {
+            return Err("untrusted-profile");
+        }
         let policy = one(POLICY, 131072)?;
         let p: Policy = serde_json::from_slice(&policy).map_err(|_| "invalid-test-policy")?;
         if p.format_version != 1
@@ -216,6 +225,7 @@ impl Registry {
                 ("manifest", hash(&manifest)),
                 ("lock", hash(&lock)),
                 ("source", hash(i.derivation.as_bytes())),
+                ("project", source_digest(Path::new(CFG), 0)?),
                 ("bindings", hash(&bs)),
             ]
             .into_iter()
@@ -317,56 +327,164 @@ pub fn validate_transition(base: &Value, next: &Value, actions: &[(String, Strin
 }
 /// Atomic exchange preserves the displaced inode; on an unexpected concurrent
 /// write it is retained for recovery, not discarded with a temporary file.
+pub struct StagedFile {
+    path: PathBuf,
+    expected: Vec<u8>,
+    temp: tempfile::NamedTempFile,
+    uid: u32,
+}
+impl StagedFile {
+    pub fn prepare(path: &Path, from: &[u8], to: &[u8], uid: u32) -> R<Self> {
+        if protected(path, uid, 2_097_152)? != from {
+            return Err("changed-inputs");
+        }
+        let parent = path.parent().ok_or("untrusted-input")?;
+        let m = fs::metadata(path).map_err(|_| "read-failed")?;
+        if m.mode() & 0o7000 != 0 {
+            return Err("untrusted-input");
+        }
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".mosaic-displaced-")
+            .tempfile_in(parent)
+            .map_err(|_| "stage-failed")?;
+        use std::os::fd::AsRawFd;
+        if tmp.as_file().metadata().map_err(|_| "stage-failed")?.gid() != m.gid()
+            && unsafe { libc::fchown(tmp.as_file().as_raw_fd(), uid, m.gid()) } != 0
+        {
+            return Err("stage-failed");
+        }
+        tmp.as_file()
+            .set_permissions(fs::Permissions::from_mode(m.mode() & 0o777))
+            .map_err(|_| "stage-failed")?;
+        tmp.write_all(to)
+            .and_then(|_| tmp.as_file().sync_all())
+            .map_err(|_| "stage-failed")?;
+        Ok(Self {
+            path: path.to_owned(),
+            expected: from.into(),
+            temp: tmp,
+            uid,
+        })
+    }
+    pub fn commit(self) -> R<()> {
+        let parent = self.path.parent().ok_or("untrusted-input")?;
+        let (_f, name) = self.temp.keep().map_err(|_| "stage-failed")?;
+        let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| "untrusted-input");
+        let src = c(&name)?;
+        let dst = c(&self.path)?;
+        if unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                src.as_ptr(),
+                libc::AT_FDCWD,
+                dst.as_ptr(),
+                libc::RENAME_EXCHANGE,
+            )
+        } != 0
+        {
+            let _ = fs::remove_file(&name);
+            return Err("exchange-failed");
+        }
+        File::open(parent)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| "journal-sync")?;
+        if protected(&name, self.uid, 2_097_152)? != self.expected {
+            return Err("displaced-foreign-file");
+        }
+        fs::remove_file(name).map_err(|_| "stage-cleanup")?;
+        File::open(parent)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| "journal-sync")?;
+        Ok(())
+    }
+}
 pub fn replace_exact(path: &Path, from: &[u8], to: &[u8], uid: u32) -> R<()> {
-    let current = protected(path, uid, 2_097_152)?;
-    if current != from {
-        return Err("changed-inputs");
+    if from == to {
+        return if protected(path, uid, 2_097_152)? == from {
+            Ok(())
+        } else {
+            Err("changed-inputs")
+        };
     }
-    if current == to {
-        return Ok(());
+    StagedFile::prepare(path, from, to, uid)?.commit()
+}
+/// Bounded, deterministic digest of the rest of the root-owned config. The
+/// manifest and lock have separate transactional hashes; no Git paths are ignored.
+pub fn source_digest(root: &Path, uid: u32) -> R<String> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    let mut count = 0usize;
+    let mut total = 0usize;
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let m = fs::symlink_metadata(&dir).map_err(|_| "read-failed")?;
+        if !m.is_dir() || m.uid() != uid || m.mode() & 0o022 != 0 {
+            return Err("untrusted-project");
+        }
+        let mut items: Vec<_> = fs::read_dir(&dir)
+            .map_err(|_| "read-failed")?
+            .take(1025)
+            .collect::<std::io::Result<_>>()
+            .map_err(|_| "read-failed")?;
+        items.sort_by_key(|x| x.file_name());
+        for e in items {
+            count += 1;
+            if count > 1024 {
+                return Err("project-too-large");
+            }
+            let p = e.path();
+            let rel = p.strip_prefix(root).map_err(|_| "untrusted-project")?;
+            let raw = rel.as_os_str().as_bytes();
+            if raw.len() > 1024 {
+                return Err("project-too-large");
+            }
+            let m = fs::symlink_metadata(&p).map_err(|_| "read-failed")?;
+            if m.uid() != uid || m.mode() & 0o022 != 0 || m.mode() & 0o7000 != 0 {
+                return Err("untrusted-project");
+            }
+            if e.file_name()
+                .as_encoded_bytes()
+                .starts_with(b".mosaic-displaced-")
+            {
+                return Err("manual-recovery-required");
+            }
+            h.update((raw.len() as u64).to_be_bytes());
+            h.update(raw);
+            h.update(m.mode().to_be_bytes());
+            h.update(m.gid().to_be_bytes());
+            if m.is_dir() {
+                dirs.push(p);
+                continue;
+            }
+            if !m.is_file() || m.nlink() != 1 {
+                return Err("untrusted-project");
+            };
+            if rel == Path::new("settings/package-sources.json") || rel == Path::new("flake.lock") {
+                continue;
+            }
+            let bytes = protected(&p, uid, 2_097_152)?;
+            total += bytes.len();
+            if total > 33_554_432 {
+                return Err("project-too-large");
+            }
+            h.update((bytes.len() as u64).to_be_bytes());
+            h.update(bytes);
+        }
     }
-    let parent = path.parent().ok_or("untrusted-input")?;
-    let m = fs::metadata(path).map_err(|_| "read-failed")?;
-    let mut tmp = tempfile::Builder::new()
-        .prefix(".mosaic-displaced-")
-        .tempfile_in(parent)
-        .map_err(|_| "stage-failed")?;
-    tmp.as_file()
-        .set_permissions(fs::Permissions::from_mode(m.mode() & 0o777))
-        .map_err(|_| "stage-failed")?;
-    tmp.write_all(to)
-        .and_then(|_| tmp.as_file().sync_all())
-        .map_err(|_| "stage-failed")?;
-    let (_f, name) = tmp.keep().map_err(|_| "stage-failed")?;
-    let c = |p: &Path| CString::new(p.as_os_str().as_bytes()).map_err(|_| "untrusted-input");
-    let src = c(&name)?;
-    let dst = c(path)?;
-    if unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            src.as_ptr(),
-            libc::AT_FDCWD,
-            dst.as_ptr(),
-            libc::RENAME_EXCHANGE,
-        )
-    } != 0
-    {
-        let _ = fs::remove_file(&name);
-        return Err("exchange-failed");
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+fn space(path: &str, needed: u64) -> R<()> {
+    let p = CString::new(path).map_err(|_| "invalid-path")?;
+    let mut st = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    if unsafe { libc::statvfs(p.as_ptr(), st.as_mut_ptr()) } != 0 {
+        return Err("space-unavailable");
     }
-    File::open(parent)
-        .and_then(|f| f.sync_all())
-        .map_err(|_| "journal-sync")?;
-    if protected(&name, uid, 2_097_152)? != from {
-        return Err("displaced-foreign-file");
+    let s = unsafe { st.assume_init() };
+    if s.f_bavail.saturating_mul(s.f_frsize) < needed {
+        return Err("insufficient-space");
     }
-    fs::remove_file(name).map_err(|_| "stage-cleanup")?;
-    File::open(parent)
-        .and_then(|f| f.sync_all())
-        .map_err(|_| "journal-sync")?;
     Ok(())
 }
-
 fn command(
     bin: &Path,
     arg0: &str,
@@ -477,6 +595,13 @@ fn clean_dirs() -> R<()> {
 }
 fn approved_actual(from: &Facts, to: &Facts) -> R<()> {
     clean_dirs()?;
+    let policy = Registry::open()?;
+    if from.snap.hashes.get("policy") != Some(&policy.digest)
+        || from.snap.hashes.get("project") != Some(&source_digest(Path::new(CFG), 0)?)
+        || to.snap.hashes.get("project") != from.snap.hashes.get("project")
+    {
+        return Err("changed-inputs");
+    }
     for p in [ACTIVE, BOOT] {
         let actual = store_root(Path::new(p))?;
         if actual != Path::new(&from.snap.generation) && actual != Path::new(&to.snap.generation) {
@@ -547,6 +672,9 @@ fn execute(b: &Broker, r: &Record) -> R<()> {
         return Err("wrong-build-output");
     }
     let reg = Registry::open()?;
+    for dir in [CFG, "/var/lib/mosaic-updater", "/nix/var/nix/profiles"] {
+        space(dir, 16_777_216)?;
+    }
     let (current, check) = reg.current()?;
     if current != reg.by_path(Path::new(&old.snap.generation))? {
         return Err("changed-inputs");
@@ -587,6 +715,12 @@ impl Acceptance {
     }
 }
 impl Backend for Acceptance {
+    fn recovery_observation(&self) -> Value {
+        // Observations are intentionally separate: neither the profile nor the JSON alone proves success.
+        json!({"administratorAction":"inspect-journal-and-retained-files","activeGeneration":store_root(Path::new(ACTIVE)).ok(),
+          "bootGeneration":store_root(Path::new(BOOT)).ok(),"manifestHash":one(MAN,2_097_152).ok().map(|b|hash(&b)),
+          "lockHash":one(LOCK,2_097_152).ok().map(|b|hash(&b)),"retainedFilePossible":clean_dirs().is_err()})
+    }
     fn summary(&self) -> R<Value> {
         let reg = Registry::open()?;
         let (state, base) = reg.current()?;
@@ -617,6 +751,9 @@ impl Backend for Acceptance {
         let reg = Registry::open()?;
         let (name, old) = reg.current()?;
         clean_dirs()?;
+        for dir in [CFG, "/var/lib/mosaic-updater", "/nix/var/nix/profiles"] {
+            space(dir, 16_777_216)?;
+        }
         let edge = reg
             .policy
             .transitions

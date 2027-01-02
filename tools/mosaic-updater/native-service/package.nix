@@ -16,7 +16,7 @@ rustPlatform.buildRustPackage {
     install -Dm644 ${./data/org.mosaic.Updater1.conf} "$out/share/dbus-1/system.d/org.mosaic.Updater1.conf"
     install -Dm644 ${./data/org.mosaic.updater.policy} "$out/share/polkit-1/actions/org.mosaic.updater.policy"
     mkdir -p "$out/lib/systemd/system" "$out/share/dbus-1/system-services"
-    substitute ${./data/mosaic-updater.service.in} "$out/lib/systemd/system/mosaic-updater.service" --replace-fail '@out@' "$out"
+    substitute ${if acceptanceVM then ./data/mosaic-updater-acceptance.service.in else ./data/mosaic-updater.service.in} "$out/lib/systemd/system/mosaic-updater.service" --replace-fail '@out@' "$out"
     substitute ${./data/org.mosaic.Updater1.service.in} "$out/share/dbus-1/system-services/org.mosaic.Updater1.service" --replace-fail '@out@' "$out"
   '';
   meta.platforms = lib.platforms.linux;

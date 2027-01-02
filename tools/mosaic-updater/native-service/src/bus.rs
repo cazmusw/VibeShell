@@ -87,6 +87,10 @@ pub fn polkit_granted(reply: &zbus::Message) -> R<()> {
 /// Only the daemon constructs this backend. Private UI input is not a backend.
 pub trait Backend: Send + Sync + 'static {
     fn summary(&self) -> R<Value>;
+    fn recovery_observation(&self) -> Value {
+        json!({"administratorAction":"inspect-journal-and-retained-files"})
+    }
+
     fn proposal(&self, actions: &[(String, String)]) -> R<Proposal>;
     fn current(&self) -> R<Snapshot>;
     fn can_apply(&self) -> bool;
@@ -108,7 +112,7 @@ impl Service {
 impl Service {
     async fn get_summary(&self) -> String {
         if self.broker.blocked() {
-            return json!({"formatVersion":1,"ok":true,"available":false,"state":"recovery-required","canApply":false,"code":"recovery-required","cards":[]}).to_string();
+            return json!({"formatVersion":1,"ok":true,"available":false,"state":"recovery-required","canApply":false,"code":"recovery-required","cards":[],"recovery":self.backend.recovery_observation()}).to_string();
         }
         match self.backend.summary(){Ok(mut s)if s.is_object()=>{s["formatVersion"]=json!(1);s["ok"]=json!(true);s.to_string()},Ok(_)=>failure("invalid-backend-response"),Err(code)=>json!({"formatVersion":1,"ok":true,"available":false,"state":"unavailable","canApply":false,"code":code,"cards":[]}).to_string()}
     }
@@ -191,6 +195,9 @@ impl Service {
             }
             if !self.backend.can_apply() {
                 return Err("protected-policy-unavailable");
+            }
+            if self.backend.current()? != p.plan.before {
+                return Err("changed-inputs");
             }
             grant(c, &h, &p).await?;
             if caller(c, &h).await? != who {
