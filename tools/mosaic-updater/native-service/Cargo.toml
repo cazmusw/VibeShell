@@ -1,0 +1,15 @@
+[package]
+name = "mosaic-updater-service"
+edition = "2021"
+version = "0.1.0"
+publish = false
+[dependencies]
+zbus = "5.19"
+futures-lite = "2"
+serde = {version = "1", features = ["derive"]}
+serde_json = {version = "1", features = ["preserve_order", "arbitrary_precision"]}
+sha2 = "0.11"
+libc = "0.2"
+tempfile = "3"
+
+[workspace]
