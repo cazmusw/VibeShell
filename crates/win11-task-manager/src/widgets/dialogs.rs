@@ -7,29 +7,54 @@ use std::rc::Rc;
 
 #[derive(Clone)]
 pub enum MenuEntry {
-    Action { label: String, id: String, enabled: bool },
+    Action {
+        label: String,
+        id: String,
+        enabled: bool,
+    },
     Separator,
-    Submenu { label: String, items: Vec<MenuEntry> },
+    Submenu {
+        label: String,
+        items: Vec<MenuEntry>,
+    },
 }
 
 impl MenuEntry {
     pub fn item(label: impl Into<String>, id: impl Into<String>) -> Self {
-        Self::Action { label: label.into(), id: id.into(), enabled: true }
+        Self::Action {
+            label: label.into(),
+            id: id.into(),
+            enabled: true,
+        }
     }
     pub fn tr(label: &'static str, id: impl Into<String>) -> Self {
-        Self::Action { label: tr(label).to_string(), id: id.into(), enabled: true }
+        Self::Action {
+            label: tr(label).to_string(),
+            id: id.into(),
+            enabled: true,
+        }
     }
     pub fn item_enabled(label: impl Into<String>, id: impl Into<String>, enabled: bool) -> Self {
-        Self::Action { label: label.into(), id: id.into(), enabled }
+        Self::Action {
+            label: label.into(),
+            id: id.into(),
+            enabled,
+        }
     }
     pub fn sep() -> Self {
         Self::Separator
     }
     pub fn sub(label: impl Into<String>, items: Vec<MenuEntry>) -> Self {
-        Self::Submenu { label: label.into(), items }
+        Self::Submenu {
+            label: label.into(),
+            items,
+        }
     }
     pub fn sub_tr(label: &'static str, items: Vec<MenuEntry>) -> Self {
-        Self::Submenu { label: tr(label).to_string(), items }
+        Self::Submenu {
+            label: tr(label).to_string(),
+            items,
+        }
     }
 }
 
@@ -47,7 +72,8 @@ pub fn show_menu(
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     content.add_css_class("win-menu");
     content.set_size_request(180, -1);
-    let subs: Rc<std::cell::RefCell<Vec<gtk::Popover>>> = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let subs: Rc<std::cell::RefCell<Vec<gtk::Popover>>> =
+        Rc::new(std::cell::RefCell::new(Vec::new()));
     for e in &entries {
         append_menu_entry(&content, e, &on_action, &pop, false, &subs);
     }
@@ -186,7 +212,11 @@ impl WinDialog {
         root.append(&body);
         root.append(&actions);
         window.set_child(Some(&root));
-        Self { window, body, actions }
+        Self {
+            window,
+            body,
+            actions,
+        }
     }
 
     fn button(&self, label: &str, suggested: bool, cb: impl Fn() + 'static) -> gtk::Button {
@@ -253,7 +283,11 @@ pub fn error_dialog(parent: &gtk::Window, message: &str) {
     d.present();
 }
 
-pub fn run_task_dialog(parent: &gtk::Window, on_run: impl Fn(String, bool) + 'static) {
+pub fn run_task_dialog(
+    parent: &gtk::Window,
+    elevated: bool,
+    on_run: impl Fn(String, bool) + 'static,
+) {
     let d = WinDialog::new(tr("run_new_task"), parent, 480, 210);
     let prompt = gtk::Label::new(Some(tr("open")));
     prompt.set_xalign(0.0);
@@ -265,20 +299,22 @@ pub fn run_task_dialog(parent: &gtk::Window, on_run: impl Fn(String, bool) + 'st
     row.append(&prompt);
     row.append(&entry);
     d.body.append(&row);
-    d.body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    d.body
+        .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     let admin = gtk::CheckButton::with_label(tr("run_with_admin"));
     admin.add_css_class("dlg-check");
-    admin.set_active(false);
+    admin.set_active(elevated);
     d.body.append(&admin);
     let entry_cb = entry.clone();
     let admin_cb = admin.clone();
     d.button(tr("cancel"), false, || {});
-    d.button(tr("ok"), true, move || {
+    let ok = d.button(tr("ok"), true, move || {
         let cmd = entry_cb.text().to_string();
         if !cmd.trim().is_empty() {
             on_run(cmd.trim().to_string(), admin_cb.is_active());
         }
     });
+    d.window.set_default_widget(Some(&ok));
     d.present();
     entry.grab_focus();
 }
@@ -330,7 +366,8 @@ pub fn select_columns_dialog(
     columns: Vec<ColumnSpec>,
     on_ok: impl Fn(Vec<ColumnId>) + 'static,
 ) {
-    let list_height = (columns.iter().filter(|c| c.id != ColumnId::Name).count() as i32 * 30).clamp(120, 420);
+    let list_height =
+        (columns.iter().filter(|c| c.id != ColumnId::Name).count() as i32 * 30).clamp(120, 420);
     let d = WinDialog::new(tr("select_columns"), parent, 400, list_height + 190);
     let hint = gtk::Label::new(Some(tr("select_columns_hint")));
     hint.add_css_class("dlg-hint");

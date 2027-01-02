@@ -9,7 +9,6 @@ pub mod settings;
 pub mod startup;
 pub mod users;
 
-use crate::metrics::process::build_groups;
 use crate::model::{GroupRow, ServiceItem, Settings, Snapshot, StartupItem, UsageStore};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -57,9 +56,31 @@ impl AppState {
         }
     }
 
-    pub fn rebuild_groups(&mut self) {
-        if let Some(snap) = &self.snapshot {
-            self.groups = build_groups(&snap.processes, &self.expanded_groups).0;
+    pub fn install_groups(&mut self, mut groups: Vec<GroupRow>) {
+        // Expansion may change while the sampler is running. Apply the
+        // latest state and discard keys of applications that exited.
+        if !self.expanded_groups.is_empty() {
+            for group in &mut groups {
+                group.expanded = self.expanded_groups.contains(&group.key);
+            }
+            if groups.iter().filter(|g| g.expanded).count() != self.expanded_groups.len() {
+                self.expanded_groups = groups
+                    .iter()
+                    .filter(|g| g.expanded)
+                    .map(|g| g.key.clone())
+                    .collect();
+            }
+        }
+        self.groups = groups;
+    }
+
+    pub fn expand_groups(&mut self, expanded: bool) {
+        self.expanded_groups.clear();
+        for group in &mut self.groups {
+            group.expanded = expanded;
+            if expanded {
+                self.expanded_groups.insert(group.key.clone());
+            }
         }
     }
 
@@ -70,11 +91,13 @@ impl AppState {
     }
 
     pub fn toggle_group(&mut self, idx: usize) {
-        if let Some(g) = self.groups.get(idx).cloned() {
-            if !self.expanded_groups.remove(&g.key) {
-                self.expanded_groups.insert(g.key);
+        if let Some(g) = self.groups.get_mut(idx) {
+            g.expanded = !g.expanded;
+            if g.expanded {
+                self.expanded_groups.insert(g.key.clone());
+            } else {
+                self.expanded_groups.remove(&g.key);
             }
-            self.rebuild_groups();
         }
     }
 }

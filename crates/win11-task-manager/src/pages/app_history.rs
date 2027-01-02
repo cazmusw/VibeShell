@@ -46,7 +46,7 @@ impl AppHistoryPage {
         let st = state.clone();
         let tbl = table.clone();
         table.set_on_context(move |idx, x, y| {
-            let Some(row) = tbl.rows().get(idx).cloned() else { return };
+            let Some(row) = tbl.row(idx) else { return };
             if matches!(row.kind, RowKind::Section(_)) {
                 return;
             }
@@ -57,13 +57,16 @@ impl AppHistoryPage {
             show_menu(&tbl.widget, x, y, entries, move |action| {
                 if action == "reset" {
                     st.borrow_mut().usage.apps.remove(&name);
-                    st.borrow().usage.save();
                     PENDING_REMOVE.with(|v| v.borrow_mut().push(name.clone()));
                     crate::app::refresh_now();
                 }
             });
         });
-        Self { widget, table, state }
+        Self {
+            widget,
+            table,
+            state,
+        }
     }
 
     pub fn update(&self) {
@@ -76,6 +79,8 @@ impl AppHistoryPage {
             }
             let mut r = TableRow::from_process(
                 &crate::model::ProcessSample {
+                    arch: String::new(),
+                    sid: 0,
                     pid: 0,
                     ppid: 0,
                     uid: 0,
@@ -95,7 +100,7 @@ impl AppHistoryPage {
                     disk_write: 0.0,
                     net_rx: 0.0,
                     net_tx: 0.0,
-                    gpu: 0.0,
+                    gpu: Default::default(),
                     threads: (e.metered / 1024).min(u32::MAX as u64) as u32,
                     handles: e.tile_updates,
                     nice: 0,
@@ -106,6 +111,7 @@ impl AppHistoryPage {
                 0,
                 0,
             );
+            r.id = name.clone();
             r.net = (e.bytes_rx + e.bytes_tx) as f64;
             rows.push(r);
         }
@@ -115,7 +121,6 @@ impl AppHistoryPage {
     pub fn delete_all(&self) {
         let mut st = self.state.borrow_mut();
         st.usage.apps.clear();
-        st.usage.save();
         PENDING_CLEAR.with(|c| c.set(true));
     }
 }

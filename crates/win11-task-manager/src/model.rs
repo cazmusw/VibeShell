@@ -168,7 +168,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(Self::path(), text);
+            let _ = gtk::glib::file_set_contents(Self::path(), text.as_bytes());
         }
     }
 }
@@ -180,8 +180,58 @@ pub enum Category {
     Windows,
 }
 
+// Only add percentages for the same engine on the same adapter.
+// Independent engines may run concurrently, so display the busiest one.
+#[derive(Clone, Debug, Default)]
+pub struct GpuUsage(Vec<(String, String, f64)>);
+
+impl GpuUsage {
+    pub fn add(&mut self, device: &str, engine: &str, value: f64) {
+        if let Some((_, _, total)) = self
+            .0
+            .iter_mut()
+            .find(|(d, e, _)| d == device && e == engine)
+        {
+            *total = (*total + value).min(100.0);
+        } else {
+            self.0
+                .push((device.into(), engine.into(), value.clamp(0.0, 100.0)));
+        }
+    }
+
+    pub fn peak(&self) -> f64 {
+        self.0.iter().map(|(_, _, v)| *v).fold(0., f64::max)
+    }
+
+    pub fn device_peak(&self, device: &str) -> Option<f64> {
+        self.0
+            .iter()
+            .filter(|(d, _, _)| d == device)
+            .map(|(_, _, v)| *v)
+            .reduce(f64::max)
+    }
+
+    pub fn combine<'a>(processes: impl Iterator<Item = &'a ProcessSample>) -> Self {
+        let mut result = Self::default();
+        for p in processes {
+            for (device, engine, value) in &p.gpu.0 {
+                result.add(device, engine, *value);
+            }
+        }
+        result
+    }
+
+    pub fn prefer_driver(&mut self, other: Self) {
+        self.0
+            .retain(|(dev, _, _)| other.device_peak(dev).is_none());
+        self.0.extend(other.0);
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct ProcessSample {
+    pub sid: u32,
+    pub arch: String,
     pub pid: u32,
     pub ppid: u32,
     pub uid: u32,
@@ -201,7 +251,7 @@ pub struct ProcessSample {
     pub disk_write: f64,
     pub net_rx: f64,
     pub net_tx: f64,
-    pub gpu: f64,
+    pub gpu: GpuUsage,
     pub threads: u32,
     pub handles: u32,
     pub nice: i32,
@@ -229,6 +279,7 @@ impl ProcessSample {
 #[derive(Clone, Debug)]
 pub struct CpuInfo {
     pub model: String,
+    pub current_mhz: u64,
     pub base_mhz: u64,
     pub sockets: usize,
     pub cores: usize,
@@ -288,6 +339,7 @@ pub struct NetDevice {
 
 #[derive(Clone, Debug)]
 pub struct GpuDevice {
+    pub pci: String,
     pub id: String,
     pub name: String,
     pub vendor: String,
@@ -347,6 +399,7 @@ pub enum RowKind {
 
 #[derive(Clone, Debug)]
 pub struct TableRow {
+    pub start: u64,
     pub label: String,
     pub sublabel: String,
     pub kind: RowKind,
@@ -380,6 +433,7 @@ pub struct TableRow {
 impl TableRow {
     pub fn from_process(p: &ProcessSample, idx: usize, depth: u8) -> Self {
         Self {
+            start: p.start_time,
             label: p.name.clone(),
             sublabel: p.comm.clone(),
             kind: RowKind::Process(idx),
@@ -387,10 +441,10 @@ impl TableRow {
             depth,
             status: p.status_label().to_string(),
             cpu: p.cpu,
-            mem: p.mem_private.max(p.mem_rss / 2),
+            mem: p.mem_private,
             disk: p.disk_total(),
             net: p.net_total(),
-            gpu: p.gpu,
+            gpu: p.gpu.peak(),
             pid: p.pid,
             user: p.user.clone(),
             description: p.description.clone(),
@@ -403,9 +457,13 @@ impl TableRow {
             category: p.category,
             impact: 0,
             type_label: String::new(),
-            id: String::new(),
-            arch: "x64".into(),
-            session: "Console".into(),
+            id: format!("pid:{}:{}", p.pid, p.start_time),
+            arch: p.arch.clone(),
+            session: if p.sid == 0 {
+                "—".into()
+            } else {
+                p.sid.to_string()
+            },
             client: "—".into(),
             command: p.cmdline.clone(),
         }
@@ -417,6 +475,7 @@ impl TableRow {
             g.label.clone()
         };
         Self {
+            start: 0,
             label,
             sublabel: String::new(),
             kind: RowKind::Group(idx),
@@ -449,6 +508,7 @@ impl TableRow {
     }
     pub fn section(cat: Category, expanded: bool, count: usize) -> Self {
         Self {
+            start: 0,
             label: match cat {
                 Category::App => crate::i18n::tr("apps").to_string(),
                 Category::Background => crate::i18n::tr("background_processes").to_string(),
@@ -703,7 +763,12 @@ impl ColumnSpec {
         }
     }
     pub fn with_width(id: ColumnId, width: i32, visible: bool) -> Self {
-        Self { id, width, visible, title: None }
+        Self {
+            id,
+            width,
+            visible,
+            title: None,
+        }
     }
     pub fn with_title(mut self, title: &'static str) -> Self {
         self.title = Some(title);
@@ -772,7 +837,7 @@ impl UsageStore {
             let _ = std::fs::create_dir_all(parent);
         }
         if let Ok(text) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(Self::path(), text);
+            let _ = gtk::glib::file_set_contents(Self::path(), text.as_bytes());
         }
     }
 }
@@ -792,13 +857,17 @@ pub struct StartupItem {
 
 #[derive(Clone, Debug)]
 pub enum StartupSource {
-    Desktop { user_file: std::path::PathBuf, system_file: std::path::PathBuf },
+    Desktop {
+        user_file: std::path::PathBuf,
+        system_file: std::path::PathBuf,
+    },
     SystemdUser(String),
     SystemdSystem(String),
 }
 
 #[derive(Clone, Debug)]
 pub struct ServiceItem {
+    pub active: bool,
     pub name: String,
     pub description: String,
     pub status: String,
@@ -869,7 +938,11 @@ pub fn format_bps(bps: f64) -> String {
         return "0".into();
     }
     let ru = crate::i18n::lang() == crate::i18n::Lang::Ru;
-    let (k, m, g) = if ru { ("КБ/с", "МБ/с", "ГБ/с") } else { ("KB/s", "MB/s", "GB/s") };
+    let (k, m, g) = if ru {
+        ("КБ/с", "МБ/с", "ГБ/с")
+    } else {
+        ("KB/s", "MB/s", "GB/s")
+    };
     let kb = bps / 1024.0;
     if kb >= 1024.0 * 1024.0 {
         format!("{:.2} {}", kb / (1024.0 * 1024.0), g)
@@ -885,7 +958,11 @@ pub fn format_bps(bps: f64) -> String {
 /// Memory column format used by the Processes/Users/Details pages ("0 MB", "42.5 MB", "2.6 GB").
 pub fn format_memory(bytes: u64) -> String {
     let ru = crate::i18n::lang() == crate::i18n::Lang::Ru;
-    let units = if ru { ["МБ", "ГБ", "ТБ"] } else { ["MB", "GB", "TB"] };
+    let units = if ru {
+        ["МБ", "ГБ", "ТБ"]
+    } else {
+        ["MB", "GB", "TB"]
+    };
     if bytes == 0 {
         return format!("0 {}", units[0]);
     }
@@ -925,6 +1002,9 @@ pub fn format_net_rate(bytes_per_sec: f64) -> String {
 }
 
 pub fn format_pct(pct: f64) -> String {
+    if !pct.is_finite() {
+        return crate::i18n::tr("n_a").into();
+    }
     if pct < 0.05 {
         "0%".into()
     } else if pct < 10.0 {
@@ -955,5 +1035,16 @@ pub fn format_cpu_time(secs: f64) -> String {
         format!("{h:02}:{m:02}:{s:02}")
     } else {
         format!("{m:02}:{s:02}")
+    }
+}
+
+impl SystemMetrics {
+    pub fn network_percent(&self) -> f64 {
+        self.nets
+            .iter()
+            .filter(|n| n.link_mbps > 0)
+            .map(|n| (n.rx_bps.max(n.tx_bps) * 8.0 / (n.link_mbps as f64 * 1e6) * 100.0).min(100.0))
+            .reduce(f64::max)
+            .unwrap_or(f64::NAN)
     }
 }

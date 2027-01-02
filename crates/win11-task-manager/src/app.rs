@@ -2,7 +2,7 @@
 
 use crate::actions;
 use crate::i18n::{self, tr};
-use crate::metrics::Monitor;
+use crate::metrics::Worker;
 use crate::model::{Page, Settings, UpdateSpeed};
 use crate::pages::{
     AppState, Shared, app_history, details, performance, processes, services, settings, startup,
@@ -39,7 +39,7 @@ struct NavEntry {
 struct App {
     window: gtk::ApplicationWindow,
     state: Shared,
-    monitor: RefCell<Monitor>,
+    monitor: RefCell<Option<Worker>>,
     palette: RefCell<Palette>,
     css: RefCell<Option<gtk::CssProvider>>,
     stack: gtk::Stack,
@@ -110,21 +110,35 @@ pub fn run() -> gtk::glib::ExitCode {
         let a = build(app);
         APP.with(|slot| *slot.borrow_mut() = Some(a.clone()));
         let weak = Rc::downgrade(&a);
-        glib::timeout_add_local(Duration::from_millis(500), move || {
+        glib::timeout_add_local(Duration::from_millis(50), move || {
             let Some(app) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
+            app.collect();
             let speed = app.state.borrow().settings.speed;
             if speed != UpdateSpeed::Paused
                 && app.last_sample.get().elapsed().as_millis() >= speed.millis() as u128
             {
-                app.last_sample.set(Instant::now());
+                if app.monitor.borrow().as_ref().is_some_and(|m| m.is_busy()) {
+                    return glib::ControlFlow::Continue;
+                }
                 app.tick();
+                if app.active_page() == Some(Page::Services) {
+                    app.services.refresh();
+                }
             }
             glib::ControlFlow::Continue
         });
     });
-    application.run()
+    let code = application.run();
+    APP.with(|slot| {
+        if let Some(app) = slot.take()
+            && let Some(worker) = app.monitor.take()
+        {
+            worker.finish();
+        }
+    });
+    code
 }
 
 fn install_css(settings: &Settings) -> gtk::CssProvider {
@@ -248,7 +262,13 @@ fn app_tile_icon() -> gtk::DrawingArea {
         c.new_sub_path();
         c.arc(w - r, r, r, -std::f64::consts::FRAC_PI_2, 0.0);
         c.arc(w - r, h - r, r, 0.0, std::f64::consts::FRAC_PI_2);
-        c.arc(r, h - r, r, std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+        c.arc(
+            r,
+            h - r,
+            r,
+            std::f64::consts::FRAC_PI_2,
+            std::f64::consts::PI,
+        );
         c.arc(r, r, r, std::f64::consts::PI, 1.5 * std::f64::consts::PI);
         c.close_path();
         c.set_source_rgb(0.20, 0.60, 0.90);
@@ -481,7 +501,7 @@ fn build(application: &gtk::Application) -> Rc<App> {
 
     let app = Rc::new(App {
         window: window.clone(),
-        monitor: RefCell::new(Monitor::new()),
+        monitor: RefCell::new(Some(Worker::new())),
         state,
         palette: RefCell::new(palette),
         css: RefCell::new(Some(css)),
@@ -539,6 +559,8 @@ fn build(application: &gtk::Application) -> Rc<App> {
 
     let default_page = app.state.borrow().settings.default_page;
     app.rebuild_nav_layout();
+    app.paused
+        .set(app.state.borrow().settings.speed == UpdateSpeed::Paused);
     app.navigate(default_page);
     app.tick();
     window.present();
@@ -588,7 +610,8 @@ impl App {
     fn build_nav(self: &Rc<App>) {
         let mut entries = Vec::new();
         for p in Page::ALL {
-            let (entry, button) = Self::make_nav_entry(NavTarget::Page(p), p.label().to_string(), p.icon());
+            let (entry, button) =
+                Self::make_nav_entry(NavTarget::Page(p), p.label().to_string(), p.icon());
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
                 if let Some(a) = weak.upgrade() {
@@ -598,11 +621,8 @@ impl App {
             self.nav_list.append(&entry.wrapper);
             entries.push(entry);
         }
-        let (entry, button) = Self::make_nav_entry(
-            NavTarget::Settings,
-            tr("settings").to_string(),
-            "settings",
-        );
+        let (entry, button) =
+            Self::make_nav_entry(NavTarget::Settings, tr("settings").to_string(), "settings");
         let weak = Rc::downgrade(self);
         button.connect_clicked(move |_| {
             if let Some(a) = weak.upgrade() {
@@ -617,11 +637,15 @@ impl App {
 
     fn rebuild_nav_layout(&self) {
         let expanded = self.nav_expanded.get();
-        self.nav_pane.set_width_request(if expanded { 236 } else { 48 });
+        self.nav_pane
+            .set_width_request(if expanded { 236 } else { 48 });
         self.nav_pane.remove_css_class("nav-compact");
         self.nav_pane.remove_css_class("nav-expanded");
-        self.nav_pane
-            .add_css_class(if expanded { "nav-expanded" } else { "nav-compact" });
+        self.nav_pane.add_css_class(if expanded {
+            "nav-expanded"
+        } else {
+            "nav-compact"
+        });
         for e in self.nav_entries.borrow().iter() {
             if expanded {
                 e.indicator.set_margin_end(3);
@@ -739,14 +763,20 @@ impl App {
                 MenuEntry::tr("refresh", "refresh"),
             ];
             let w = weak.clone();
-            show_menu(btn, 0.0, f64::from(btn.height().max(32)) + 2.0, entries, move |id| {
-                let Some(a) = w.upgrade() else { return };
-                match id {
-                    "logical" => a.performance.toggle_logical(),
-                    "refresh" => a.refresh_page_now(),
-                    _ => {}
-                }
-            });
+            show_menu(
+                btn,
+                0.0,
+                f64::from(btn.height().max(32)) + 2.0,
+                entries,
+                move |id| {
+                    let Some(a) = w.upgrade() else { return };
+                    match id {
+                        "logical" => a.performance.toggle_logical(),
+                        "refresh" => a.refresh_page_now(),
+                        _ => {}
+                    }
+                },
+            );
             let _ = a;
         });
         // App history
@@ -754,6 +784,7 @@ impl App {
         self.hist_delete_btn.connect_clicked(move |_| {
             if let Some(a) = weak.upgrade() {
                 a.app_history.delete_all();
+                a.update_active();
                 a.tick();
             }
         });
@@ -762,11 +793,17 @@ impl App {
             let Some(a) = weak.upgrade() else { return };
             let entries = vec![MenuEntry::tr("refresh", "refresh")];
             let w = weak.clone();
-            show_menu(btn, 0.0, f64::from(btn.height().max(32)) + 2.0, entries, move |_| {
-                if let Some(a) = w.upgrade() {
-                    a.refresh_page_now();
-                }
-            });
+            show_menu(
+                btn,
+                0.0,
+                f64::from(btn.height().max(32)) + 2.0,
+                entries,
+                move |_| {
+                    if let Some(a) = w.upgrade() {
+                        a.refresh_page_now();
+                    }
+                },
+            );
             let _ = a;
         });
         // Startup
@@ -795,11 +832,17 @@ impl App {
             let Some(a) = weak.upgrade() else { return };
             let entries = vec![MenuEntry::tr("refresh", "refresh")];
             let w = weak.clone();
-            show_menu(btn, 0.0, f64::from(btn.height().max(32)) + 2.0, entries, move |_| {
-                if let Some(a) = w.upgrade() {
-                    a.refresh_page_now();
-                }
-            });
+            show_menu(
+                btn,
+                0.0,
+                f64::from(btn.height().max(32)) + 2.0,
+                entries,
+                move |_| {
+                    if let Some(a) = w.upgrade() {
+                        a.refresh_page_now();
+                    }
+                },
+            );
             let _ = a;
         });
         // Users
@@ -831,11 +874,17 @@ impl App {
             let Some(a) = weak.upgrade() else { return };
             let entries = vec![MenuEntry::tr("refresh", "refresh")];
             let w = weak.clone();
-            show_menu(btn, 0.0, f64::from(btn.height().max(32)) + 2.0, entries, move |_| {
-                if let Some(a) = w.upgrade() {
-                    a.refresh_page_now();
-                }
-            });
+            show_menu(
+                btn,
+                0.0,
+                f64::from(btn.height().max(32)) + 2.0,
+                entries,
+                move |_| {
+                    if let Some(a) = w.upgrade() {
+                        a.refresh_page_now();
+                    }
+                },
+            );
             let _ = a;
         });
         // Details
@@ -862,45 +911,45 @@ impl App {
                 MenuEntry::tr("refresh", "refresh"),
             ];
             let w = weak.clone();
-            show_menu(btn, 0.0, f64::from(btn.height().max(32)) + 2.0, entries, move |id| {
-                let Some(a) = w.upgrade() else { return };
-                match id {
-                    "columns" => a.details.table.open_column_dialog(),
-                    "online" => {
-                        if let Some(row) = a.details.table.selected_row()
-                            && let Err(e) = actions::search_online(&row.label)
-                        {
-                            error_dialog(a.window.upcast_ref(), &e);
+            show_menu(
+                btn,
+                0.0,
+                f64::from(btn.height().max(32)) + 2.0,
+                entries,
+                move |id| {
+                    let Some(a) = w.upgrade() else { return };
+                    match id {
+                        "columns" => a.details.table.open_column_dialog(),
+                        "online" => {
+                            if let Some(row) = a.details.table.selected_row()
+                                && let Err(e) = actions::search_online(&row.label)
+                            {
+                                error_dialog(a.window.upcast_ref(), &e);
+                            }
                         }
+                        "refresh" => a.refresh_page_now(),
+                        _ => {}
                     }
-                    "refresh" => a.refresh_page_now(),
-                    _ => {}
-                }
-            });
+                },
+            );
         });
         // Services
         let weak = Rc::downgrade(self);
         self.services_start_btn.connect_clicked(move |_| {
             if let Some(a) = weak.upgrade() {
                 a.services.control_selected("start");
-                a.services.refresh();
-                a.tick();
             }
         });
         let weak = Rc::downgrade(self);
         self.services_stop_btn.connect_clicked(move |_| {
             if let Some(a) = weak.upgrade() {
                 a.services.control_selected("stop");
-                a.services.refresh();
-                a.tick();
             }
         });
         let weak = Rc::downgrade(self);
         self.services_restart_btn.connect_clicked(move |_| {
             if let Some(a) = weak.upgrade() {
                 a.services.control_selected("restart");
-                a.services.refresh();
-                a.tick();
             }
         });
         let weak = Rc::downgrade(self);
@@ -918,14 +967,20 @@ impl App {
                 MenuEntry::tr("refresh", "refresh"),
             ];
             let w = weak.clone();
-            show_menu(btn, 0.0, f64::from(btn.height().max(32)) + 2.0, entries, move |id| {
-                let Some(a) = w.upgrade() else { return };
-                match id {
-                    "properties" => a.services.properties_selected(),
-                    "refresh" => a.refresh_page_now(),
-                    _ => {}
-                }
-            });
+            show_menu(
+                btn,
+                0.0,
+                f64::from(btn.height().max(32)) + 2.0,
+                entries,
+                move |id| {
+                    let Some(a) = w.upgrade() else { return };
+                    match id {
+                        "properties" => a.services.properties_selected(),
+                        "refresh" => a.refresh_page_now(),
+                        _ => {}
+                    }
+                },
+            );
         });
 
         // Search
@@ -967,13 +1022,19 @@ impl App {
             MenuEntry::tr("run_new_task_admin", "run_admin"),
         ];
         let weak = APP.with(|slot| slot.borrow().as_ref().map(Rc::downgrade));
-        show_menu(btn, 0.0, f64::from(btn.height().max(32)) + 2.0, entries, move |id| {
-            if let Some(w) = &weak
-                && let Some(a) = w.upgrade()
-            {
-                a.open_run(admin || id == "run_admin");
-            }
-        });
+        show_menu(
+            btn,
+            0.0,
+            f64::from(btn.height().max(32)) + 2.0,
+            entries,
+            move |id| {
+                if let Some(w) = &weak
+                    && let Some(a) = w.upgrade()
+                {
+                    a.open_run(admin || id == "run_admin");
+                }
+            },
+        );
     }
 
     fn show_view_menu(&self, btn: &gtk::Button) {
@@ -1000,33 +1061,39 @@ impl App {
             MenuEntry::tr("collapse_all", "collapse_all"),
         ];
         let weak = APP.with(|slot| slot.borrow().as_ref().map(Rc::downgrade));
-        show_menu(btn, 0.0, f64::from(btn.height().max(32)) + 2.0, entries, move |id| {
-            let Some(w) = &weak else { return };
-            let Some(a) = w.upgrade() else { return };
-            match id {
-                "refresh" => a.refresh_page_now(),
-                "pause" => a.toggle_pause(),
-                "expand_all" => {
-                    a.processes.expand_all();
-                    a.tick();
-                }
-                "collapse_all" => {
-                    a.processes.collapse_all();
-                    a.tick();
-                }
-                _ => {
-                    if let Some(n) = id.strip_prefix("speed:") {
-                        let sp = match n {
-                            "0" => UpdateSpeed::High,
-                            "1" => UpdateSpeed::Normal,
-                            "2" => UpdateSpeed::Low,
-                            _ => UpdateSpeed::Paused,
-                        };
-                        a.set_speed(sp);
+        show_menu(
+            btn,
+            0.0,
+            f64::from(btn.height().max(32)) + 2.0,
+            entries,
+            move |id| {
+                let Some(w) = &weak else { return };
+                let Some(a) = w.upgrade() else { return };
+                match id {
+                    "refresh" => a.refresh_page_now(),
+                    "pause" => a.toggle_pause(),
+                    "expand_all" => {
+                        a.processes.expand_all();
+                        a.update_active();
+                    }
+                    "collapse_all" => {
+                        a.processes.collapse_all();
+                        a.update_active();
+                    }
+                    _ => {
+                        if let Some(n) = id.strip_prefix("speed:") {
+                            let sp = match n {
+                                "0" => UpdateSpeed::High,
+                                "1" => UpdateSpeed::Normal,
+                                "2" => UpdateSpeed::Low,
+                                _ => UpdateSpeed::Paused,
+                            };
+                            a.set_speed(sp);
+                        }
                     }
                 }
-            }
-        });
+            },
+        );
     }
 
     // ---- State helpers ----------------------------------------------------
@@ -1048,6 +1115,7 @@ impl App {
 
     fn set_speed(&self, sp: UpdateSpeed) {
         self.state.borrow_mut().settings.speed = sp;
+        self.state.borrow().settings.save();
         match sp {
             UpdateSpeed::Paused => {
                 self.paused.set(true);
@@ -1061,28 +1129,38 @@ impl App {
     }
 
     fn tick(&self) {
-        {
-            let (clear, names) = crate::pages::app_history::take_pending();
-            if clear || !names.is_empty() {
-                let mut m = self.monitor.borrow_mut();
-                if clear {
-                    m.usage.apps.clear();
-                }
-                for n in &names {
-                    m.usage.apps.remove(n);
-                }
-                m.usage.save();
-            }
+        self.last_sample.set(Instant::now());
+        if let Some(worker) = self.monitor.borrow().as_ref() {
+            worker.request();
         }
-        let snap = self.monitor.borrow_mut().sample();
+    }
+
+    fn collect(&self) {
+        let monitor = self.monitor.borrow();
+        let Some(worker) = monitor.as_ref() else {
+            return;
+        };
+        let Some((snap, groups, usage)) = worker.receive() else {
+            return;
+        };
+        let again = worker.again.replace(false);
         {
             let mut st = self.state.borrow_mut();
             st.snapshot = Some(snap);
-            st.usage = self.monitor.borrow().usage.clone();
-            st.rebuild_groups();
+            if !again {
+                st.usage = usage;
+            }
+            st.install_groups(groups);
         }
-        self.update_active();
-        self.update_selection_sensitivity();
+        if again {
+            worker.request();
+            self.last_sample.set(Instant::now());
+        }
+        drop(monitor);
+        if !matches!(self.active_page(), Some(Page::Services | Page::Startup)) {
+            self.update_active();
+            self.update_selection_sensitivity();
+        }
     }
 
     fn active_page(&self) -> Option<Page> {
@@ -1117,7 +1195,9 @@ impl App {
         match self.active_page() {
             Some(Page::Processes) => {
                 let row = self.processes.table.selected_row();
-                let has = row.is_some();
+                let has = row
+                    .as_ref()
+                    .is_some_and(|r| r.pid > 1 && r.pid != std::process::id());
                 self.end_btn.set_sensitive(has);
                 self.eff_btn.set_sensitive(has);
                 let eff = row.as_ref().map(|r| r.efficiency).unwrap_or(false);
@@ -1151,7 +1231,7 @@ impl App {
                     .map(|r| matches!(r.kind, crate::model::RowKind::Group(_)))
                     .unwrap_or(false);
                 self.users_disc_btn.set_sensitive(is_group);
-                self.users_manage_btn.set_sensitive(true);
+                self.users_manage_btn.set_sensitive(is_group);
             }
             Some(Page::Details) => {
                 let row = self.details.table.selected_row();
@@ -1164,7 +1244,14 @@ impl App {
                 let has = row.is_some();
                 let running = row
                     .as_ref()
-                    .map(|r| r.status == tr("running"))
+                    .and_then(|r| {
+                        self.state
+                            .borrow()
+                            .services
+                            .iter()
+                            .find(|s| s.name == r.id)
+                            .map(|s| s.active)
+                    })
                     .unwrap_or(false);
                 self.services_start_btn.set_sensitive(has && !running);
                 self.services_stop_btn.set_sensitive(has && running);
@@ -1290,8 +1377,8 @@ impl App {
 
     fn open_run(&self, admin: bool) {
         let win = self.window.clone();
-        run_task_dialog(self.window.upcast_ref(), move |cmd, a| {
-            if let Err(e) = actions::run_task(&cmd, a || admin) {
+        run_task_dialog(self.window.upcast_ref(), admin, move |cmd, a| {
+            if let Err(e) = actions::run_task(&cmd, a) {
                 error_dialog(win.upcast_ref(), &e);
             }
         });
@@ -1310,26 +1397,10 @@ impl App {
     }
 
     fn toggle_efficiency(&self, active: bool) {
-        let selected = match self.active_page() {
-            Some(Page::Processes) => self.processes.table.selected_row(),
-            Some(Page::Details) => self.details.table.selected_row(),
-            _ => None,
-        };
-        let Some(row) = selected else { return };
-        match self.active_page() {
-            Some(Page::Processes) => self.processes.set_row_efficiency(&row, active),
-            Some(Page::Details) => {
-                if row.pid <= 1 {
-                    return;
-                }
-                if let Err(e) = actions::set_efficiency(row.pid, active) {
-                    error_dialog(self.window.upcast_ref(), &e);
-                } else {
-                    update_efficiency_set(row.pid, active);
-                    self.tick();
-                }
-            }
-            _ => {}
+        if self.active_page() == Some(Page::Processes)
+            && let Some(row) = self.processes.table.selected_row()
+        {
+            self.processes.set_row_efficiency(&row, active);
         }
     }
 }
@@ -1347,26 +1418,6 @@ fn apply_settings_from_ui(new: Settings) {
             a.update_selection_sensitivity();
         }
     });
-}
-
-fn update_efficiency_set(pid: u32, on: bool) {
-    APP.with(|slot| {
-        if let Some(a) = slot.borrow().as_ref() {
-            let mut m = a.monitor.borrow_mut();
-            if on {
-                m.processes.efficiency.insert(pid);
-            } else {
-                m.processes.efficiency.remove(&pid);
-            }
-        }
-    });
-}
-
-/// Apply efficiency mode for one process and record it in the sampler state.
-pub(crate) fn apply_efficiency(pid: u32, on: bool) -> Result<(), String> {
-    actions::set_efficiency(pid, on)?;
-    update_efficiency_set(pid, on);
-    Ok(())
 }
 
 /// Re-evaluate command-bar button states after a table selection changed.
@@ -1391,8 +1442,203 @@ pub(crate) fn open_details_for(pid: u32) {
     if let Some(a) = a {
         a.navigate(Page::Details);
         a.search.set_text(&pid.to_string());
+        a.state.borrow_mut().search = pid.to_string();
+        a.update_active();
+        if let Some(idx) = a.details.table.rows().iter().position(|r| r.pid == pid) {
+            a.details.table.select_index(idx);
+        }
     }
 }
 
 #[allow(dead_code)]
 fn _keep_weak(_: Weak<App>) {}
+
+pub(crate) fn redraw() {
+    if let Some(a) = APP.with(|slot| slot.borrow().clone()) {
+        a.update_active();
+        a.update_selection_sensitivity();
+    }
+}
+
+pub(crate) fn background<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+    done: impl FnOnce(T) + 'static,
+) {
+    glib::spawn_future_local(async move {
+        if let Ok(value) = gtk::gio::spawn_blocking(job).await {
+            done(value);
+        }
+    });
+}
+
+pub(crate) fn refresh_lists() {
+    if let Some(a) = APP.with(|slot| slot.borrow().clone()) {
+        match a.active_page() {
+            Some(Page::Startup) => a.startup.refresh_items(),
+            Some(Page::Services) => a.services.refresh(),
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "interactive GTK smoke test with temporary XDG directories"]
+    fn gtk_pages() {
+        assert!(std::env::var("XDG_DATA_HOME").unwrap().contains("tm-smoke"));
+        gtk::init().unwrap();
+        let application = gtk::Application::builder()
+            .application_id("org.win11.TaskManager.Test")
+            .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+            .build();
+        application
+            .register(None::<&gtk::gio::Cancellable>)
+            .unwrap();
+        let app = build(&application);
+        APP.with(|slot| *slot.borrow_mut() = Some(app.clone()));
+        let pump = |millis| {
+            let ctx = glib::MainContext::default();
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(millis) {
+                ctx.iteration(false);
+                app.collect();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        };
+        pump(2000);
+        assert!(app.state.borrow().snapshot.is_some());
+        for page in Page::ALL {
+            app.navigate(page);
+            pump(400);
+            assert_eq!(app.active_page(), Some(page));
+            if page == Page::Performance {
+                app.performance.toggle_logical();
+                pump(100);
+                app.performance.toggle_logical();
+                for selection in [
+                    crate::pages::PerfSelection::Memory,
+                    crate::pages::PerfSelection::Net(0),
+                    crate::pages::PerfSelection::Disk(0),
+                    crate::pages::PerfSelection::Gpu(0),
+                ] {
+                    app.state.borrow_mut().perf = selection;
+                    app.update_active();
+                    pump(80);
+                }
+            }
+            if page == Page::Processes {
+                app.processes.expand_all();
+                app.update_active();
+                pump(100);
+                if std::env::var_os("TM_SORT_BENCH").is_some() {
+                    let table = &app.processes.table;
+                    let clock = app.window.frame_clock().unwrap();
+                    let painted = Rc::new(Cell::new(false));
+                    let flag = painted.clone();
+                    let signal = clock.connect_after_paint(move |_| flag.set(true));
+                    let ctx = glib::MainContext::default();
+                    let mut times = Vec::new();
+                    let mut frames = Vec::new();
+                    let mut refresh = Vec::new();
+                    let n = table.selection.n_items();
+                    table.select_index(3);
+                    let id = table.selected_row().unwrap().id;
+                    for col in [3, 0, 2, 0, 0, 3, 3, 2, 2, 0, 3, 2] {
+                        let mut w = table.header.first_child().unwrap();
+                        for _ in 0..col {
+                            w = w.next_sibling().unwrap();
+                        }
+                        let btn = w
+                            .downcast::<gtk::Overlay>()
+                            .unwrap()
+                            .child()
+                            .and_downcast::<gtk::Button>()
+                            .unwrap();
+                        painted.set(false);
+                        let start = Instant::now();
+                        btn.emit_clicked();
+                        times.push(start.elapsed().as_micros());
+                        while !painted.get() && start.elapsed() < Duration::from_secs(2) {
+                            ctx.iteration(false);
+                        }
+                        assert!(painted.get());
+                        frames.push(start.elapsed().as_micros());
+                        assert_eq!(table.selected_row().unwrap().id, id);
+                        let start = Instant::now();
+                        app.update_active();
+                        refresh.push(start.elapsed().as_micros());
+                        pump(60);
+                    }
+                    clock.disconnect(signal);
+                    let adj = table.view.vadjustment().unwrap();
+                    for fraction in [0.0, 0.2, 0.5, 0.97, 1.0, 0.0] {
+                        adj.set_value((adj.upper() - adj.page_size()) * fraction);
+                        pump(180);
+                        table.check_viewport();
+                        if fraction == 0.5 {
+                            table.set_sort(Some((crate::model::ColumnId::Gpu, false)));
+                            app.tick();
+                            pump(1100);
+                            table.check_viewport();
+                        }
+                    }
+                    for (name, t) in [
+                        ("sort", &mut times),
+                        ("paint", &mut frames),
+                        ("refresh", &mut refresh),
+                    ] {
+                        t.sort();
+                        println!("{name}: rows={n} median={}us samples={t:?}", t[t.len() / 2]);
+                    }
+                }
+                app.processes.collapse_all();
+                app.update_active();
+            }
+            if page == Page::Details {
+                let t = &app.details.table;
+                let me = std::process::id();
+                t.select_index(t.rows().iter().position(|r| r.pid == me).unwrap());
+                t.set_sort(Some((crate::model::ColumnId::Pid, false)));
+                assert_eq!(t.selected_row().unwrap().pid, me);
+                app.tick();
+                pump(1200);
+                assert_eq!(t.selected_row().unwrap().pid, me);
+                app.state.borrow_mut().search = "no-such-process-1234".into();
+                app.update_active();
+                assert!(t.selected_row().is_none());
+            }
+            if page == Page::Services {
+                for _ in 0..50 {
+                    if !app.state.borrow().services.is_empty() {
+                        break;
+                    }
+                    pump(100);
+                }
+                assert!(!app.services.table.rows().is_empty());
+            }
+        }
+        app.navigate_settings();
+        let mut settings = app.state.borrow().settings.clone();
+        settings.language = Some(i18n::Lang::Ru);
+        settings.show_gpu = !settings.show_gpu;
+        app.apply_settings(settings.clone());
+        assert_eq!(Settings::load().show_gpu, settings.show_gpu);
+        assert_eq!(i18n::lang(), i18n::Lang::Ru);
+        app.navigate(Page::AppHistory);
+        app.app_history.delete_all();
+        app.tick();
+        pump(1500);
+        assert!(app.state.borrow().usage.apps.is_empty());
+        app.toggle_pause();
+        assert!(app.paused.get());
+        app.toggle_pause();
+        app.navigate(Page::Processes);
+        pump(200);
+        app.window.close();
+        app.monitor.take().unwrap().finish();
+        APP.with(|slot| slot.take());
+    }
+}

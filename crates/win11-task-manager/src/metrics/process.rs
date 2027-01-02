@@ -1,10 +1,8 @@
 //! /proc process enumeration, Linux desktop-app classification and process grouping.
 
-use crate::model::{Category, GroupRow, ProcessSample};
+use super::gpu::Counters as DrmCounters;
+use crate::model::{Category, GpuUsage, GroupRow, ProcessSample};
 use std::collections::{BTreeMap, HashMap, HashSet};
-
-const HZ: f64 = 100.0;
-const HISTORY: usize = 60;
 
 #[derive(Clone, Debug)]
 pub struct DesktopEntry {
@@ -23,8 +21,8 @@ struct PrevProc {
     cpu_ticks: u64,
     read_bytes: u64,
     write_bytes: u64,
-    net_rx: u64,
-    net_tx: u64,
+    start: u64,
+    engines: DrmCounters,
 }
 
 pub struct ProcessTracker {
@@ -32,12 +30,11 @@ pub struct ProcessTracker {
     prev_time: std::time::Instant,
     pub desktop: HashMap<String, DesktopEntry>,
     users: HashMap<u32, String>,
-    pub efficiency: HashSet<u32>,
-    net_history: BTreeMap<u32, [VecDeque<f64>; 2]>,
-    pub last_net_total: f64,
+    pub interval: f64,
+    round: u32,
+    cache: HashMap<u32, DescriptorCache>,
+    sockets: HashMap<(u32, u64), (u64, u64)>,
 }
-
-use std::collections::VecDeque;
 
 impl ProcessTracker {
     pub fn new() -> Self {
@@ -46,70 +43,54 @@ impl ProcessTracker {
             prev_time: std::time::Instant::now(),
             desktop: load_desktop_entries(),
             users: load_users(),
-            efficiency: HashSet::new(),
-            net_history: BTreeMap::new(),
-            last_net_total: 0.0,
+            sockets: HashMap::new(),
+            interval: 0.0,
+            round: 0,
+            cache: HashMap::new(),
         }
     }
 
     pub fn user_name(&mut self, uid: u32) -> String {
-        self.users.get(&uid).cloned().unwrap_or_else(|| uid.to_string())
+        self.users
+            .get(&uid)
+            .cloned()
+            .unwrap_or_else(|| uid.to_string())
     }
 
-    pub fn sample(&mut self, logical_cpus: usize, total_mem: u64, global_net_bps: f64) -> Vec<ProcessSample> {
+    pub fn sample(&mut self, logical_cpus: usize) -> Vec<ProcessSample> {
+        self.round = self.round.wrapping_add(1);
+        let hz = rustix::param::clock_ticks_per_second() as f64;
         let now = std::time::Instant::now();
         let dt = now.duration_since(self.prev_time).as_secs_f64().max(0.08);
         self.prev_time = now;
-        self.last_net_total = global_net_bps;
-
-        let mut uid_map = BTreeMap::<u32, Vec<u32>>::new();
+        self.interval = dt;
         let Ok(entries) = std::fs::read_dir("/proc") else {
             return Vec::new();
         };
         let mut raw: BTreeMap<u32, RawProc> = BTreeMap::new();
         for e in entries.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            let Ok(pid) = name.parse::<u32>() else { continue };
-            if let Some(r) = read_proc(pid, &self.desktop) {
-                uid_map.entry(r.uid).or_default().push(pid);
+            let Ok(pid) = name.parse::<u32>() else {
+                continue;
+            };
+            if let Some(r) = read_proc(
+                pid,
+                &self.desktop,
+                self.cache.entry(pid).or_default(),
+                self.round,
+            ) {
                 raw.insert(pid, r);
             }
         }
 
-        // Socket inodes -> pids for network attribution
-        let mut sock_owner = HashMap::<u32, u32>::new();
-        let active_inodes = active_tcp_inodes();
-        for (&pid, r) in &raw {
-            if !active_inodes.is_empty() {
-                let fd_dir = format!("/proc/{pid}/fd");
-                if let Ok(fds) = std::fs::read_dir(&fd_dir) {
-                    let mut count = 0u32;
-                    for fd in fds.flatten() {
-                        if let Ok(target) = std::fs::read_link(fd.path()) {
-                            let s = target.to_string_lossy();
-                            if let Some(ino) = s.strip_prefix("socket:[").and_then(|x| x.strip_suffix(']'))
-                                && let Ok(num) = ino.parse::<u64>()
-                                && active_inodes.contains(&num)
-                            {
-                                count += 1;
-                            }
-                        }
-                    }
-                    if count > 0 {
-                        sock_owner.insert(pid, count);
-                    }
-                }
-            }
-            let _ = r;
-        }
-        let total_sockets: u32 = sock_owner.values().sum::<u32>();
-
+        let mut clients = HashSet::new();
+        let traffic = tcp_rates(&mut self.sockets, dt);
         let mut out = Vec::with_capacity(raw.len());
         let mut seen = HashSet::new();
-        let divisor = (HZ * dt * logical_cpus.max(1) as f64).max(1.0);
+        let divisor = (hz * dt * logical_cpus.max(1) as f64).max(1.0);
         for (&pid, r) in &raw {
             seen.insert(pid);
-            let prev = self.prev.get(&pid);
+            let prev = self.prev.get(&pid).filter(|p| p.start == r.starttime);
             let cpu_ticks = r.utime.saturating_add(r.stime);
             let cpu = if let Some(p) = prev {
                 cpu_ticks.saturating_sub(p.cpu_ticks) as f64 / divisor * 100.0
@@ -123,17 +104,10 @@ impl ProcessTracker {
             let disk_write = prev
                 .map(|p| r.write_bytes.saturating_sub(p.write_bytes) as f64 / dt)
                 .unwrap_or(0.0);
-            let share = sock_owner.get(&pid).copied().unwrap_or(0u32);
-            let net_rx = if total_sockets > 0 && share > 0 {
-                global_net_bps * 0.55 * (share as f64 / total_sockets as f64)
-            } else {
-                0.0
-            };
-            let net_tx = if total_sockets > 0 && share > 0 {
-                global_net_bps * 0.45 * (share as f64 / total_sockets as f64)
-            } else {
-                0.0
-            };
+            let (net_rx, net_tx) = traffic.get(&pid).copied().unwrap_or_default();
+            let gpu = prev
+                .map(|p| r.engines.delta(&p.engines, &mut clients))
+                .unwrap_or_default();
             let category = classify(r, &raw, &self.desktop);
             let user = self.user_name(r.uid);
             let (display_name, description, publisher) =
@@ -142,11 +116,16 @@ impl ProcessTracker {
                 } else if let Some(d) = self.desktop.get(&r.comm) {
                     (d.name.clone(), d.comment.clone(), d.vendor.clone())
                 } else {
-                    (pretty_name(&r.exe_name, &r.comm), String::new(), String::new())
+                    (
+                        pretty_name(&r.exe_name, &r.comm),
+                        String::new(),
+                        String::new(),
+                    )
                 };
-            let mem_private = if r.pss > 0 { r.pss } else { r.rss };
-            let _ = total_mem;
+            let mem_private = r.resident_anon;
             out.push(ProcessSample {
+                arch: r.arch.clone(),
+                sid: r.sid,
                 pid,
                 ppid: r.ppid,
                 uid: r.uid,
@@ -159,20 +138,20 @@ impl ProcessTracker {
                 publisher,
                 state: r.state,
                 cpu,
-                cpu_time: cpu_ticks as f64 / HZ,
+                cpu_time: cpu_ticks as f64 / hz,
                 mem_rss: r.rss,
                 mem_private,
                 disk_read,
                 disk_write,
                 net_rx,
                 net_tx,
-                gpu: 0.0,
+                gpu,
                 threads: r.threads,
                 handles: r.handles,
                 nice: r.nice,
                 start_time: r.starttime,
                 category,
-                efficiency: self.efficiency.contains(&pid),
+                efficiency: r.batch,
             });
             self.prev.insert(
                 pid,
@@ -180,35 +159,23 @@ impl ProcessTracker {
                     cpu_ticks,
                     read_bytes: r.read_bytes,
                     write_bytes: r.write_bytes,
-                    net_rx: 0,
-                    net_tx: 0,
+                    start: r.starttime,
+                    engines: r.engines.clone(),
                 },
             );
         }
+        self.cache.retain(|pid, _| seen.contains(pid));
         self.prev.retain(|k, _| seen.contains(k));
-        self.net_history.retain(|k, _| seen.contains(k));
-
-        // Attribute GPU VRAM / engine usage from fdinfo where available.
-        let gpu_usage = read_fdinfo_gpu();
-        for p in &mut out {
-            if let Some(u) = gpu_usage.get(&p.pid) {
-                p.gpu = *u;
-            }
-            let h = self.net_history.entry(p.pid).or_insert([VecDeque::new(), VecDeque::new()]);
-            if h[0].len() >= HISTORY {
-                h[0].pop_front();
-                h[1].pop_front();
-            }
-            h[0].push_back(p.net_rx);
-            h[1].push_back(p.net_tx);
-        }
-        out.sort_by_key(|p| p.pid);
         out
     }
 }
 
 #[derive(Clone, Debug)]
 struct RawProc {
+    batch: bool,
+    arch: String,
+    sid: u32,
+    engines: DrmCounters,
     pid: u32,
     ppid: u32,
     uid: u32,
@@ -223,14 +190,38 @@ struct RawProc {
     threads: u32,
     nice: i32,
     rss: u64,
-    pss: u64,
+    resident_anon: u64,
     read_bytes: u64,
     write_bytes: u64,
     handles: u32,
     environ_gui: bool,
 }
 
-fn read_proc(pid: u32, desktop: &HashMap<String, DesktopEntry>) -> Option<RawProc> {
+fn elf_arch(pid: u32) -> Option<&'static str> {
+    use std::io::Read;
+    let mut buf = [0; 20];
+    std::fs::File::open(format!("/proc/{pid}/exe"))
+        .ok()?
+        .read_exact(&mut buf)
+        .ok()?;
+    if &buf[..4] != b"\x7fELF" {
+        return None;
+    }
+    match u16::from_le_bytes([buf[18], buf[19]]) {
+        3 => Some("x86"),
+        62 => Some("x64"),
+        183 => Some("ARM64"),
+        40 => Some("ARM"),
+        _ => None,
+    }
+}
+
+fn read_proc(
+    pid: u32,
+    desktop: &HashMap<String, DesktopEntry>,
+    cache: &mut DescriptorCache,
+    round: u32,
+) -> Option<RawProc> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
     let open = stat.find('(')?;
     let close = stat.rfind(')')?;
@@ -244,28 +235,53 @@ fn read_proc(pid: u32, desktop: &HashMap<String, DesktopEntry>) -> Option<RawPro
     let ppid = parse(1) as u32;
     let utime = parse(11);
     let stime = parse(12);
-    let nice = parse(16) as i32;
+    let nice = t[16].parse().unwrap_or_default();
     let threads = parse(17) as u32;
     let starttime = parse(19);
-    let page_size = 4096u64;
+    let page_size = rustix::param::page_size() as u64;
     let rss = parse(21) * page_size;
 
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).unwrap_or_default();
     let mut uid = 0u32;
     let mut status_threads = 0u32;
+    let mut anonymous = None;
     let mut status_rss = 0u64;
     for line in status.lines() {
         if let Some((k, v)) = line.split_once(':') {
             match k {
-                "Uid" => uid = v.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0),
+                "Uid" => {
+                    uid = v
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0)
+                }
                 "Threads" => status_threads = v.trim().parse().unwrap_or(0),
-                "VmRSS" => status_rss = v.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0) * 1024,
+                "RssAnon" => {
+                    anonymous = v
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .map(|n| n * 1024)
+                }
+                "VmRSS" => {
+                    status_rss = v
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(0)
+                        * 1024
+                }
                 _ => {}
             }
         }
     }
     let rss = if status_rss > 0 { status_rss } else { rss };
-    let threads = if status_threads > 0 { status_threads } else { threads.max(1) };
+    let threads = if status_threads > 0 {
+        status_threads
+    } else {
+        threads.max(1)
+    };
 
     let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
         .map(|p| p.to_string_lossy().to_string())
@@ -287,7 +303,12 @@ fn read_proc(pid: u32, desktop: &HashMap<String, DesktopEntry>) -> Option<RawPro
         exe_name = cmdline
             .split_whitespace()
             .next()
-            .map(|s| std::path::Path::new(s).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| s.to_string()))
+            .map(|s| {
+                std::path::Path::new(s)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| s.to_string())
+            })
             .unwrap_or_else(|| comm.clone());
     }
     if desktop.contains_key(&comm) && !desktop.contains_key(&exe_name) {
@@ -308,32 +329,34 @@ fn read_proc(pid: u32, desktop: &HashMap<String, DesktopEntry>) -> Option<RawPro
             }
         }
     }
-    let mut pss = 0u64;
-    if let Ok(rollup) = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")) {
-        for line in rollup.lines() {
-            if let Some(rest) = line.strip_prefix("Pss:") {
-                pss = rest
-                    .split_whitespace()
-                    .next()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .unwrap_or(0)
-                    * 1024;
-                break;
-            }
+    // RssAnon is a cheap resident-memory estimate. Reading smaps_rollup
+    // walks every page table and stalls sampling on large applications.
+    let resident_anon = anonymous.unwrap_or(rss);
+    if cache.start != starttime || cache.exe != exe || (pid.wrapping_add(round)) % 8 == 0 {
+        if cache.start != starttime || cache.exe != exe {
+            cache.arch = elf_arch(pid).unwrap_or("—").into();
         }
-    }
-    let handles = std::fs::read_dir(format!("/proc/{pid}/fd"))
-        .map(|d| d.count() as u32)
-        .unwrap_or(0);
-    let environ_gui = std::fs::read(format!("/proc/{pid}/environ"))
-        .map(|bytes| {
+        cache.start = starttime;
+        cache.exe.clone_from(&exe);
+        cache.scan(pid);
+        cache.gui = std::fs::read(format!("/proc/{pid}/environ")).is_ok_and(|bytes| {
             bytes
-                .windows(6)
-                .any(|w| w == b"DISPLAY" || w == b"WAYLAND")
-                || bytes.windows(15).any(|w| w == b"XDG_CURRENT_DES")
-        })
-        .unwrap_or(false);
+                .split(|&b| b == 0)
+                .any(|s| s.starts_with(b"DISPLAY=") || s.starts_with(b"WAYLAND_DISPLAY="))
+        });
+    }
+    let environ_gui = cache.gui;
+    let handles = std::fs::metadata(format!("/proc/{pid}/fd"))
+        .ok()
+        .map(|m| m.len() as u32)
+        .filter(|n| *n > 0)
+        .unwrap_or(cache.count);
+    let engines = cache.engines();
     Some(RawProc {
+        batch: parse(38) == 3,
+        arch: cache.arch.clone(),
+        sid: parse(3) as u32,
+        engines,
         pid,
         ppid,
         uid,
@@ -348,7 +371,7 @@ fn read_proc(pid: u32, desktop: &HashMap<String, DesktopEntry>) -> Option<RawPro
         threads,
         nice,
         rss,
-        pss,
+        resident_anon,
         read_bytes,
         write_bytes,
         handles,
@@ -356,52 +379,93 @@ fn read_proc(pid: u32, desktop: &HashMap<String, DesktopEntry>) -> Option<RawPro
     })
 }
 
-fn active_tcp_inodes() -> HashSet<u64> {
-    let mut out = HashSet::new();
-    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(text) = std::fs::read_to_string(path) else { continue };
-        for line in text.lines().skip(1) {
-            let t: Vec<&str> = line.split_whitespace().collect();
-            if t.len() > 9 && t[3] == "0A" {
-                if let Ok(ino) = t[9].parse::<u64>() {
-                    out.insert(ino);
-                }
-            }
+// ss -O prints one line per socket. Use kernel TCP counters, never
+// distribute unrelated interface traffic among listening processes.
+type Counters = HashMap<(u32, u64), (u64, u64)>;
+
+fn parse_tcp(text: &str) -> Counters {
+    let mut out = Counters::new();
+    for line in text.lines() {
+        let Some(pid) = line
+            .rsplit_once("pid=")
+            .and_then(|(_, v)| v.split(',').next()?.parse().ok())
+        else {
+            continue;
+        };
+        let number = |name: &str| {
+            line.split_whitespace()
+                .find_map(|s| s.strip_prefix(name)?.parse::<u64>().ok())
+        };
+        if let Some(ino) = number("ino:").filter(|i| *i != 0) {
+            out.insert(
+                (pid, ino),
+                (
+                    number("bytes_received:").unwrap_or(0),
+                    number("bytes_sent:").unwrap_or(0),
+                ),
+            );
         }
     }
     out
 }
 
-fn read_fdinfo_gpu() -> HashMap<u32, f64> {
-    let mut out = HashMap::new();
-    let Ok(pids) = std::fs::read_dir("/proc") else { return out };
-    for e in pids.flatten() {
-        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
-        let Ok(fds) = std::fs::read_dir(e.path().join("fdinfo")) else { continue };
-        let mut max_active = 0u64;
-        let mut total = 0u64;
-        let mut found = false;
-        for fd in fds.flatten() {
-            let Ok(text) = std::fs::read_to_string(fd.path()) else { continue };
-            if !text.contains("drm-driver") {
-                continue;
-            }
-            found = true;
-            for line in text.lines() {
-                if let Some((k, v)) = line.split_once(':') {
-                    if k.trim().starts_with("drm-active-") {
-                        max_active = max_active.max(v.trim().parse::<u64>().unwrap_or(0));
-                    } else if k.trim().starts_with("drm-total-") {
-                        total = total.max(v.trim().parse::<u64>().unwrap_or(0));
-                    }
+fn tcp_rates(prev: &mut Counters, dt: f64) -> HashMap<u32, (f64, f64)> {
+    let mut rates = HashMap::new();
+    let cur = std::process::Command::new("ss")
+        .arg("-HtinpeO")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| parse_tcp(&String::from_utf8_lossy(&o.stdout)))
+        .unwrap_or_default();
+    for (key, &(rx, tx)) in &cur {
+        if let Some(&(a, b)) = prev.get(key) {
+            let entry = rates.entry(key.0).or_insert((0.0, 0.0));
+            entry.0 += rx.saturating_sub(a) as f64 / dt;
+            entry.1 += tx.saturating_sub(b) as f64 / dt;
+        }
+    }
+    *prev = cur;
+    rates
+}
+
+#[derive(Default)]
+struct DescriptorCache {
+    start: u64,
+    exe: String,
+    gui: bool,
+    arch: String,
+    count: u32,
+    drm: Vec<std::path::PathBuf>,
+}
+
+impl DescriptorCache {
+    // Stagger descriptor discovery. Only DRM counters need per-tick reads.
+    fn scan(&mut self, pid: u32) {
+        self.drm.clear();
+        self.count = 0;
+        if let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) {
+            for fd in fds.flatten() {
+                self.count += 1;
+                if std::fs::read_link(fd.path()).is_ok_and(|p| p.starts_with("/dev/dri")) {
+                    self.drm.push(
+                        std::path::PathBuf::from(format!("/proc/{pid}/fdinfo"))
+                            .join(fd.file_name()),
+                    );
                 }
             }
         }
-        if found && total > 0 {
-            out.insert(pid, (max_active as f64 / total as f64 * 100.0).clamp(0.0, 100.0));
-        }
     }
-    out
+
+    fn engines(&self) -> DrmCounters {
+        let mut counters = DrmCounters::default();
+        for path in &self.drm {
+            if let Ok(text) = std::fs::read_to_string(path) {
+                counters.read(&text);
+            }
+        }
+        counters
+    }
 }
 
 fn load_users() -> HashMap<u32, String> {
@@ -444,13 +508,17 @@ fn desktop_dirs() -> Vec<std::path::PathBuf> {
 pub fn load_desktop_entries() -> HashMap<String, DesktopEntry> {
     let mut out = HashMap::new();
     for dir in desktop_dirs() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
         for e in entries.flatten() {
             let path = e.path();
             if path.extension().and_then(|s| s.to_str()) != Some("desktop") {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             let mut section = String::new();
             let mut name = String::new();
             let mut exec = String::new();
@@ -472,7 +540,9 @@ pub fn load_desktop_entries() -> HashMap<String, DesktopEntry> {
                 if section != "Desktop Entry" {
                     continue;
                 }
-                let Some((k, v)) = l.split_once('=') else { continue };
+                let Some((k, v)) = l.split_once('=') else {
+                    continue;
+                };
                 match k {
                     "Name" => name = v.to_string(),
                     "Exec" => exec = v.to_string(),
@@ -548,20 +618,79 @@ fn pretty_name(exe_name: &str, comm: &str) -> String {
 }
 
 const SYSTEM_EXE: &[&str] = &[
-    "systemd", "systemd-journald", "systemd-logind", "systemd-udevd", "systemd-resolved",
-    "systemd-networkd", "systemd-timesyncd", "dbus-daemon", "dbus-broker", "pipewire",
-    "pipewire-pulse", "wireplumber", "polkitd", "rtkit-daemon", "accounts-daemon",
-    "udisksd", "upowerd", "cron", "crond", "atd", "sshd", "login", "gdm", "sddm",
-    "labwc", "mosaic-shell", "mosaic-services", "Xwayland", "Xorg", "gnome-shell",
-    "plasmashell", "sway", "hyprland", "kwin_wayland", "xdg-desktop-portal",
-    "xdg-desktop-portal-gtk", "xdg-desktop-portal-wlr", "gvfsd", "tracker-miner",
-    "fwupd", "bottom", "top", "init", "kworker", "ksoftirqd", "migration", "rcu",
-    "irq", "watchdog", "cgroup", "kcompactd", "kswapd", "jbd2", "nix-daemon",
-    "containerd", "dockerd", "NetworkManager", "wpa_supplicant", "iwd", "avahi-daemon",
-    "cupsd", "nscd", "haveged", "thermald", "tuned", "irqbalance",
+    "systemd",
+    "systemd-journald",
+    "systemd-logind",
+    "systemd-udevd",
+    "systemd-resolved",
+    "systemd-networkd",
+    "systemd-timesyncd",
+    "dbus-daemon",
+    "dbus-broker",
+    "pipewire",
+    "pipewire-pulse",
+    "wireplumber",
+    "polkitd",
+    "rtkit-daemon",
+    "accounts-daemon",
+    "udisksd",
+    "upowerd",
+    "cron",
+    "crond",
+    "atd",
+    "sshd",
+    "login",
+    "gdm",
+    "sddm",
+    "labwc",
+    "mosaic-shell",
+    "mosaic-services",
+    "Xwayland",
+    "Xorg",
+    "gnome-shell",
+    "plasmashell",
+    "sway",
+    "hyprland",
+    "kwin_wayland",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gtk",
+    "xdg-desktop-portal-wlr",
+    "gvfsd",
+    "tracker-miner",
+    "fwupd",
+    "bottom",
+    "top",
+    "init",
+    "kworker",
+    "ksoftirqd",
+    "migration",
+    "rcu",
+    "irq",
+    "watchdog",
+    "cgroup",
+    "kcompactd",
+    "kswapd",
+    "jbd2",
+    "nix-daemon",
+    "containerd",
+    "dockerd",
+    "NetworkManager",
+    "wpa_supplicant",
+    "iwd",
+    "avahi-daemon",
+    "cupsd",
+    "nscd",
+    "haveged",
+    "thermald",
+    "tuned",
+    "irqbalance",
 ];
 
-fn classify(p: &RawProc, all: &BTreeMap<u32, RawProc>, desktop: &HashMap<String, DesktopEntry>) -> Category {
+fn classify(
+    p: &RawProc,
+    all: &BTreeMap<u32, RawProc>,
+    desktop: &HashMap<String, DesktopEntry>,
+) -> Category {
     if p.uid == 0 || p.ppid == 0 || p.state == 'Z' {
         return Category::Windows;
     }
@@ -578,7 +707,11 @@ fn classify(p: &RawProc, all: &BTreeMap<u32, RawProc>, desktop: &HashMap<String,
     }
     if p.environ_gui {
         // GUI session helpers vs real applications
-        if base.contains("portal") || base.contains("gvfs") || base.contains("dbus") || base.contains("at-spi") {
+        if base.contains("portal")
+            || base.contains("gvfs")
+            || base.contains("dbus")
+            || base.contains("at-spi")
+        {
             return Category::Background;
         }
         return Category::App;
@@ -587,16 +720,16 @@ fn classify(p: &RawProc, all: &BTreeMap<u32, RawProc>, desktop: &HashMap<String,
     Category::Background
 }
 
-pub fn build_groups(
-    processes: &[ProcessSample],
-    expanded: &HashSet<String>,
-) -> (Vec<GroupRow>, BTreeMap<Category, usize>, BTreeMap<Category, usize>) {
-    let by_pid: HashMap<u32, usize> = processes.iter().enumerate().map(|(i, p)| (p.pid, i)).collect();
+pub fn build_groups(processes: &[ProcessSample]) -> Vec<GroupRow> {
+    let by_pid: HashMap<u32, usize> = processes
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.pid, i))
+        .collect();
     let mut all: Vec<GroupRow> = Vec::new();
     let mut app_groups: BTreeMap<u32, GroupRow> = BTreeMap::new();
     // Background and Windows processes are grouped by executable name.
-    let mut other_groups: BTreeMap<(u8, String), GroupRow> = BTreeMap::new();
-    let mut sums = BTreeMap::<Category, usize>::new();
+    let mut other_groups: BTreeMap<(u8, u32, String), GroupRow> = BTreeMap::new();
 
     let cat_ord = |c: Category| match c {
         Category::App => 0u8,
@@ -605,7 +738,6 @@ pub fn build_groups(
     };
 
     for (idx, p) in processes.iter().enumerate() {
-        *sums.entry(p.category).or_default() += 1;
         if p.category == Category::App {
             // Walk up to the topmost App ancestor.
             let mut root_idx = idx;
@@ -613,8 +745,13 @@ pub fn build_groups(
             let mut cur = p.ppid;
             while hops < 24 && cur > 1 {
                 if let Some(&parent_pos) = by_pid.get(&cur) {
-                    if processes[parent_pos].category == Category::App {
+                    if processes[parent_pos].category == Category::App
+                        && processes[parent_pos].uid == p.uid
+                        && processes[parent_pos].exe == p.exe
+                    {
                         root_idx = parent_pos;
+                    } else {
+                        break;
                     }
                     cur = processes[parent_pos].ppid;
                 } else {
@@ -623,15 +760,14 @@ pub fn build_groups(
                 hops += 1;
             }
             let root = &processes[root_idx];
-            let key = format!("app:{}:{}", root.pid, root.name);
-            let is_expanded = expanded.contains(&key);
+            let key = format!("app:{}:{}:{}", root.pid, root.start_time, root.name);
             let group = app_groups.entry(root.pid).or_insert_with(|| GroupRow {
                 key: key.clone(),
                 category: Category::App,
                 label: root.name.clone(),
                 count: 0,
                 children: Vec::new(),
-                expanded: is_expanded,
+                expanded: false,
                 cpu: 0.0,
                 mem: 0,
                 disk: 0.0,
@@ -645,72 +781,82 @@ pub fn build_groups(
             group.count += 1;
             group.children.push(idx);
             group.cpu += p.cpu;
-            group.mem += p.mem_private.max(p.mem_rss / 2);
+            group.mem += p.mem_private;
             group.disk += p.disk_total();
             group.net += p.net_total();
-            group.gpu += p.gpu;
             group.efficiency |= p.efficiency;
             if idx == root_idx {
                 group.representative = idx;
                 group.label = root.name.clone();
             }
         } else {
-            let label = if p.name.is_empty() { p.comm.clone() } else { p.name.clone() };
-            let key = format!("{}:{}", cat_ord(p.category), label);
-            let is_expanded = expanded.contains(&key);
-            let group = other_groups.entry((cat_ord(p.category), label.clone())).or_insert_with(|| GroupRow {
-                key: key.clone(),
-                category: p.category,
-                label: label.clone(),
-                count: 0,
-                children: Vec::new(),
-                expanded: is_expanded,
-                cpu: 0.0,
-                mem: 0,
-                disk: 0.0,
-                net: 0.0,
-                gpu: 0.0,
-                efficiency: false,
-                pid: p.pid,
-                uid: p.uid,
-                representative: idx,
-            });
+            let label = if p.name.is_empty() {
+                p.comm.clone()
+            } else {
+                p.name.clone()
+            };
+            let key = format!("{}:{}:{}", cat_ord(p.category), p.uid, label);
+            let group = other_groups
+                .entry((cat_ord(p.category), p.uid, label.clone()))
+                .or_insert_with(|| GroupRow {
+                    key: key.clone(),
+                    category: p.category,
+                    label: label.clone(),
+                    count: 0,
+                    children: Vec::new(),
+                    expanded: false,
+                    cpu: 0.0,
+                    mem: 0,
+                    disk: 0.0,
+                    net: 0.0,
+                    gpu: 0.0,
+                    efficiency: false,
+                    pid: p.pid,
+                    uid: p.uid,
+                    representative: idx,
+                });
             group.count += 1;
             group.children.push(idx);
             group.cpu += p.cpu;
-            group.mem += p.mem_private.max(p.mem_rss / 2);
+            group.mem += p.mem_private;
             group.disk += p.disk_total();
             group.net += p.net_total();
-            group.gpu += p.gpu;
             group.efficiency |= p.efficiency;
         }
     }
     all.extend(app_groups.into_values());
     all.extend(other_groups.into_values());
-    all.sort_by(|a, b| {
-        cat_ord(a.category)
-            .cmp(&cat_ord(b.category))
-            .then_with(|| a.label.to_lowercase().cmp(&b.label.to_lowercase()))
-    });
-    let mut counts = BTreeMap::<Category, usize>::new();
-    for g in &all {
-        *counts.entry(g.category).or_default() += 1;
+    for group in &mut all {
+        group.gpu = if group.children.len() == 1 {
+            processes[group.representative].gpu.peak()
+        } else {
+            GpuUsage::combine(group.children.iter().map(|&i| &processes[i])).peak()
+        };
     }
-    (all, counts, sums)
+    all.sort_by_cached_key(|g| (cat_ord(g.category), g.label.to_lowercase()));
+    all
 }
 
-pub fn group_summary(section: Category, processes: &[ProcessSample]) -> (f64, u64, f64, f64, f64) {
-    let mut cpu = 0.0;
-    let mut mem = 0;
-    let mut disk = 0.0;
-    let mut net = 0.0;
-    let mut gpu = 0.0;
-    for p in processes.iter().filter(|p| p.category == section) {
-        cpu += p.cpu;
-        mem += p.mem_private.max(p.mem_rss / 2);
-        disk += p.disk_total();
-        net += p.net_total();
-        gpu += p.gpu;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tcp_uses_socket_owner_and_byte_counters() {
+        let sockets = parse_tcp(
+            "ESTAB users:((app,pid=42,fd=8)) ino:711 bytes_sent:20 bytes_received:390\nESTAB ino:13 bytes_received:600",
+        );
+        assert_eq!(sockets.len(), 1);
+        assert_eq!(sockets[&(42, 711)], (390, 20));
     }
-    (cpu, mem, disk, net, gpu)
+    #[test]
+    fn concurrent_engines_are_not_added() {
+        let mut usage = GpuUsage::default();
+        usage.add("A", "render", 40.0);
+        usage.add("A", "render", 25.0);
+        usage.add("A", "video", 60.0);
+        usage.add("B", "render", 42.0);
+        assert_eq!(usage.peak(), 65.0);
+        usage.add("A", "render", 55.0);
+        assert_eq!(usage.peak(), 100.0);
+    }
 }

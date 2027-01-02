@@ -1,9 +1,7 @@
 //! Performance page: hardware rail with sparklines and detailed live graphs.
 
 use crate::i18n::tr;
-use crate::model::{
-    format_bps, format_bytes, format_bytes_short, format_duration, format_pct,
-};
+use crate::model::{format_bps, format_bytes, format_bytes_short, format_duration, format_pct};
 use crate::pages::{PerfSelection, Shared};
 use crate::theme::Palette;
 use crate::widgets::graph::Graph;
@@ -195,7 +193,9 @@ impl PerformancePage {
 
     fn rebuild_rail(&self) {
         let st = self.state.borrow();
-        let Some(snap) = st.snapshot.as_ref() else { return };
+        let Some(snap) = st.snapshot.as_ref() else {
+            return;
+        };
         let sys = &snap.sys;
         let mut items: Vec<(PerfSelection, String)> = Vec::new();
         items.push((PerfSelection::Cpu, tr("cpu").into()));
@@ -209,7 +209,11 @@ impl PerformancePage {
             items.push((PerfSelection::Disk(i), label));
         }
         for (i, n) in sys.nets.iter().enumerate() {
-            let label = if n.kind.is_empty() { n.name.clone() } else { n.kind.clone() };
+            let label = if n.kind.is_empty() {
+                n.name.clone()
+            } else {
+                n.kind.clone()
+            };
             items.push((PerfSelection::Net(i), label));
         }
         for (i, _g) in sys.gpus.iter().enumerate() {
@@ -261,7 +265,13 @@ impl PerformancePage {
                 }
             });
             self.rail.append(&btn);
-            built.push(RailItem { id, button: btn, spark, title: lab, subs: [sub1, sub2] });
+            built.push(RailItem {
+                id,
+                button: btn,
+                spark,
+                title: lab,
+                subs: [sub1, sub2],
+            });
         }
         self.suppress.set(true);
         for item in &built {
@@ -272,11 +282,22 @@ impl PerformancePage {
     }
 
     pub fn update(&self) {
-        let (sel, show_logical, sys) = {
+        let (mut sel, show_logical, sys) = {
             let st = self.state.borrow();
-            let Some(snap) = st.snapshot.as_ref() else { return };
+            let Some(snap) = st.snapshot.as_ref() else {
+                return;
+            };
             (st.perf, st.show_logical, snap.sys.clone())
         };
+        if match sel {
+            PerfSelection::Net(i) => i >= sys.nets.len(),
+            PerfSelection::Gpu(i) => i >= sys.gpus.len(),
+            PerfSelection::Disk(i) => i >= sys.disks.len(),
+            _ => false,
+        } {
+            sel = PerfSelection::Cpu;
+            self.state.borrow_mut().perf = sel;
+        }
         let rail_len = self.rail_items.borrow().len();
         let expected = 2 + sys.disks.len() + sys.nets.len() + sys.gpus.len();
         if rail_len != expected {
@@ -295,7 +316,7 @@ impl PerformancePage {
                     format!(
                         "{} {:.2} {}",
                         format_pct(sys.cpu.total_pct),
-                        sys.cpu.base_mhz as f64 / 1000.0,
+                        sys.cpu.current_mhz as f64 / 1000.0,
                         "GHz"
                     ),
                     String::new(),
@@ -346,21 +367,13 @@ impl PerformancePage {
                     })
                     .unwrap_or_else(|| (vec![], COL_GPU, String::new(), String::new())),
             };
-            item.spark.set_colors(vec![color.to_string()]);
-            item.spark.set_series(series, Some(100.0));
             if matches!(item.id, PerfSelection::Net(_)) {
-                item.spark.set_series(
-                    match item.id {
-                        PerfSelection::Net(i) => sys
-                            .nets
-                            .get(i)
-                            .map(|n| vec![n.rx_hist.clone(), n.tx_hist.clone()])
-                            .unwrap_or_default(),
-                        _ => vec![],
-                    },
-                    None,
-                );
-                item.spark.set_colors(vec![COL_NET_RX.to_string(), COL_NET_TX.to_string()]);
+                item.spark.set_series(series, None);
+                item.spark
+                    .set_colors(vec![COL_NET_RX.to_string(), COL_NET_TX.to_string()]);
+            } else {
+                item.spark.set_colors(vec![color.to_string()]);
+                item.spark.set_series(series, Some(100.0));
             }
             item.subs[0].set_label(&sub1);
             item.subs[1].set_label(&sub2);
@@ -390,7 +403,7 @@ impl PerformancePage {
                     (tr("utilization").into(), format_pct(sys.cpu.total_pct)),
                     (
                         tr("speed").into(),
-                        format!("{:.2} GHz", sys.cpu.base_mhz as f64 / 1000.0),
+                        format!("{:.2} GHz", sys.cpu.current_mhz as f64 / 1000.0),
                     ),
                     (tr("processes").into(), sys.processes.to_string()),
                     (tr("threads").into(), sys.threads.to_string()),
@@ -404,7 +417,10 @@ impl PerformancePage {
                     ),
                     (tr("sockets").into(), sys.cpu.sockets.to_string()),
                     (tr("virtual_processors").into(), sys.cpu.logical.to_string()),
-                    (tr("virtual_machine").into(), virtualization_yes(&sys.cpu.virtualization)),
+                    (
+                        tr("virtual_machine").into(),
+                        virtualization_yes(&sys.cpu.virtualization),
+                    ),
                     (tr("l1_cache").into(), tr("not_available").into()),
                 ];
             }
@@ -468,13 +484,24 @@ impl PerformancePage {
                     inline = vec![
                         (tr("model").into(), d.model.clone()),
                         (tr("type").into(), d.kind.clone()),
-                        (tr("mount").into(), if d.mount.is_empty() { "—".into() } else { d.mount.clone() }),
+                        (
+                            tr("mount").into(),
+                            if d.mount.is_empty() {
+                                "—".into()
+                            } else {
+                                d.mount.clone()
+                            },
+                        ),
                     ];
                 }
             }
             PerfSelection::Net(i) => {
                 if let Some(n) = sys.nets.get(i) {
-                    heading = if n.kind.is_empty() { n.name.clone() } else { n.kind.clone() };
+                    heading = if n.kind.is_empty() {
+                        n.name.clone()
+                    } else {
+                        n.kind.clone()
+                    };
                     model = n.name.clone();
                     caption = tr("throughput").into();
                     series.push(n.rx_hist.clone());
@@ -491,10 +518,38 @@ impl PerformancePage {
                     ];
                     inline = vec![
                         (tr("name").into(), n.name.clone()),
-                        (tr("ssid").into(), if n.ssid.is_empty() { "—".into() } else { n.ssid.clone() }),
-                        (tr("ipv4").into(), if n.ipv4.is_empty() { "—".into() } else { n.ipv4.clone() }),
-                        (tr("ipv6").into(), if n.ipv6.is_empty() { "—".into() } else { n.ipv6.clone() }),
-                        (tr("link_speed").into(), format!("{} {}", n.link_mbps, tr("mbps"))),
+                        (
+                            tr("ssid").into(),
+                            if n.ssid.is_empty() {
+                                "—".into()
+                            } else {
+                                n.ssid.clone()
+                            },
+                        ),
+                        (
+                            tr("ipv4").into(),
+                            if n.ipv4.is_empty() {
+                                "—".into()
+                            } else {
+                                n.ipv4.clone()
+                            },
+                        ),
+                        (
+                            tr("ipv6").into(),
+                            if n.ipv6.is_empty() {
+                                "—".into()
+                            } else {
+                                n.ipv6.clone()
+                            },
+                        ),
+                        (
+                            tr("link_speed").into(),
+                            if n.link_mbps == 0 {
+                                tr("n_a").into()
+                            } else {
+                                format!("{} {}", n.link_mbps, tr("mbps"))
+                            },
+                        ),
                         (tr("bytes_sent").into(), format_bytes(n.bytes_tx)),
                         (tr("bytes_received").into(), format_bytes(n.bytes_rx)),
                     ];
@@ -510,18 +565,36 @@ impl PerformancePage {
                         (tr("utilization").into(), format_pct(g.util_pct)),
                         (
                             tr("dedicated_gpu_memory").into(),
-                            format!(
-                                "{} / {}",
-                                format_bytes_short(g.vram_used),
-                                format_bytes_short(g.vram_total)
-                            ),
+                            if g.vram_total == 0 {
+                                tr("n_a").into()
+                            } else {
+                                format!(
+                                    "{} / {}",
+                                    format_bytes_short(g.vram_used),
+                                    format_bytes_short(g.vram_total)
+                                )
+                            },
                         ),
-                        (tr("driver_version").into(), if g.driver.is_empty() { "—".into() } else { g.driver.clone() }),
+                        (
+                            tr("driver_version").into(),
+                            if g.driver.is_empty() {
+                                "—".into()
+                            } else {
+                                g.driver.clone()
+                            },
+                        ),
                         (tr("type").into(), g.vendor.clone()),
                     ];
                     inline = vec![
                         (tr("name").into(), g.name.clone()),
-                        (tr("driver_version").into(), if g.driver.is_empty() { "—".into() } else { g.driver.clone() }),
+                        (
+                            tr("driver_version").into(),
+                            if g.driver.is_empty() {
+                                "—".into()
+                            } else {
+                                g.driver.clone()
+                            },
+                        ),
                     ];
                 }
             }
@@ -536,7 +609,8 @@ impl PerformancePage {
         self.big_graph.set_palette(&palette);
         self.big_graph.set_colors(colors);
         self.big_graph.set_series(series, ymax);
-        let logical_mode = matches!(sel, PerfSelection::Cpu) && show_logical && !sys.cpu.history.is_empty();
+        let logical_mode =
+            matches!(sel, PerfSelection::Cpu) && show_logical && !sys.cpu.history.is_empty();
         if logical_mode {
             self.graph_stack.set_visible_child_name("logical");
             let n = sys.cpu.history.back().map(|r| r.len()).unwrap_or(0);
@@ -545,6 +619,53 @@ impl PerformancePage {
             self.graph_stack.set_visible_child_name("big");
         }
 
+        // Preserve the existing label widgets across samples of the same view.
+        let reusable = |container: &gtk::Widget, pairs: &[(String, String)]| {
+            let mut child = container.first_child();
+            for (key, value) in pairs {
+                let Some(row) = child else {
+                    return false;
+                };
+                let Some(k) = row.first_child().and_downcast::<gtk::Label>() else {
+                    return false;
+                };
+                let Some(v) = row.last_child().and_downcast::<gtk::Label>() else {
+                    return false;
+                };
+                if k.label().as_str() != key {
+                    return false;
+                }
+                if v.label().as_str() != value {
+                    v.set_label(value);
+                }
+                child = row.next_sibling();
+            }
+            child.is_none()
+        };
+        let same_grid = left.iter().enumerate().all(|(i, (key, _))| {
+            self.left_stats
+                .child_at((i % 3) as i32, (i / 3) as i32)
+                .and_then(|w| w.first_child())
+                .and_downcast::<gtk::Label>()
+                .is_some_and(|l| l.label().as_str() == key)
+        }) && self
+            .left_stats
+            .child_at((left.len() % 3) as i32, (left.len() / 3) as i32)
+            .is_none();
+        if same_grid && reusable(self.inline_box.upcast_ref(), &inline) {
+            for (i, (_, value)) in left.iter().enumerate() {
+                if let Some(v) = self
+                    .left_stats
+                    .child_at((i % 3) as i32, (i / 3) as i32)
+                    .and_then(|w| w.last_child())
+                    .and_downcast::<gtk::Label>()
+                    && v.label().as_str() != value
+                {
+                    v.set_label(value);
+                }
+            }
+            return;
+        }
         while let Some(c) = self.legend.first_child() {
             self.legend.remove(&c);
         }
@@ -584,7 +705,8 @@ impl PerformancePage {
             val.set_ellipsize(gtk::pango::EllipsizeMode::End);
             cell.append(&key);
             cell.append(&val);
-            self.left_stats.attach(&cell, (i % 3) as i32, (i / 3) as i32, 1, 1);
+            self.left_stats
+                .attach(&cell, (i % 3) as i32, (i / 3) as i32, 1, 1);
         }
 
         // Right inline list: small key/value lines.
@@ -640,7 +762,8 @@ impl PerformancePage {
                 g.widget.set_valign(gtk::Align::Start);
                 cell.append(&label);
                 cell.append(&g.widget);
-                self.logical_grid.attach(&cell, (i % cols) as i32, (i / cols) as i32, 1, 1);
+                self.logical_grid
+                    .attach(&cell, (i % cols) as i32, (i / cols) as i32, 1, 1);
                 self.logical_graphs.borrow_mut().push(g);
             }
         }
@@ -662,10 +785,18 @@ impl PerformancePage {
 fn mem_pair(mem: &crate::model::MemInfo) -> String {
     let gb = 1024.0 * 1024.0 * 1024.0;
     if mem.total as f64 >= gb {
-        format!("{:.1}/{:.1} GB", mem.used as f64 / gb, mem.total as f64 / gb)
+        format!(
+            "{:.1}/{:.1} GB",
+            mem.used as f64 / gb,
+            mem.total as f64 / gb
+        )
     } else {
         let mb = 1024.0 * 1024.0;
-        format!("{:.0}/{:.0} MB", mem.used as f64 / mb, mem.total as f64 / mb)
+        format!(
+            "{:.0}/{:.0} MB",
+            mem.used as f64 / mb,
+            mem.total as f64 / mb
+        )
     }
 }
 
@@ -695,7 +826,11 @@ fn hex_rgb(s: &str) -> (f64, f64, f64) {
         return (0.0, 0.4, 0.75);
     }
     let parse = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).unwrap_or(0);
-    (f64::from(parse(0)) / 255.0, f64::from(parse(2)) / 255.0, f64::from(parse(4)) / 255.0)
+    (
+        f64::from(parse(0)) / 255.0,
+        f64::from(parse(2)) / 255.0,
+        f64::from(parse(4)) / 255.0,
+    )
 }
 
 fn hsl_color(h: f64, s: f64, l: f64) -> String {

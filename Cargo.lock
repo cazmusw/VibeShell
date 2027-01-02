@@ -2048,10 +2048,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
 
 [[package]]
+name = "win11-settings"
+version = "0.4.10"
+dependencies = [
+ "gtk4",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "win11-task-manager"
 version = "0.4.10"
 dependencies = [
  "gtk4",
+ "rustix",
  "serde",
  "serde_json",
 ]

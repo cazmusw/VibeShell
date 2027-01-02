@@ -26,16 +26,12 @@ pub fn lang() -> Lang {
         1 => Lang::Ru,
         2 => Lang::En,
         _ => {
-            let env = std::env::var("LC_ALL")
-                .or_else(|_| std::env::var("LC_MESSAGES"))
-                .or_else(|_| std::env::var("LANG"))
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            if env.starts_with("ru") {
-                Lang::Ru
-            } else {
-                Lang::En
-            }
+            static SYSTEM: std::sync::OnceLock<Lang> = std::sync::OnceLock::new();
+            *SYSTEM.get_or_init(|| {
+                let env = ["LC_ALL","LC_MESSAGES","LANG"].into_iter()
+                    .find_map(|k|std::env::var(k).ok().filter(|v| !v.is_empty())).unwrap_or_default();
+                if env.to_ascii_lowercase().starts_with("ru") {Lang::Ru} else {Lang::En}
+            })
         }
     }
 }
@@ -72,6 +68,8 @@ pub fn tr(key: &'static str) -> &'static str {
 }
 
 const STRINGS: &[(&str, &str, &str)] = &[
+    ("as_admin", "От имени администратора", "As administrator"),
+    ("more", "Дополнительно", "More"),
     ("app_name", "Диспетчер задач", "Task Manager"),
     ("processes", "Процессы", "Processes"),
     ("performance", "Производительность", "Performance"),
@@ -268,7 +266,7 @@ const STRINGS: &[(&str, &str, &str)] = &[
     ("reset_settings", "Сбросить настройки", "Reset settings"),
     ("select_columns_hint", "Выберите столбцы, которые должны отображаться на странице «Подробности».", "Choose the columns to display on the Details page."),
     ("disconnect_confirm_title", "Отключить пользователя?", "Disconnect user?"),
-    ("disconnect_confirm_body", "Пользователь будет отключён от сеанса. Продолжить?", "The user will be disconnected from the session. Continue?"),
+    ("disconnect_confirm_body", "Сеанс пользователя будет заблокирован. Приложения останутся открыты. Продолжить?", "Lock this session and leave applications running?"),
     ("utilization_pct", "% загрузки", "% Utilization"),
     ("memory_utilization", "Использование памяти", "Memory utilization"),
     ("active_time_pct", "% активности", "% Active time"),

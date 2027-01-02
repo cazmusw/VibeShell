@@ -16,3 +16,4 @@ path = "src/main.rs"
 gtk = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+rustix = { workspace = true, features = ["process", "param"] }

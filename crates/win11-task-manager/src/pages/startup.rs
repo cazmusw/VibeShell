@@ -37,14 +37,15 @@ impl StartupPage {
         let win = window.clone();
         let tbl = table.clone();
         table.set_on_context(move |idx, x, y| {
-            let rows = tbl.rows();
-            let Some(row) = rows.get(idx).cloned() else { return };
+            let Some(row) = tbl.row(idx) else { return };
             if matches!(row.kind, RowKind::Section(_)) {
                 return;
             }
             let id = row.id.clone();
             let items = st.borrow().startup.clone();
-            let Some(item) = items.iter().find(|i| i.id == id) else { return };
+            let Some(item) = items.iter().find(|i| i.id == id) else {
+                return;
+            };
             let toggle_id = if item.enabled { "disable" } else { "enable" };
             let entries = vec![
                 MenuEntry::tr(toggle_id, "toggle"),
@@ -52,37 +53,33 @@ impl StartupPage {
                 MenuEntry::tr("open_file_location", "location"),
                 MenuEntry::tr("properties", "properties"),
             ];
-            let st = st.clone();
             let win = win.clone();
             let tbl = tbl.clone();
             let item = item.clone();
-            show_menu(&tbl.widget, x, y, entries, move |action| {
-                match action {
-                    "toggle" => {
-                        let next = !item.enabled;
-                        if let Err(e) = actions::set_startup_enabled(&item, next) {
-                            error_dialog(&win, &e);
-                        } else {
-                            if let Some(it) = st.borrow_mut().startup.iter_mut().find(|x| x.id == item.id) {
-                                it.enabled = next;
-                            }
-                            crate::app::refresh_now();
-                        }
-                    }
-                    "location" => {
-                        let dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-                        let _ = actions::open_file_location(&dir);
-                    }
-                    "properties" => show_item_properties(&win, &item),
-                    _ => {}
+            show_menu(&tbl.widget, x, y, entries, move |action| match action {
+                "toggle" => {
+                    toggle(&win, item.clone());
                 }
+                "location" => location(&win, item.clone()),
+                "properties" => show_item_properties(&win, &item),
+                _ => {}
             });
         });
-        Self { widget, table, state, window: window.clone() }
+        Self {
+            widget,
+            table,
+            state,
+            window: window.clone(),
+        }
     }
 
     pub fn refresh_items(&self) {
-        self.state.borrow_mut().startup = actions::startup_items();
+        let page = self.clone();
+        crate::app::background(actions::startup_items, move |items| {
+            page.state.borrow_mut().startup = items;
+            page.update();
+            crate::app::refresh_selection_ui();
+        });
     }
 
     pub fn selected_row(&self) -> Option<crate::model::TableRow> {
@@ -96,12 +93,10 @@ impl StartupPage {
     }
 
     pub fn toggle_selected(&self) -> Result<(), String> {
-        let Some(item) = self.selected_item() else { return Ok(()) };
-        let next = !item.enabled;
-        actions::set_startup_enabled(&item, next)?;
-        if let Some(it) = self.state.borrow_mut().startup.iter_mut().find(|x| x.id == item.id) {
-            it.enabled = next;
-        }
+        let Some(item) = self.selected_item() else {
+            return Ok(());
+        };
+        toggle(&self.window, item);
         Ok(())
     }
 
@@ -112,9 +107,8 @@ impl StartupPage {
     }
 
     pub fn open_location_selected(&self) {
-        let dir = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-        if let Err(e) = actions::open_file_location(&dir) {
-            error_dialog(&self.window, &e);
+        if let Some(item) = self.selected_item() {
+            location(&self.window, item);
         }
     }
 
@@ -130,7 +124,11 @@ impl StartupPage {
                 continue;
             }
             let mut r = TableRow::from_process(&blank_process(&item.name), 0, 0);
-            r.status = if item.enabled { tr("enabled").to_string() } else { tr("disabled").to_string() };
+            r.status = if item.enabled {
+                tr("enabled").to_string()
+            } else {
+                tr("disabled").to_string()
+            };
             r.id = item.id.clone();
             r.impact = item.impact;
             r.publisher = item.publisher.clone();
@@ -146,19 +144,41 @@ fn show_item_properties(win: &gtk::Window, item: &crate::model::StartupItem) {
     properties_dialog(
         win,
         &item.name,
-        vec![("general", vec![
-            (tr("name").to_string(), item.name.clone()),
-            (tr("publisher").to_string(), if item.publisher.is_empty() { "—".into() } else { item.publisher.clone() }),
-            (tr("status").to_string(), if item.enabled { tr("enabled").into() } else { tr("disabled").into() }),
-            (tr("startup_impact").to_string(), actions::impact_label(item.impact).into()),
-            (tr("startup_type").to_string(), item.kind.clone()),
-            (tr("command_line").to_string(), item.command.clone()),
-        ])],
+        vec![(
+            "general",
+            vec![
+                (tr("name").to_string(), item.name.clone()),
+                (
+                    tr("publisher").to_string(),
+                    if item.publisher.is_empty() {
+                        "—".into()
+                    } else {
+                        item.publisher.clone()
+                    },
+                ),
+                (
+                    tr("status").to_string(),
+                    if item.enabled {
+                        tr("enabled").into()
+                    } else {
+                        tr("disabled").into()
+                    },
+                ),
+                (
+                    tr("startup_impact").to_string(),
+                    actions::impact_label(item.impact).into(),
+                ),
+                (tr("startup_type").to_string(), item.kind.clone()),
+                (tr("command_line").to_string(), item.command.clone()),
+            ],
+        )],
     );
 }
 
 fn blank_process(name: &str) -> crate::model::ProcessSample {
     crate::model::ProcessSample {
+        arch: String::new(),
+        sid: 0,
         pid: 0,
         ppid: 0,
         uid: 0,
@@ -178,7 +198,7 @@ fn blank_process(name: &str) -> crate::model::ProcessSample {
         disk_write: 0.0,
         net_rx: 0.0,
         net_tx: 0.0,
-        gpu: 0.0,
+        gpu: Default::default(),
         threads: 0,
         handles: 0,
         nice: 0,
@@ -186,4 +206,29 @@ fn blank_process(name: &str) -> crate::model::ProcessSample {
         category: crate::model::Category::Background,
         efficiency: false,
     }
+}
+
+fn toggle(win: &gtk::Window, item: crate::model::StartupItem) {
+    let win = win.clone();
+    crate::app::background(
+        move || actions::set_startup_enabled(&item, !item.enabled),
+        move |res| {
+            if let Err(e) = res {
+                error_dialog(&win, &e);
+            }
+            crate::app::refresh_lists();
+        },
+    );
+}
+
+fn location(win: &gtk::Window, item: crate::model::StartupItem) {
+    let win = win.clone();
+    crate::app::background(
+        move || actions::startup_location(&item),
+        move |res| {
+            if let Err(e) = res {
+                error_dialog(&win, &e);
+            }
+        },
+    );
 }

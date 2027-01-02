@@ -47,14 +47,15 @@ impl UsersPage {
         let exp = expanded.clone();
         let tbl = table.clone();
         table.set_on_toggle(move |idx| {
-            let rows = tbl.rows();
-            let Some(row) = rows.get(idx) else { return };
+            let Some(row) = tbl.row(idx) else { return };
             if matches!(row.kind, RowKind::Group(_)) {
                 let uid = row.pid; // user uid stored in pid slot for user groups
                 let mut e = exp.borrow_mut();
                 if !e.remove(&uid) {
                     e.insert(uid);
                 }
+                drop(e);
+                crate::app::redraw();
             }
         });
 
@@ -62,8 +63,7 @@ impl UsersPage {
         let win = window.clone();
         let tbl = table.clone();
         table.set_on_context(move |idx, x, y| {
-            let rows = tbl.rows();
-            let Some(row) = rows.get(idx).cloned() else { return };
+            let Some(row) = tbl.row(idx) else { return };
             if matches!(row.kind, RowKind::Section(_)) {
                 return;
             }
@@ -87,74 +87,65 @@ impl UsersPage {
             let st = st.clone();
             let win = win.clone();
             let tbl = tbl.clone();
-            show_menu(&tbl.widget, x, y, entries, move |action| {
-                match action {
-                    "disconnect" | "switch" => {
-                        let body = format!("{} ({})", tr("disconnect_confirm_body"), uname);
-                        let w = win.clone();
-                        confirm_dialog_action(
-                            &win,
-                            tr("disconnect_confirm_title"),
-                            &body,
-                            tr("disconnect"),
-                            move || {
-                                error_dialog(&w, tr("not_available"));
-                            },
-                        );
-                    }
-                    "manage" => {
+            show_menu(&tbl.widget, x, y, entries, move |action| match action {
+                "disconnect" => disconnect(&win, uid, &uname),
+                "switch" => session_action(&win, uid, false),
+                "manage" => manage(&win, &row),
+                "end" => super::processes::confirm_end(&win, row.pid, row.start, false),
+                "properties" => {
+                    let snap = st.borrow().snapshot.clone();
+                    if let Some(p) = snap
+                        .as_ref()
+                        .and_then(|s| s.processes.iter().find(|p| p.pid == row.pid))
+                    {
                         properties_dialog(
                             &win,
-                            tr("manage_accounts"),
-                            vec![("general", vec![
-                                (tr("user").to_string(), uname.clone()),
-                                (tr("id").to_string(), uid.to_string()),
-                                (tr("session").to_string(), tr("console").to_string()),
-                                (tr("status").to_string(), tr("running").to_string()),
-                            ])],
-                        );
-                    }
-                    "end" => {
-                        let pid = row.pid;
-                        if let Err(e) = actions::end_process(pid) {
-                            error_dialog(&win, &e);
-                        }
-                    }
-                    "properties" => {
-                        let snap = st.borrow().snapshot.clone();
-                        if let Some(p) = snap.as_ref().and_then(|s| s.processes.iter().find(|p| p.pid == row.pid)) {
-                            properties_dialog(
-                                &win,
-                                &p.name,
-                                vec![
-                                    ("general", vec![
+                            &p.name,
+                            vec![
+                                (
+                                    "general",
+                                    vec![
                                         (tr("name").to_string(), p.name.clone()),
                                         (tr("description").to_string(), p.description.clone()),
                                         (tr("publisher").to_string(), p.publisher.clone()),
                                         (tr("path").to_string(), p.exe.clone()),
                                         (tr("pid").to_string(), p.pid.to_string()),
                                         (tr("user_name").to_string(), p.user.clone()),
-                                    ]),
-                                    ("details", vec![
+                                    ],
+                                ),
+                                (
+                                    "details",
+                                    vec![
                                         (tr("command_line").to_string(), p.cmdline.clone()),
-                                        (tr("cpu_time").to_string(), crate::model::format_cpu_time(p.cpu_time)),
+                                        (
+                                            tr("cpu_time").to_string(),
+                                            crate::model::format_cpu_time(p.cpu_time),
+                                        ),
                                         (tr("threads").to_string(), p.threads.to_string()),
                                         (tr("handles").to_string(), p.handles.to_string()),
-                                    ]),
-                                ],
-                            );
-                        }
+                                    ],
+                                ),
+                            ],
+                        );
                     }
-                    _ => {}
                 }
+                _ => {}
             });
         });
-        Self { widget, table, expanded, state, window: window.clone() }
+        Self {
+            widget,
+            table,
+            expanded,
+            state,
+            window: window.clone(),
+        }
     }
 
     pub fn update(&self) {
         let st = self.state.borrow();
-        let Some(snap) = st.snapshot.as_ref() else { return };
+        let Some(snap) = st.snapshot.as_ref() else {
+            return;
+        };
         let mut by_uid: BTreeMap<u32, UserItem> = BTreeMap::new();
         for (i, p) in snap.processes.iter().enumerate() {
             let e = by_uid.entry(p.uid).or_insert_with(|| UserItem {
@@ -167,7 +158,7 @@ impl UsersPage {
                 processes: Vec::new(),
             });
             e.cpu += p.cpu;
-            e.mem += p.mem_private.max(p.mem_rss / 2);
+            e.mem += p.mem_private;
             e.disk += p.disk_total();
             e.net += p.net_total();
             e.processes.push(i);
@@ -176,7 +167,9 @@ impl UsersPage {
         let uid = my_uid();
         by_uid.entry(uid).or_insert_with(|| UserItem {
             uid,
-            name: st.snapshot.as_ref()
+            name: st
+                .snapshot
+                .as_ref()
                 .and_then(|s| s.processes.iter().find(|p| p.uid == uid))
                 .map(|p| p.user.clone())
                 .unwrap_or_else(|| uid.to_string()),
@@ -194,7 +187,11 @@ impl UsersPage {
         let mut max_disk = 100.0f64;
         let mut max_net = 100.0f64;
         for (i, u) in by_uid.values().enumerate() {
-            if !filter.is_empty() && !u.name.to_lowercase().contains(&filter) {
+            let user_match = filter.is_empty() || u.name.to_lowercase().contains(&filter);
+            let matches = |p: &crate::model::ProcessSample| {
+                user_match || p.name.to_lowercase().contains(&filter) || p.pid.to_string() == filter
+            };
+            if !user_match && !u.processes.iter().any(|&i| matches(&snap.processes[i])) {
                 continue;
             }
             max_cpu = max_cpu.max(u.cpu);
@@ -203,6 +200,8 @@ impl UsersPage {
             max_net = max_net.max(u.net);
             let mut r = TableRow::from_process(
                 &crate::model::ProcessSample {
+                    arch: String::new(),
+                    sid: 0,
                     pid: u.uid,
                     ppid: 0,
                     uid: u.uid,
@@ -222,7 +221,7 @@ impl UsersPage {
                     disk_write: 0.0,
                     net_rx: 0.0,
                     net_tx: u.net,
-                    gpu: 0.0,
+                    gpu: Default::default(),
                     threads: 0,
                     handles: 0,
                     nice: 0,
@@ -234,17 +233,27 @@ impl UsersPage {
                 0,
             );
             r.kind = RowKind::Group(i);
+            r.id = format!("user:{}", u.uid);
             r.status = String::new();
-            r.session = tr("console").to_string();
+            r.gpu =
+                crate::model::GpuUsage::combine(u.processes.iter().map(|&i| &snap.processes[i]))
+                    .peak();
+            let session = std::fs::read_to_string(format!("/run/systemd/users/{}", u.uid))
+                .unwrap_or_default();
+            if let Some(id) = session.lines().find_map(|s| s.strip_prefix("DISPLAY=")) {
+                r.session = id.into();
+            }
+            if let Some(status) = session.lines().find_map(|s| s.strip_prefix("STATE=")) {
+                r.status = status.into();
+            }
             r.client = "—".to_string();
-            let is_expanded = expanded.contains(&u.uid);
+            let is_expanded = !user_match || expanded.contains(&u.uid);
             r.expanded = is_expanded;
             rows.push(r);
             if is_expanded {
                 for &pi in &u.processes {
                     let mut child = TableRow::from_process(&snap.processes[pi], pi, 1);
-                    if filter.is_empty() || child.label.to_lowercase().contains(&filter) {
-                        child.session = tr("console").to_string();
+                    if matches(&snap.processes[pi]) {
                         child.client = "—".to_string();
                         rows.push(child);
                     }
@@ -258,29 +267,24 @@ impl UsersPage {
                 cpu_total: snap.sys.cpu.total_pct,
                 mem_used: snap.sys.mem.used,
                 mem_total: snap.sys.mem.total,
-                disk_pct: snap.sys.disks.iter().map(|d| d.active_pct).fold(0.0, f64::max),
-                net_pct: (snap.sys.nets.iter().map(|n| n.rx_bps + n.tx_bps).sum::<f64>() * 8.0 / 1_000_000.0).min(100.0),
+                disk_pct: snap
+                    .sys
+                    .disks
+                    .iter()
+                    .map(|d| d.active_pct)
+                    .fold(0.0, f64::max),
+                net_pct: snap.sys.network_percent(),
             },
         );
     }
 
     pub fn disconnect_selected(&self) {
-        let Some(row) = self.table.selected_row() else { return };
+        let Some(row) = self.table.selected_row() else {
+            return;
+        };
         let is_user = matches!(row.kind, RowKind::Group(_));
         if is_user {
-            let body = format!("{} ({})", tr("disconnect_confirm_body"), row.label);
-            let win = self.window.clone();
-            confirm_dialog_action(
-                &self.window,
-                tr("disconnect_confirm_title"),
-                &body,
-                tr("disconnect"),
-                move || error_dialog(&win, tr("not_available")),
-            );
-        } else if row.pid > 1
-            && let Err(e) = actions::end_process(row.pid)
-        {
-            error_dialog(&self.window, &e);
+            disconnect(&self.window, row.pid, &row.label);
         }
     }
 
@@ -297,18 +301,53 @@ impl UsersPage {
     }
 
     pub fn manage_selected(&self) {
-        let Some(row) = self.table.selected_row() else { return };
+        let Some(row) = self.table.selected_row() else {
+            return;
+        };
         if matches!(row.kind, RowKind::Group(_)) {
-            properties_dialog(
-                &self.window,
-                tr("manage_accounts"),
-                vec![("general", vec![
-                    (tr("user").to_string(), row.label.clone()),
-                    (tr("id").to_string(), row.pid.to_string()),
-                    (tr("session").to_string(), tr("console").to_string()),
-                    (tr("status").to_string(), tr("running").to_string()),
-                ])],
-            );
+            manage(&self.window, &row);
         }
     }
+}
+
+fn manage(win: &gtk::Window, row: &TableRow) {
+    if actions::open_accounts().is_ok() {
+        return;
+    }
+    properties_dialog(
+        win,
+        tr("manage_accounts"),
+        vec![(
+            "general",
+            vec![
+                (tr("user").into(), row.label.clone()),
+                (tr("id").into(), row.pid.to_string()),
+                (tr("session").into(), row.session.clone()),
+                (tr("status").into(), row.status.clone()),
+            ],
+        )],
+    );
+}
+
+fn disconnect(win: &gtk::Window, uid: u32, name: &str) {
+    let w = win.clone();
+    confirm_dialog_action(
+        win,
+        tr("disconnect_confirm_title"),
+        &format!("{} ({name})", tr("disconnect_confirm_body")),
+        tr("disconnect"),
+        move || session_action(&w, uid, true),
+    );
+}
+
+fn session_action(win: &gtk::Window, uid: u32, lock: bool) {
+    let w = win.clone();
+    crate::app::background(
+        move || actions::session(uid, lock),
+        move |result| {
+            if let Err(e) = result {
+                error_dialog(&w, &e);
+            }
+        },
+    );
 }

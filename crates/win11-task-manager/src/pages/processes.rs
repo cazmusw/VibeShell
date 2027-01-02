@@ -2,9 +2,7 @@
 
 use crate::actions;
 use crate::i18n::tr;
-use crate::model::{
-    Category, ColumnId, ColumnSpec, RowKind, TableRow, format_bytes_short,
-};
+use crate::model::{Category, ColumnId, ColumnSpec, RowKind, TableRow, format_bytes_short};
 use crate::pages::{Shared, my_uid};
 use crate::widgets::dialogs::{
     MenuEntry, confirm_dialog, error_dialog, properties_dialog, show_menu,
@@ -58,8 +56,7 @@ impl ProcessesPage {
         let win = window.clone();
         let tbl = table.clone();
         table.set_on_context(move |idx, x, y| {
-            let rows = tbl.rows();
-            let Some(row) = rows.get(idx).cloned() else { return };
+            let Some(row) = tbl.row(idx) else { return };
             if matches!(row.kind, RowKind::Section(_)) {
                 return;
             }
@@ -96,10 +93,13 @@ impl ProcessesPage {
             let win = win.clone();
             let tbl = tbl.clone();
             show_menu(&tbl.widget, x, y, entries, move |action| {
-                if let RowKind::Group(g) = &kind {
-                    handle_group_action(&st, &win, *g, &label, action);
+                if let RowKind::Group(_) = &kind {
+                    let index = st.borrow().groups.iter().position(|g| g.key == row.id);
+                    if let Some(g) = index {
+                        handle_group_action(&st, &win, g, &label, action);
+                    }
                 } else {
-                    handle_row_action(&st, &win, pid, &label, efficiency, action);
+                    handle_row_action(&st, &win, pid, row.start, &label, efficiency, action);
                 }
             });
         });
@@ -107,8 +107,7 @@ impl ProcessesPage {
         let st = state.clone();
         let tbl = table.clone();
         table.set_on_toggle(move |idx| {
-            let rows = tbl.rows();
-            let Some(row) = rows.get(idx) else { return };
+            let Some(row) = tbl.row(idx) else { return };
             match row.kind {
                 RowKind::Section(cat) => {
                     let i = match cat {
@@ -119,8 +118,9 @@ impl ProcessesPage {
                     st.borrow_mut().toggle_section(i);
                 }
                 RowKind::Group(g) => st.borrow_mut().toggle_group(g),
-                RowKind::Process(_) => {}
+                RowKind::Process(_) => return,
             }
+            crate::app::redraw();
         });
 
         page
@@ -138,11 +138,13 @@ impl ProcessesPage {
 
     pub fn update(&self) {
         let st = self.state.borrow();
-        let Some(snap) = st.snapshot.as_ref() else { return };
-        let mut rows = Vec::new();
+        let Some(snap) = st.snapshot.as_ref() else {
+            return;
+        };
+        let mut rows = Vec::with_capacity(st.groups.len() + 3 + st.expanded_groups.len());
         let filter = st.search.to_lowercase();
         let only_my = st.only_my;
-        let uid = my_uid();
+        let uid = if only_my { my_uid() } else { 0 };
         let matches = |p: &crate::model::ProcessSample| -> bool {
             if only_my && p.uid != uid {
                 return false;
@@ -158,51 +160,66 @@ impl ProcessesPage {
                 || p.pid.to_string() == filter
         };
 
-        // Sections: Apps, Background processes, Windows processes.
-        let filter_active = !filter.is_empty();
-        for (cat_idx, cat) in [
-            (0, Category::App),
-            (1, Category::Background),
-            (2, Category::Windows),
-        ] {
-            let expanded = st.expanded_sections[cat_idx];
-            let mut sec_rows: Vec<TableRow> = Vec::new();
-            let mut visible_groups = 0usize;
-            for (gi, g) in st.groups.iter().enumerate() {
-                if g.category != cat {
+        // Groups arrive in category order. Emit each visible row once.
+        // For collapsed groups we only inspect children when filtering.
+        let mut groups = st.groups.iter().enumerate().peekable();
+        let mut matched = Vec::new();
+        for (section, cat) in [Category::App, Category::Background, Category::Windows]
+            .into_iter()
+            .enumerate()
+        {
+            let expanded = st.expanded_sections[section];
+            let header = rows.len();
+            rows.push(TableRow::section(cat, expanded, 0));
+            let mut count = 0;
+            while let Some((gi, g)) = groups.next_if(|(_, g)| g.category == cat) {
+                if only_my && g.uid != uid {
                     continue;
                 }
-                let children: Vec<TableRow> = g
-                    .children
-                    .iter()
-                    .filter_map(|&pi| snap.processes.get(pi).map(|p| (pi, p)))
-                    .filter(|(_, p)| matches(p))
-                    .map(|(pi, p)| TableRow::from_process(p, pi, 1))
-                    .collect();
-                let group_matches = g.label.to_lowercase().contains(&filter);
-                if filter_active && children.is_empty() && !group_matches {
-                    continue;
-                }
-                visible_groups += 1;
+                let children = if filter.is_empty() {
+                    g.children.as_slice()
+                } else {
+                    matched.clear();
+                    matched.extend(
+                        g.children
+                            .iter()
+                            .copied()
+                            .filter(|&i| matches(&snap.processes[i])),
+                    );
+                    if matched.is_empty() && !g.label.to_lowercase().contains(&filter) {
+                        continue;
+                    }
+                    matched.as_slice()
+                };
+                count += 1;
                 if !expanded {
                     continue;
                 }
-                let auto_expand = filter_active && children.len() <= 8;
-                let show_children = g.expanded || auto_expand;
-                let mut gr = TableRow::from_group(g, gi);
-                if auto_expand && !children.is_empty() {
-                    gr.expanded = true;
-                }
-                sec_rows.push(gr);
+                let mut row = TableRow::from_group(g, gi);
+                let representative = &snap.processes[g.representative];
+                row.arch.clone_from(&representative.arch);
+                row.publisher.clone_from(&representative.publisher);
+                row.session = if representative.sid == 0 {
+                    "—".into()
+                } else {
+                    representative.sid.to_string()
+                };
+                row.expanded |= !filter.is_empty() && (1..=8).contains(&children.len());
+                let show_children = row.expanded;
+                rows.push(row);
                 if show_children {
-                    sec_rows.extend(children);
+                    rows.extend(
+                        children
+                            .iter()
+                            .map(|&i| TableRow::from_process(&snap.processes[i], i, 1)),
+                    );
                 }
             }
-            if filter_active && visible_groups == 0 {
-                continue;
+            if count == 0 && !filter.is_empty() {
+                rows.pop();
+            } else {
+                rows[header].sublabel = format!("({count})");
             }
-            rows.push(TableRow::section(cat, expanded, visible_groups));
-            rows.extend(sec_rows);
         }
 
         let disk_pct = snap
@@ -211,13 +228,12 @@ impl ProcessesPage {
             .iter()
             .map(|d| d.active_pct)
             .fold(0.0, f64::max);
-        let net_bps: f64 = snap.sys.nets.iter().map(|n| n.rx_bps + n.tx_bps).sum();
         let basis = HeatBasis {
             cpu_total: snap.sys.cpu.total_pct,
             mem_used: snap.sys.mem.used,
             mem_total: snap.sys.mem.total,
             disk_pct,
-            net_pct: (net_bps * 8.0 / 1_000_000.0).min(100.0),
+            net_pct: snap.sys.network_percent(),
         };
         self.table.set_rows(rows, basis);
     }
@@ -225,98 +241,72 @@ impl ProcessesPage {
     /// End task for the selected row (group rows end every process in the group).
     pub fn end_row(&self, row: &TableRow) {
         match &row.kind {
-            RowKind::Group(g) => confirm_end_group(&self.window, group_pids(&self.state, *g), &row.label),
-            RowKind::Process(_) => confirm_end(&self.window, row.pid, false),
+            RowKind::Group(g) => {
+                confirm_end_group(&self.window, group_pids(&self.state, *g), &row.label)
+            }
+            RowKind::Process(_) => confirm_end(&self.window, row.pid, row.start, false),
             RowKind::Section(_) => {}
         }
     }
 
     /// Enable or disable efficiency mode for a row (groups apply to all children).
     pub fn set_row_efficiency(&self, row: &TableRow, on: bool) {
-        match &row.kind {
-            RowKind::Group(g) => {
-                let mut first_err = None;
-                for pid in group_pids(&self.state, *g) {
-                    if let Err(e) = crate::app::apply_efficiency(pid, on) {
-                        first_err.get_or_insert(e);
-                    }
-                }
-                if let Some(e) = first_err {
-                    error_dialog(&self.window, &e);
-                }
-                crate::app::refresh_now();
-            }
-            RowKind::Process(_) if row.pid > 1 => {
-                if let Err(e) = crate::app::apply_efficiency(row.pid, on) {
-                    error_dialog(&self.window, &e);
-                }
-                crate::app::refresh_now();
-            }
-            _ => {}
-        }
+        let targets = match row.kind {
+            RowKind::Group(g) => group_pids(&self.state, g),
+            RowKind::Process(_) => vec![(row.pid, row.start)],
+            RowKind::Section(_) => return,
+        };
+        efficiency(&self.window, targets, on);
     }
 
     pub fn expand_all(&self) {
-        {
-            let mut st = self.state.borrow_mut();
-            st.expanded_sections = [true, true, true];
-            let keys: Vec<String> = st.groups.iter().map(|g| g.key.clone()).collect();
-            for k in keys {
-                st.expanded_groups.insert(k);
-            }
-            st.rebuild_groups();
-        }
+        let mut st = self.state.borrow_mut();
+        st.expanded_sections = [true; 3];
+        st.expand_groups(true);
     }
 
     pub fn collapse_all(&self) {
-        {
-            let mut st = self.state.borrow_mut();
-            st.expanded_groups.clear();
-            st.rebuild_groups();
-        }
+        self.state.borrow_mut().expand_groups(false);
     }
 }
 
-fn group_pids(state: &Shared, g: usize) -> Vec<u32> {
+fn group_pids(state: &Shared, g: usize) -> Vec<(u32, u64)> {
     let st = state.borrow();
-    let Some(group) = st.groups.get(g) else { return Vec::new() };
-    let Some(snap) = st.snapshot.as_ref() else { return Vec::new() };
+    let Some(group) = st.groups.get(g) else {
+        return Vec::new();
+    };
+    let Some(snap) = st.snapshot.as_ref() else {
+        return Vec::new();
+    };
     group
         .children
         .iter()
         .filter_map(|&i| snap.processes.get(i))
-        .filter(|p| p.pid > 1)
-        .map(|p| p.pid)
+        .filter(|p| p.pid > 1 && p.pid != std::process::id())
+        .map(|p| (p.pid, p.start_time))
         .collect()
 }
 
-fn confirm_end(window: &gtk::Window, pid: u32, tree: bool) {
+pub fn confirm_end(window: &gtk::Window, pid: u32, start: u64, tree: bool) {
     let win = window.clone();
-    let body = if tree { tr("tree_confirm_body") } else { tr("end_confirm_body") };
+    let body = if tree {
+        tr("tree_confirm_body")
+    } else {
+        tr("end_confirm_body")
+    };
     confirm_dialog(window, tr("end_confirm_title"), body, move || {
-        let res = if tree { actions::end_tree(pid) } else { actions::end_process(pid) };
-        if let Err(e) = res {
-            error_dialog(&win, &e);
-        }
+        terminate(&win, vec![(pid, start)], tree);
     });
 }
 
-fn confirm_end_group(window: &gtk::Window, pids: Vec<u32>, label: &str) {
+fn confirm_end_group(window: &gtk::Window, pids: Vec<(u32, u64)>, label: &str) {
     if pids.is_empty() {
         return;
     }
     let win = window.clone();
     let body = format!("{}\n\n{}: {}", tr("end_confirm_body"), tr("name"), label);
     confirm_dialog(window, tr("end_confirm_title"), &body, move || {
-        let mut first_err = None;
-        for pid in &pids {
-            if let Err(e) = actions::end_process(*pid) {
-                first_err.get_or_insert(e);
-            }
-        }
-        if let Some(e) = first_err {
-            error_dialog(&win, &e);
-        }
+        terminate(&win, pids.clone(), false);
     });
 }
 
@@ -324,18 +314,8 @@ fn handle_group_action(state: &Shared, window: &gtk::Window, g: usize, label: &s
     match action {
         "end" => confirm_end_group(window, group_pids(state, g), label),
         "efficiency" => {
-            let any_on = state.borrow().groups.get(g).map(|gr| gr.efficiency).unwrap_or(false);
-            let on = !any_on;
-            let mut first_err = None;
-            for pid in group_pids(state, g) {
-                if let Err(e) = crate::app::apply_efficiency(pid, on) {
-                    first_err.get_or_insert(e);
-                }
-            }
-            if let Some(e) = first_err {
-                error_dialog(window, &e);
-            }
-            crate::app::refresh_now();
+            let on = !state.borrow().groups.get(g).is_some_and(|gr| gr.efficiency);
+            efficiency(window, group_pids(state, g), on);
         }
         "location" => {
             let path = {
@@ -354,22 +334,38 @@ fn handle_group_action(state: &Shared, window: &gtk::Window, g: usize, label: &s
         "properties" => {
             let snap = state.borrow().snapshot.clone();
             let pid = state.borrow().groups.get(g).map(|gr| gr.pid).unwrap_or(0);
-            if let Some(p) = snap.as_ref().and_then(|s| s.processes.iter().find(|p| p.pid == pid)) {
+            if let Some(p) = snap
+                .as_ref()
+                .and_then(|s| s.processes.iter().find(|p| p.pid == pid))
+            {
                 properties_dialog(
                     window,
                     label,
                     vec![
-                        ("general", vec![
-                            (tr("name").to_string(), label.to_string()),
-                            (tr("path").to_string(), if p.exe.is_empty() { "—".into() } else { p.exe.clone() }),
-                            (tr("pid").to_string(), p.pid.to_string()),
-                            (tr("user_name").to_string(), p.user.clone()),
-                        ]),
-                        ("details", vec![
-                            (tr("command_line").to_string(), p.cmdline.clone()),
-                            (tr("memory").to_string(), format_bytes_short(p.mem_private.max(p.mem_rss / 2))),
-                            (tr("threads").to_string(), p.threads.to_string()),
-                        ]),
+                        (
+                            "general",
+                            vec![
+                                (tr("name").to_string(), label.to_string()),
+                                (
+                                    tr("path").to_string(),
+                                    if p.exe.is_empty() {
+                                        "—".into()
+                                    } else {
+                                        p.exe.clone()
+                                    },
+                                ),
+                                (tr("pid").to_string(), p.pid.to_string()),
+                                (tr("user_name").to_string(), p.user.clone()),
+                            ],
+                        ),
+                        (
+                            "details",
+                            vec![
+                                (tr("command_line").to_string(), p.cmdline.clone()),
+                                (tr("memory").to_string(), format_bytes_short(p.mem_private)),
+                                (tr("threads").to_string(), p.threads.to_string()),
+                            ],
+                        ),
                     ],
                 );
             }
@@ -385,25 +381,25 @@ pub fn handle_row_action(
     state: &Shared,
     window: &gtk::Window,
     pid: u32,
+    start: u64,
     label: &str,
     efficiency: bool,
     action: &str,
 ) {
+    if actions::start_time(pid) != Some(start) {
+        return;
+    }
     let result = match action {
         "end" => {
-            confirm_end(window, pid, false);
+            confirm_end(window, pid, start, false);
             return;
         }
         "tree" => {
-            confirm_end(window, pid, true);
+            confirm_end(window, pid, start, true);
             return;
         }
         "efficiency" => {
-            if let Err(e) = crate::app::apply_efficiency(pid, !efficiency) {
-                error_dialog(window, &e);
-            } else {
-                crate::app::refresh_now();
-            }
+            self::efficiency(window, vec![(pid, start)], !efficiency);
             return;
         }
         "location" => {
@@ -418,27 +414,60 @@ pub fn handle_row_action(
         }
         "properties" => {
             let snap = state.borrow().snapshot.clone();
-            if let Some(p) = snap.as_ref().and_then(|s| s.processes.iter().find(|p| p.pid == pid)) {
+            if let Some(p) = snap
+                .as_ref()
+                .and_then(|s| s.processes.iter().find(|p| p.pid == pid))
+            {
                 properties_dialog(
                     window,
                     &p.name,
                     vec![
-                        ("general", vec![
-                            (tr("name").to_string(), p.name.clone()),
-                            (tr("description").to_string(), if p.description.is_empty() { p.comm.clone() } else { p.description.clone() }),
-                            (tr("publisher").to_string(), if p.publisher.is_empty() { "—".into() } else { p.publisher.clone() }),
-                            (tr("path").to_string(), if p.exe.is_empty() { "—".into() } else { p.exe.clone() }),
-                            (tr("pid").to_string(), p.pid.to_string()),
-                            (tr("user_name").to_string(), p.user.clone()),
-                        ]),
-                        ("details", vec![
-                            (tr("command_line").to_string(), p.cmdline.clone()),
-                            (tr("parent_pid").to_string(), p.ppid.to_string()),
-                            (tr("cpu_time").to_string(), crate::model::format_cpu_time(p.cpu_time)),
-                            (tr("threads").to_string(), p.threads.to_string()),
-                            (tr("handles").to_string(), p.handles.to_string()),
-                            (tr("memory").to_string(), format_bytes_short(p.mem_private.max(p.mem_rss / 2))),
-                        ]),
+                        (
+                            "general",
+                            vec![
+                                (tr("name").to_string(), p.name.clone()),
+                                (
+                                    tr("description").to_string(),
+                                    if p.description.is_empty() {
+                                        p.comm.clone()
+                                    } else {
+                                        p.description.clone()
+                                    },
+                                ),
+                                (
+                                    tr("publisher").to_string(),
+                                    if p.publisher.is_empty() {
+                                        "—".into()
+                                    } else {
+                                        p.publisher.clone()
+                                    },
+                                ),
+                                (
+                                    tr("path").to_string(),
+                                    if p.exe.is_empty() {
+                                        "—".into()
+                                    } else {
+                                        p.exe.clone()
+                                    },
+                                ),
+                                (tr("pid").to_string(), p.pid.to_string()),
+                                (tr("user_name").to_string(), p.user.clone()),
+                            ],
+                        ),
+                        (
+                            "details",
+                            vec![
+                                (tr("command_line").to_string(), p.cmdline.clone()),
+                                (tr("parent_pid").to_string(), p.ppid.to_string()),
+                                (
+                                    tr("cpu_time").to_string(),
+                                    crate::model::format_cpu_time(p.cpu_time),
+                                ),
+                                (tr("threads").to_string(), p.threads.to_string()),
+                                (tr("handles").to_string(), p.handles.to_string()),
+                                (tr("memory").to_string(), format_bytes_short(p.mem_private)),
+                            ],
+                        ),
                     ],
                 );
             }
@@ -453,7 +482,7 @@ pub fn handle_row_action(
             if let Some(nice) = action.strip_prefix("nice:")
                 && let Ok(n) = nice.parse::<i32>()
             {
-                actions::set_priority(pid, n)
+                actions::set_priority(pid, n).map(|_| crate::app::refresh_now())
             } else {
                 return;
             }
@@ -462,4 +491,40 @@ pub fn handle_row_action(
     if let Err(e) = result {
         error_dialog(window, &e);
     }
+}
+
+fn terminate(win: &gtk::Window, targets: Vec<(u32, u64)>, tree: bool) {
+    let win = win.clone();
+    crate::app::background(
+        move || actions::terminate(&targets, tree),
+        move |res| {
+            if let Err(e) = res {
+                error_dialog(&win, &e);
+            }
+            crate::app::refresh_now();
+        },
+    );
+}
+
+pub fn efficiency(win: &gtk::Window, targets: Vec<(u32, u64)>, on: bool) {
+    let win = win.clone();
+    crate::app::background(
+        move || {
+            let mut first = None;
+            for (pid, start) in targets {
+                if actions::start_time(pid) == Some(start)
+                    && let Err(e) = actions::set_efficiency(pid, on)
+                {
+                    first.get_or_insert(e);
+                }
+            }
+            first
+        },
+        move |err| {
+            if let Some(e) = err {
+                error_dialog(&win, &e);
+            }
+            crate::app::refresh_now();
+        },
+    );
 }

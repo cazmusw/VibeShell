@@ -12,6 +12,8 @@ use gtk::prelude::*;
 pub struct ServicesPage {
     pub widget: gtk::Box,
     pub table: Table,
+    failed: std::rc::Rc<std::cell::Cell<bool>>,
+    loading: std::rc::Rc<std::cell::Cell<bool>>,
     state: Shared,
     window: gtk::Window,
 }
@@ -35,7 +37,7 @@ impl ServicesPage {
         let win = window.clone();
         let tbl = table.clone();
         table.set_on_context(move |idx, x, y| {
-            let Some(row) = tbl.rows().get(idx).cloned() else { return };
+            let Some(row) = tbl.row(idx) else { return };
             if matches!(row.kind, RowKind::Section(_)) {
                 return;
             }
@@ -51,41 +53,80 @@ impl ServicesPage {
             let st = st.clone();
             let win = win.clone();
             let tbl = tbl.clone();
-            show_menu(&tbl.widget, x, y, entries, move |action| {
-                match action {
-                    "start" | "stop" | "restart" => {
-                        if let Err(e) = actions::service_action(&name, action) {
-                            error_dialog(&win, &e);
-                        }
-                    }
-                    "properties" => {
-                        if let Some(s) = st.borrow().services.iter().find(|s| s.name == name).cloned() {
-                            properties_dialog(
-                                &win,
-                                &s.name,
-                                vec![("general", vec![
+            show_menu(&tbl.widget, x, y, entries, move |action| match action {
+                "start" | "stop" | "restart" => {
+                    control(&win, name.clone(), action.to_string());
+                }
+                "properties" => {
+                    if let Some(s) = st
+                        .borrow()
+                        .services
+                        .iter()
+                        .find(|s| s.name == name)
+                        .cloned()
+                    {
+                        properties_dialog(
+                            &win,
+                            &s.name,
+                            vec![(
+                                "general",
+                                vec![
                                     (tr("name").to_string(), s.name.clone()),
                                     (tr("description").to_string(), s.description.clone()),
                                     (tr("status").to_string(), s.status.clone()),
-                                    (tr("pid").to_string(), if s.pid > 0 { s.pid.to_string() } else { "—".into() }),
+                                    (
+                                        tr("pid").to_string(),
+                                        if s.pid > 0 {
+                                            s.pid.to_string()
+                                        } else {
+                                            "—".into()
+                                        },
+                                    ),
                                     (tr("startup_type").to_string(), s.start_type.clone()),
                                     (tr("group").to_string(), s.group.clone()),
-                                ])],
-                            );
-                        }
+                                ],
+                            )],
+                        );
                     }
-                    "open_services" => {
-                        let _ = actions::run_task("systemctl list-units --type=service --all", false);
-                    }
-                    _ => {}
                 }
+                "open_services" => {
+                    open(&win);
+                }
+                _ => {}
             });
         });
-        Self { widget, table, state, window: window.clone() }
+        Self {
+            failed: Default::default(),
+            loading: Default::default(),
+            widget,
+            table,
+            state,
+            window: window.clone(),
+        }
     }
 
     pub fn refresh(&self) {
-        self.state.borrow_mut().services = actions::services();
+        if self.loading.replace(true) {
+            return;
+        }
+        let page = self.clone();
+        crate::app::background(actions::services, move |res| {
+            page.loading.set(false);
+            match res {
+                Ok(items) => {
+                    page.failed.set(false);
+                    page.state.borrow_mut().services = items;
+                }
+                Err(e) => {
+                    if !page.failed.replace(true) && page.widget.is_mapped() {
+                        error_dialog(&page.window, &e);
+                    }
+                    return;
+                }
+            }
+            page.update();
+            crate::app::refresh_selection_ui();
+        });
     }
 
     pub fn selected_row(&self) -> Option<TableRow> {
@@ -93,34 +134,46 @@ impl ServicesPage {
     }
 
     pub fn control_selected(&self, action: &str) {
-        let Some(row) = self.table.selected_row() else { return };
-        if let Err(e) = actions::service_action(&row.id, action) {
-            error_dialog(&self.window, &e);
-        }
+        let Some(row) = self.table.selected_row() else {
+            return;
+        };
+        control(&self.window, row.id, action.to_string());
     }
 
     pub fn properties_selected(&self) {
-        let Some(row) = self.table.selected_row() else { return };
+        let Some(row) = self.table.selected_row() else {
+            return;
+        };
         let st = self.state.borrow();
-        let Some(s) = st.services.iter().find(|s| s.name == row.id).cloned() else { return };
+        let Some(s) = st.services.iter().find(|s| s.name == row.id).cloned() else {
+            return;
+        };
         properties_dialog(
             &self.window,
             &s.name,
-            vec![("general", vec![
-                (tr("name").to_string(), s.name.clone()),
-                (tr("description").to_string(), s.description.clone()),
-                (tr("status").to_string(), s.status.clone()),
-                (tr("pid").to_string(), if s.pid > 0 { s.pid.to_string() } else { "—".into() }),
-                (tr("startup_type").to_string(), s.start_type.clone()),
-                (tr("group").to_string(), s.group.clone()),
-            ])],
+            vec![(
+                "general",
+                vec![
+                    (tr("name").to_string(), s.name.clone()),
+                    (tr("description").to_string(), s.description.clone()),
+                    (tr("status").to_string(), s.status.clone()),
+                    (
+                        tr("pid").to_string(),
+                        if s.pid > 0 {
+                            s.pid.to_string()
+                        } else {
+                            "—".into()
+                        },
+                    ),
+                    (tr("startup_type").to_string(), s.start_type.clone()),
+                    (tr("group").to_string(), s.group.clone()),
+                ],
+            )],
         );
     }
 
     pub fn open_services(&self) {
-        if let Err(e) = actions::run_task("systemctl list-units --type=service --all", false) {
-            error_dialog(&self.window, &e);
-        }
+        open(&self.window);
     }
 
     pub fn update(&self) {
@@ -136,6 +189,8 @@ impl ServicesPage {
             }
             let mut r = TableRow::from_process(
                 &crate::model::ProcessSample {
+                    arch: String::new(),
+                    sid: 0,
                     pid: s.pid,
                     ppid: 0,
                     uid: 0,
@@ -155,7 +210,7 @@ impl ServicesPage {
                     disk_write: 0.0,
                     net_rx: 0.0,
                     net_tx: 0.0,
-                    gpu: 0.0,
+                    gpu: Default::default(),
                     threads: 0,
                     handles: 0,
                     nice: 0,
@@ -172,5 +227,24 @@ impl ServicesPage {
             rows.push(r);
         }
         self.table.set_rows(rows, HeatBasis::default());
+    }
+}
+
+fn control(win: &gtk::Window, unit: String, action: String) {
+    let w = win.clone();
+    crate::app::background(
+        move || actions::service_action(&unit, &action),
+        move |res| {
+            if let Err(e) = res {
+                error_dialog(&w, &e);
+            }
+            crate::app::refresh_lists();
+        },
+    );
+}
+
+fn open(win: &gtk::Window) {
+    if let Err(e) = actions::open_services() {
+        error_dialog(win, &e);
     }
 }
