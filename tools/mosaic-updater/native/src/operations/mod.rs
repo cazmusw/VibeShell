@@ -1,6 +1,8 @@
 //! Pure, data-only transaction planning. `TrustedEvidence` is supplied by the
 //! privileged daemon, never by its IPC client. None of these methods authorizes
 //! or switches a system; plan content must be revalidated before use.
+mod generation;
+pub use generation::{load_current, GenerationInputs};
 mod plan;
 mod policy;
 use crate::project::{digest_bytes, key_ok, strict_value};

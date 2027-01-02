@@ -10,7 +10,7 @@ fn special(k: &str) -> bool {
     matches!(k, "editor" | "shell" | "updater" | "runtime")
 }
 fn actual<'a>(id: &str, c: &Entry, e: &'a TrustedEvidence) -> &'a str {
-    if !coherent(e) || !c.owners_complete {
+    if !coherent(e) {
         return "unknown";
     }
     if let Some(a) = &c.active {
@@ -35,7 +35,8 @@ fn actual<'a>(id: &str, c: &Entry, e: &'a TrustedEvidence) -> &'a str {
         }
         return "unknown";
     }
-    if c.absent_checked
+    if c.owners_complete
+        && c.absent_checked
         && c.store_path.as_ref().is_some_and(|s| {
             store_path(s)
                 && !e.direct_paths.contains(s)
@@ -115,6 +116,9 @@ fn reason(
     }
     if fact == "unknown" {
         return Some("unverified-state");
+    }
+    if !c.owners_complete {
+        return Some("ownership-unverified");
     }
     let protected = special(k)
         || r.is_some_and(|v| v.get("role").is_some() || v.get("program").is_some())
