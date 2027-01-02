@@ -49,3 +49,73 @@ fn plan_review_refuses_incomplete_or_invalid_shapes() {
         assert!(review(&p).is_err());
     }
 }
+#[test]
+fn generation_catalog_never_proves_installed_or_declared() {
+    let cache = json!({"vlc":{"title":"VLC","source":"nixpkgs","version":"3.1"},"shell":{"title":"Shell","source":"local","version":""}});
+    let c = mosaic_updater_application::system_model::read_only_cards(&cache, "trust-unavailable")
+        .unwrap();
+    assert_eq!(c["canApply"], false);
+    for a in c["cards"].as_array().unwrap() {
+        assert!(!matches_tab(a, Tab::Installed));
+        assert!(a["declared"].is_null());
+        assert_eq!(a["actions"], json!([]));
+    }
+}
+#[test]
+fn only_matching_plan_and_verified_terminal_status_are_accepted() {
+    use mosaic_updater_application::system_model::stage;
+    assert!(stage(
+        &json!({"state":"completed","planId":"other","canCancel":false}),
+        "mine"
+    )
+    .is_err());
+    assert!(stage(
+        &json!({"state":"committing","planId":"mine","canCancel":true}),
+        "mine"
+    )
+    .is_err());
+    assert_eq!(
+        stage(
+            &json!({"state":"rolled-back","planId":"mine","canCancel":false}),
+            "mine"
+        )
+        .unwrap(),
+        ("rolled-back".into(), false)
+    );
+}
+#[test]
+fn shared_source_cannot_silently_widen_an_existing_batch() {
+    let both = json!({"id":"vlc","actions":["install","update-source"]});
+    let normal = json!({"id":"n","actions":["install"]});
+    let mut q = std::collections::BTreeMap::new();
+    requested(&mut q, &normal, "install").unwrap();
+    assert!(requested(&mut q, &both, "update-source").is_err());
+    q.clear();
+    requested(&mut q, &both, "update-source").unwrap();
+    assert!(requested(&mut q, &normal, "install").is_err());
+}
+#[test]
+fn recovery_never_forgets_uncertain_running_or_recovery_plans() {
+    use mosaic_updater_application::system_model::can_detach;
+    for st in ["building", "committing", "verifying", "recovery-required"] {
+        assert!(!can_detach(&Ok((st.into(), false)), false))
+    }
+    for e in ["unknown-plan", "service-unavailable", "not-authorized"] {
+        assert!(!can_detach(&Err(e.into()), false))
+    }
+    assert!(!can_detach(&Ok(("prepared".into(), true)), true));
+    assert!(can_detach(&Ok(("cancelled".into(), false)), true));
+}
+#[test]
+fn desktop_target_must_be_a_child_of_the_verified_store_output() {
+    use mosaic_updater_application::system_model::output_name;
+    assert!(output_name("/nix/store/0123456789abcdfghijklmnpqrsvwxyz-vlc").is_some());
+    for p in [
+        "/tmp/foo",
+        "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-vlc/../foreign",
+        "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-vlc",
+        "/nix/store/not-a-hash-VLC",
+    ] {
+        assert!(output_name(p).is_none());
+    }
+}

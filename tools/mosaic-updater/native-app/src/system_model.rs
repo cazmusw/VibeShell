@@ -66,6 +66,11 @@ pub fn requested(q: &mut Queue, c: &Value, a: &str) -> Result<(), String> {
     {
         return Err("action-unavailable".into());
     }
+    if q.iter()
+        .any(|(other, queued)| other != k && (queued == "update-source" || a == "update-source"))
+    {
+        return Err("shared-source-separate-plan".into());
+    }
     if q.len() >= 256 && !q.contains_key(k) {
         return Err("queue-limit".into());
     }
@@ -87,13 +92,13 @@ pub fn review(p: &Value) -> Result<&str, String> {
     if p["state"] != "prepared"
         || p["initiator"].as_u64().is_none()
         || p["expiresAt"].as_u64().is_none()
-        || !p["baseGeneration"].as_str().is_some_and(|v| !v.is_empty())
+        || p["baseGeneration"].as_str().is_none_or(|v| v.is_empty())
         || !hashes("inputHashes")
         || !hashes("resultHashes")
-        || !p["changes"].as_array().is_some_and(|v| !v.is_empty())
-        || !p["affectedPackages"]
+        || p["changes"].as_array().is_none_or(|v| v.is_empty())
+        || p["affectedPackages"]
             .as_array()
-            .is_some_and(|v| !v.is_empty())
+            .is_none_or(|v| v.is_empty())
     {
         return Err("incomplete-plan".into());
     }
@@ -142,4 +147,41 @@ pub fn cards(v: &Value) -> Result<&Vec<Value>, String> {
         }
     }
     Ok(rows)
+}
+
+/// Generation catalog is a read-only search aid, not current installation or
+/// a trusted package plan. Do not copy any operation fields from the cache.
+pub fn read_only_cards(cache: &Value, code: &str) -> Result<Value, String> {
+    let obj = cache
+        .as_object()
+        .filter(|o| o.len() <= 50000)
+        .ok_or("invalid-catalog")?;
+    let mut cards = Vec::with_capacity(obj.len());
+    for (k, v) in obj {
+        if !id(k) || !v.is_object() {
+            return Err("invalid-catalog".into());
+        }
+        cards.push(serde_json::json!({"id":k,"title":v["title"].as_str().filter(|s|!s.is_empty()).unwrap_or(k),"source":v["source"].as_str(),"attribute":k,"catalogVersion":v["version"].as_str(),"availableVersion":null,"declared":null,"actual":"unknown","actualVersion":null,"externalProviders":[],"requiredBy":[],"expected":null,"actions":[],"updateState":"unchecked"}));
+    }
+    Ok(
+        serde_json::json!({"formatVersion":1,"ok":true,"available":true,"canApply":false,"code":code,"catalogSnapshot":true,"cards":cards}),
+    )
+}
+pub fn can_detach(status: &Result<(String, bool), String>, submitted_here: bool) -> bool {
+    matches!(status,Ok((s,_)) if s=="prepared" && !submitted_here || matches!(s.as_str(),"cancelled"|"build-failed"|"rolled-back"|"completed"))
+}
+
+/// Nix output, not a child path or a free-form command.
+pub fn output_name(path: &str) -> Option<&str> {
+    let leaf = path.strip_prefix("/nix/store/")?;
+    let (hash, n) = leaf.split_once('-')?;
+    (hash.len() == 32
+        && hash
+            .bytes()
+            .all(|b| b"0123456789abcdfghijklmnpqrsvwxyz".contains(&b))
+        && !n.is_empty()
+        && n.len() <= 211
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"+-._?=".contains(&b)))
+    .then_some(n)
 }

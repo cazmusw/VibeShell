@@ -51,6 +51,9 @@ fn stage_name(s: &str) -> &'static str {
 }
 fn err(code: &str) -> String {
     let hint = match code {
+        "shared-source-separate-plan"=>t("Общему источнику нужен отдельный план. Сначала завершите или очистите очередь.","A shared source needs its own plan. Finish or clear the current queue first."),
+        "not-authorized"=>t("Авторизация не получена. Снова проверьте статус плана, прежде чем отменять или готовить новый.","Authorization was not granted. Check the plan status before cancelling or preparing a new one."),
+        "unknown-plan"=>t("Служба не нашла план. Это не подтверждает отмену: сверьте активную систему перед повторной попыткой.","Plan not found. This does not confirm cancellation; reconcile the active system before retrying."),
         "offline" | "no-network" => t(
             "Нет сети. Восстановите соединение и повторите.",
             "Offline. Reconnect and retry.",
@@ -79,6 +82,14 @@ fn err(code: &str) -> String {
         ),
     };
     format!("{hint} [{code}]")
+}
+fn selected(w: &gtk::DropDown) -> Option<String> {
+    if w.selected() == 0 {
+        return None;
+    }
+    w.selected_item()
+        .and_downcast::<gtk::StringObject>()
+        .map(|o| o.string().to_string())
 }
 fn field<'a>(c: &'a Value, k: &str) -> &'a str {
     c[k].as_str().unwrap_or("")
@@ -119,9 +130,9 @@ pub(super) struct Manager {
     queue: gtk::Button,
     badge: gtk::Label,
     loading: gtk::Spinner,
-    source: gtk::ComboBoxText,
-    group: gtk::ComboBoxText,
-    kind: gtk::ComboBoxText,
+    source: gtk::DropDown,
+    group: gtk::DropDown,
+    kind: gtk::DropDown,
     pages: Vec<gtk::Box>,
     bus: Bus,
     summary: RefCell<Option<Reply>>,
@@ -131,9 +142,11 @@ pub(super) struct Manager {
     editing: Cell<bool>,
     busy: Cell<bool>,
     tracking: RefCell<Option<(String, bool)>>,
-    previous: RefCell<Option<String>>,
+    launchers: RefCell<std::collections::BTreeMap<String, crate::system_launch::Entry>>,
     limit: Cell<usize>,
     status_poll: Cell<bool>,
+    submitted_here: Cell<bool>,
+    status_epoch: Cell<u64>,
 }
 impl Manager {
     pub(super) fn new(w: &Rc<Window>) -> Rc<Self> {
@@ -167,7 +180,7 @@ impl Manager {
         let fb = gtk::Box::new(gtk::Orientation::Vertical, 6);
         trim_margin(&fb);
         let combo = |label: &str| {
-            let b = gtk::ComboBoxText::new();
+            let b = gtk::DropDown::from_strings(&[]);
             b.update_property(&[gtk::accessible::Property::Label(label)]);
             fb.append(&text(label));
             fb.append(&b);
@@ -176,14 +189,12 @@ impl Manager {
         let source = combo(t("Источник", "Source"));
         let group = combo(t("Группа", "Group"));
         let kind = combo(t("Показать", "Show"));
-        for (k, v) in [
-            ("all", t("Все приложения", "All applications")),
-            ("external", t("Внешние установки", "External installations")),
-            ("system", t("Системные компоненты", "System components")),
-        ] {
-            kind.append(Some(k), v)
-        }
-        kind.set_active_id(Some("all"));
+        kind.set_model(Some(&gtk::StringList::new(&[
+            t("Все приложения", "All applications"),
+            t("Внешние установки", "External installations"),
+            t("Системные компоненты", "System components"),
+        ])));
+        kind.set_selected(0);
         fp.set_child(Some(&fb));
         filters.set_popover(Some(&fp));
         let book = gtk::Notebook::new();
@@ -226,9 +237,11 @@ impl Manager {
             editing: Cell::new(false),
             busy: Cell::new(false),
             tracking: RefCell::new(None),
-            previous: RefCell::new(None),
+            launchers: Default::default(),
             limit: Cell::new(60),
             status_poll: Cell::new(false),
+            submitted_here: Cell::new(false),
+            status_epoch: Cell::new(0),
         });
         let weak = Rc::downgrade(&s);
         s.queue.connect_clicked(move |_| {
@@ -245,7 +258,7 @@ impl Manager {
         });
         for widget in [&s.source, &s.group, &s.kind] {
             let weak = Rc::downgrade(&s);
-            widget.connect_changed(move |_| {
+            widget.connect_selected_notify(move |_| {
                 if let Some(s) = weak.upgrade().filter(|s| !s.editing.get()) {
                     s.limit.set(60);
                     s.render()
@@ -299,9 +312,9 @@ impl Manager {
     }
     fn reset(self: &Rc<Self>) {
         self.editing.set(true);
-        self.source.set_active_id(Some("*"));
-        self.group.set_active_id(Some("*"));
-        self.kind.set_active_id(Some("all"));
+        self.source.set_selected(0);
+        self.group.set_selected(0);
+        self.kind.set_selected(0);
         self.search.set_text("");
         self.editing.set(false);
         self.limit.set(60);
@@ -311,6 +324,13 @@ impl Manager {
         self.badge.set_text(s);
         self.badge
             .announce(s, gtk::AccessibleAnnouncementPriority::Medium)
+    }
+    #[cfg(test)]
+    pub(super) fn test_notebook(&self) -> gtk::Notebook {
+        self.book.clone()
+    }
+    pub(super) fn show_queue(self: &Rc<Self>) {
+        self.queue_dialog()
     }
     pub(super) fn select(&self, n: u32) {
         self.book.set_current_page(Some(n))
@@ -334,6 +354,7 @@ impl Manager {
     fn refresh(self: &Rc<Self>) {
         let seq = self.serial.get() + 1;
         self.serial.set(seq);
+        self.launchers.borrow_mut().clear();
         *self.summary.borrow_mut() = None;
         self.render();
         self.call(Request::Summary, move |s, r| {
@@ -350,9 +371,79 @@ impl Manager {
                 m::cards(&v)?;
                 Ok(v)
             });
-            *s.summary.borrow_mut() = Some(r);
-            s.repopulate();
-            s.render()
+            match r {
+                Ok(v) => {
+                    let outputs = v["cards"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|c| matches!(c["actual"].as_str(), Some("direct" | "module")))
+                        .filter_map(|c| {
+                            Some((
+                                c["id"].as_str()?.to_owned(),
+                                c["storePath"].as_str()?.to_owned(),
+                            ))
+                        })
+                        .take(3000)
+                        .collect::<Vec<_>>();
+                    let weak = Rc::downgrade(s);
+                    glib::spawn_future_local(async move {
+                        let result = gtk::gio::spawn_blocking(move || {
+                            outputs
+                                .into_iter()
+                                .map(|(k, out)| (k, crate::system_launch::inspect(&out)))
+                                .collect::<std::collections::BTreeMap<_, _>>()
+                        })
+                        .await;
+                        if let (Ok(result), Some(s)) =
+                            (result, weak.upgrade().filter(|s| s.serial.get() == seq))
+                        {
+                            s.launchers.replace(result);
+                            s.render()
+                        }
+                    });
+                    s.summary.replace(Some(Ok(v)));
+                    s.repopulate();
+                    s.render()
+                }
+                Err(e) => {
+                    let weak = Rc::downgrade(s);
+                    glib::spawn_future_local(async move {
+                        let fallback = gtk::gio::spawn_blocking({
+                            let reason = e.clone();
+                            move || -> Result<Value, String> {
+                                use std::io::Read;
+                                let f = std::fs::File::open(
+                                    "/run/current-system/etc/mosaic-updater/catalog.json",
+                                )
+                                .map_err(|_| "catalog-unavailable")?;
+                                let meta = f.metadata().map_err(|_| "read-failed")?;
+                                if !meta.is_file() || meta.len() > 8 * 1024 * 1024 {
+                                    return Err("invalid-catalog".into());
+                                }
+                                let mut raw = Vec::new();
+                                f.take(8 * 1024 * 1024 + 1)
+                                    .read_to_end(&mut raw)
+                                    .map_err(|_| "read-failed")?;
+                                if raw.len() > 8 * 1024 * 1024 {
+                                    return Err("invalid-catalog".into());
+                                }
+                                let v =
+                                    serde_json::from_slice(&raw).map_err(|_| "invalid-catalog")?;
+                                m::read_only_cards(&v, &reason)
+                            }
+                        })
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
+                        if let Some(s) = weak.upgrade().filter(|s| s.serial.get() == seq) {
+                            s.summary.replace(Some(fallback.ok_or(e)));
+                            s.repopulate();
+                            s.render();
+                        }
+                    });
+                }
+            }
         })
     }
     fn repopulate(&self) {
@@ -363,24 +454,21 @@ impl Manager {
             .and_then(|r| r.as_ref().ok())
             .and_then(|v| v["cards"].as_array());
         for (widget, k) in [(&self.source, "source"), (&self.group, "group")] {
-            let old = widget.active_id();
-            widget.remove_all();
-            widget.append(Some("*"), t("Все", "All"));
+            let old = selected(widget);
+            let mut list = vec![t("Все", "All")];
             let set: BTreeSet<_> = cards
                 .into_iter()
                 .flatten()
                 .filter_map(|c| c[k].as_str())
-                .filter(|s| !s.is_empty() && *s != "*")
+                .filter(|s| !s.is_empty())
                 .collect();
-            for value in set {
-                widget.append(Some(value), &display(value));
-            }
-            if !widget.set_active_id(old.as_deref()) {
-                widget.set_active_id(Some("*"));
-            }
-            if widget.active_id().is_none() {
-                widget.set_active_id(Some("*"));
-            }
+            list.extend(set);
+            let n = old
+                .as_deref()
+                .and_then(|v| list.iter().skip(1).position(|k| *k == v))
+                .map_or(0, |n| n as u32 + 1);
+            widget.set_model(Some(&gtk::StringList::new(&list)));
+            widget.set_selected(n);
         }
         self.editing.set(false)
     }
@@ -391,23 +479,21 @@ impl Manager {
     }
     fn filtered(&self, c: &Value) -> bool {
         for (b, k) in [(&self.source, "source"), (&self.group, "group")] {
-            if let Some(v) = b.active_id().filter(|v| v.as_str() != "*") {
+            if let Some(v) = selected(b) {
                 if c[k].as_str() != Some(v.as_str()) {
                     return false;
                 }
             }
         }
-        match self.kind.active_id().as_deref() {
-            Some("external")
-                if !c["externalProviders"]
-                    .as_array()
-                    .is_some_and(|v| !v.is_empty()) =>
+        match self.kind.selected() {
+            1 if c["externalProviders"]
+                .as_array()
+                .is_none_or(|v| v.is_empty()) =>
             {
                 return false
             }
-            Some("system")
-                if c["actual"] != "module"
-                    && !c["requiredBy"].as_array().is_some_and(|v| !v.is_empty()) =>
+            2 if c["actual"] != "module"
+                && c["requiredBy"].as_array().is_none_or(|v| v.is_empty()) =>
             {
                 return false
             }
@@ -420,6 +506,11 @@ impl Manager {
                 .any(|k| field(c, k).to_lowercase().contains(&q))
     }
     fn render(self: &Rc<Self>) {
+        let replace_focus = self
+            .owner
+            .upgrade()
+            .and_then(|w| gtk::prelude::GtkWindowExt::focus(&w.window))
+            .is_some_and(|f| self.pages.iter().any(|p| f.is_ancestor(p)));
         let selection = self.pending.borrow();
         self.queue.set_label(&format!(
             "{} · {}",
@@ -448,6 +539,14 @@ impl Manager {
                                 .as_str()
                                 .unwrap_or(t("применение недоступно", "apply unavailable"))
                         )))
+                    }
+                    if v["catalogSnapshot"] == true {
+                        p.append(&text(t("Показан снимок каталога поколения, не перечень установленных приложений.","Showing the generation catalog snapshot, not an installed-app inventory.")));
+                        self.link(
+                            p,
+                            t("Проверить службу снова", "Retry service"),
+                            |s| s.refresh(),
+                        )
                     }
                     let rows = v["cards"].as_array().unwrap();
                     let subset: Vec<_> = rows
@@ -518,6 +617,9 @@ impl Manager {
                 }
             }
         }
+        if replace_focus {
+            self.queue.grab_focus();
+        }
         if let Some(e) = self.storage_block.borrow().as_ref() {
             self.msg(&format!(
                 "{}: {e}",
@@ -563,10 +665,10 @@ impl Manager {
             "absent" => t("управляемой установки нет", "no managed installation"),
             _ => unknown,
         };
-        let flag = if c["declared"] == true {
-            t("есть декларация", "declared")
-        } else {
-            t("нет декларации", "not declared")
+        let flag = match c["declared"].as_bool() {
+            Some(true) => t("есть декларация", "declared"),
+            Some(false) => t("нет декларации", "not declared"),
+            None => t("декларация не проверена", "declaration unverified"),
         };
         outer.append(&text(&display(&format!(
             "{}: {} · {} · {}\n{}: {}  →  {}: {}\n{}: {}",
@@ -587,6 +689,53 @@ impl Manager {
                 .or_else(|| c["expected"].as_str().map(name))
                 .unwrap_or(t("нет", "none"))
         ))));
+        if let Some(version) = c["catalogVersion"].as_str().filter(|s| !s.is_empty()) {
+            outer.append(&text(&format!(
+                "{}: {}",
+                t("Версия в снимке каталога", "Catalog snapshot version"),
+                display(version)
+            )))
+        }
+        if let Some(reasons) = c["blocked"].as_array() {
+            for reason in reasons.iter().filter(|r| r["action"] == "remove") {
+                outer.append(&text(&format!(
+                    "{}: {}",
+                    t("Почему нельзя удалить", "Why removal is unavailable"),
+                    display(field(reason, "reason"))
+                )))
+            }
+        }
+        if let Some(app) = self.launchers.borrow().get(field(c, "id")) {
+            for (title, path) in &app.apps {
+                let label = format!("{}: {}", t("Открыть", "Open"), display(title));
+                let key = field(c, "id").to_owned();
+                let out = field(c, "storePath").to_owned();
+                let file = path.clone();
+                self.link(&outer, &label, move |s| {
+                    s.launch(key.clone(), out.clone(), file.clone())
+                });
+            }
+            if app.apps.is_empty() && !app.commands.is_empty() {
+                outer.append(&text(&format!(
+                    "{}: {}",
+                    t("Команды в терминале", "Terminal commands"),
+                    app.commands.join(", ")
+                )))
+            }
+        }
+        let providers = c["externalProviders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>();
+        if !providers.is_empty() {
+            outer.append(&text(&format!(
+                "{}: {}",
+                t("Внешние установки", "External installations"),
+                display(&providers.join(", "))
+            )))
+        }
         let detail = gtk::Expander::new(Some(t("Подробности", "Details")));
         let l = text(&display(
             &serde_json::to_string_pretty(c).unwrap_or_default(),
@@ -615,6 +764,41 @@ impl Manager {
         p.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     }
 
+    fn launch(self: &Rc<Self>, id: String, out: String, path: std::path::PathBuf) {
+        self.call(Request::Summary, move |s, r| {
+            let result = r.and_then(|v| {
+                if v["available"] != true
+                    || !m::cards(&v)?.iter().any(|c| {
+                        c["id"] == id
+                            && c["storePath"] == out
+                            && matches!(c["actual"].as_str(), Some("direct" | "module"))
+                    })
+                {
+                    return Err("active-launcher-changed".into());
+                }
+                let w = s.owner.upgrade().ok_or("window-closed")?;
+                if !(w.io.recheck_desktop)(&path)
+                    || path.parent()
+                        != Some(
+                            std::path::Path::new(&out)
+                                .join("share/applications")
+                                .as_path(),
+                        )
+                {
+                    return Err("active-launcher-changed".into());
+                }
+                let a = gio_unix::DesktopAppInfo::from_filename(&path)
+                    .filter(|a| a.should_show())
+                    .ok_or("launcher-unavailable")?;
+                a.launch(&[], gtk::gio::AppLaunchContext::NONE)
+                    .map_err(|_| "launch-failed".into())
+            });
+            match result {
+                Ok(()) => s.msg(t("Запрос запуска отправлен.", "Launch request sent.")),
+                Err(e) => s.msg(&err(&e)),
+            }
+        })
+    }
     fn commit_local(&self, p: Pending) -> bool {
         match p.save() {
             Ok(()) => {
@@ -660,9 +844,9 @@ impl Manager {
             self.prepare()
         }
     }
-    fn dialog(&self, title: &str) -> Option<(gtk::Dialog, gtk::Box)> {
+    fn dialog(&self, title: &str) -> Option<(gtk::Window, gtk::Box)> {
         let w = self.owner.upgrade()?;
-        let d = gtk::Dialog::builder()
+        let d = gtk::Window::builder()
             .transient_for(&w.window)
             .modal(true)
             .title(title)
@@ -671,12 +855,18 @@ impl Manager {
             .build();
         let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
         trim_margin(&body);
-        d.content_area().append(&scrolled(&body));
+        d.set_child(Some(&scrolled(&body)));
         Some((d, body))
     }
-    fn close_only(d: &gtk::Dialog) {
-        d.add_button(t("Закрыть", "Close"), gtk::ResponseType::Close);
-        d.connect_response(|d, _| d.close());
+    fn close_only(d: &gtk::Window, b: &gtk::Box) {
+        let weak = d.downgrade();
+        let close = button(t("Закрыть", "Close"), move || {
+            if let Some(d) = weak.upgrade() {
+                d.close()
+            }
+        });
+        b.append(&close);
+        d.set_default_widget(Some(&close));
         d.present();
     }
     fn queue_dialog(self: &Rc<Self>) {
@@ -724,26 +914,23 @@ impl Manager {
                         },
                     )
                 }
-                if matches!(
-                    stage.as_str(),
-                    "completed" | "cancelled" | "rolled-back" | "build-failed"
-                ) {
+                if m::can_detach(&Ok((stage.clone(), can)), self.submitted_here.get()) {
                     let dd = d.downgrade();
-                    self.link(
-                        &b,
-                        t("Закрыть этот план", "Dismiss this plan"),
-                        move |s| {
-                            if let Some(d) = dd.upgrade() {
-                                d.close()
-                            }
-                            let mut p = s.pending.borrow().clone();
-                            p.active = None;
-                            if s.commit_local(p) {
-                                s.tracking.take();
-                            }
-                            s.render()
-                        },
-                    )
+                    let plan = id.clone();
+                    let lbl = if stage == "prepared" {
+                        t(
+                            "Отвязать неподтверждённый план и просмотреть новый…",
+                            "Detach unsubmitted plan and review a new one…",
+                        )
+                    } else {
+                        t("Закрыть этот план", "Dismiss this plan")
+                    };
+                    self.link(&b, lbl, move |s| {
+                        if let Some(d) = dd.upgrade() {
+                            d.close()
+                        }
+                        s.detach(plan.clone())
+                    });
                 }
             }
         } else if !p.queue.is_empty() && !self.locked() {
@@ -773,22 +960,29 @@ impl Manager {
                 },
             );
         }
-        Self::close_only(&d)
+        Self::close_only(&d, &b)
     }
     fn history(self: &Rc<Self>) {
         let Some((d, b)) = self.dialog(t("История", "History")) else {
             return;
         };
-        if let Some((s, _)) = self.tracking.borrow().as_ref() {
-            b.append(&text(stage_name(s)))
-        } else if let Some(s) = self.previous.borrow().as_ref() {
-            b.append(&text(stage_name(s)))
-        } else {
+        let p = self.pending.borrow();
+        if p.history.is_empty() {
             b.append(&text(t(
-                "Подтверждённых результатов в этом окне пока нет.",
-                "No verified result in this window yet.",
+                "Нет сохранённых проверенных итогов.",
+                "No saved verified results.",
             )))
+        } else {
+            for (id, st, when) in p.history.iter().rev() {
+                b.append(&text(&format!(
+                    "{} · {} · {} (Unix)",
+                    stage_name(st),
+                    display(id),
+                    when
+                )))
+            }
         }
+        drop(p);
         let dd = d.downgrade();
         self.link(
             &b,
@@ -802,7 +996,7 @@ impl Manager {
                 }
             },
         );
-        Self::close_only(&d)
+        Self::close_only(&d, &b)
     }
     fn diagnostics(self: &Rc<Self>) {
         let Some((d, b)) = self.dialog(t("Диагностика", "Diagnostics")) else {
@@ -833,7 +1027,7 @@ impl Manager {
                 s.refresh()
             },
         );
-        Self::close_only(&d)
+        Self::close_only(&d, &b)
     }
     fn prepare(self: &Rc<Self>) {
         if self.locked() || self.pending.borrow().queue.is_empty() {
@@ -908,36 +1102,42 @@ impl Manager {
             l.set_selectable(true);
             b.append(&l)
         }
-        let yes = d.add_button(
-            t("Подтвердить и авторизоваться", "Confirm and authorize"),
-            gtk::ResponseType::Accept,
-        );
-        d.add_button(t("Отказаться", "Decline"), gtk::ResponseType::Cancel);
-        d.set_default_response(gtk::ResponseType::Cancel);
+        let yes =
+            gtk::Button::with_label(t("Подтвердить и авторизоваться", "Confirm and authorize"));
+        let decline = gtk::Button::with_label(t("Отказаться", "Decline"));
+        d.set_default_widget(Some(&decline));
+        b.append(&decline);
+        b.append(&yes);
         if shared || v["sharedSource"] == true {
             let consent = gtk::CheckButton::with_label(t(
                 "Согласен на изменения общего источника и затронутых пакетов",
                 "I agree to change the shared source and affected packages",
             ));
             yes.set_sensitive(false);
-            consent.connect_toggled(move |c| yes.set_sensitive(c.is_active()));
+            let approve = yes.clone();
+            consent.connect_toggled(move |c| approve.set_sensitive(c.is_active()));
             b.append(&consent)
         }
         let weak = Rc::downgrade(self);
         let handled = Rc::new(Cell::new(false));
         let hr = handled.clone();
         let id = k.clone();
-        d.connect_response(move |d, r| {
-            if hr.replace(true) {
+        let dialog = d.downgrade();
+        yes.connect_clicked(move |btn| {
+            if !btn.is_sensitive() || hr.replace(true) {
                 return;
             }
-            d.close();
+            if let Some(d) = dialog.upgrade() {
+                d.close()
+            }
             if let Some(s) = weak.upgrade() {
-                if r == gtk::ResponseType::Accept {
-                    s.apply(id.clone())
-                } else {
-                    s.refuse(id.clone())
-                }
+                s.apply(id.clone())
+            }
+        });
+        let dialog = d.downgrade();
+        decline.connect_clicked(move |_| {
+            if let Some(d) = dialog.upgrade() {
+                d.close()
             }
         });
         let weak = Rc::downgrade(self);
@@ -969,8 +1169,10 @@ impl Manager {
             self.render();
             return;
         }
+        self.submitted_here.set(true);
         self.call(Request::Apply(k.clone()), move |s, r| {
             s.busy.set(false);
+            s.status_epoch.set(s.status_epoch.get() + 1);
             match r.and_then(|v| m::stage(&v, &k)) {
                 Ok((stage, can)) => s.observed(&stage, can),
                 Err(e) => {
@@ -992,6 +1194,7 @@ impl Manager {
         if self.busy.replace(true) {
             return;
         }
+        self.status_epoch.set(self.status_epoch.get() + 1);
         self.call(Request::Cancel(k.clone()), move |s, r| {
             s.busy.set(false);
             match r.and_then(|v| m::stage(&v, &k)) {
@@ -1004,12 +1207,25 @@ impl Manager {
             }
         })
     }
+    fn detach(self: &Rc<Self>, id: String) {
+        if self.busy.replace(true) {
+            return;
+        }
+        self.status_epoch.set(self.status_epoch.get() + 1);
+        self.call(Request::Status(id.clone()),move|s,r|{s.busy.set(false);if s.pending.borrow().active.as_deref()!=Some(&id){return}
+          let status=r.and_then(|v|m::stage(&v,&id));
+          if m::can_detach(&status,s.submitted_here.get()) {let mut p=s.pending.borrow().clone();p.active=None;if s.commit_local(p){s.tracking.take();s.submitted_here.set(false);s.msg(t("Ссылка на план удалена. Система не изменена этой командой; новый план требует просмотра.","Tracking link cleared. This command made no system change; a new plan requires review."));}s.render();}
+          else {match status{Ok((st,can))=>s.observed(&st,can),Err(e)=>s.msg(&err(&e))}}
+        });
+    }
     fn status(self: &Rc<Self>) {
         let Some(k) = self.pending.borrow().active.clone() else {
             return;
         };
+        let epoch = self.status_epoch.get() + 1;
+        self.status_epoch.set(epoch);
         self.call(Request::Status(k.clone()), move |s, r| {
-            if s.pending.borrow().active.as_deref() != Some(&k) {
+            if s.status_epoch.get() != epoch || s.pending.borrow().active.as_deref() != Some(&k) {
                 return;
             }
             match r.and_then(|v| m::stage(&v, &k)) {
@@ -1038,18 +1254,28 @@ impl Manager {
     fn observed(self: &Rc<Self>, st: &str, can: bool) {
         let before = self.tracking.replace(Some((st.into(), can)));
         self.msg(stage_name(st));
-        if st == "completed" && !self.pending.borrow().queue.is_empty() {
-            let mut p = self.pending.borrow().clone();
-            p.queue.clear();
-            self.commit_local(p);
-        }
         let transient = matches!(st, "building" | "committing" | "verifying");
-        if !transient {
-            self.previous.replace(Some(st.to_owned()));
+        if !transient && st != "prepared" {
+            let mut p = self.pending.borrow().clone();
+            if let Some(id) = p.active.clone() {
+                if !p.history.iter().any(|(k, s, _)| *k == id && s == st) {
+                    if p.history.len() == 50 {
+                        p.history.remove(0);
+                    }
+                    let when = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |t| t.as_secs());
+                    p.history.push((id, st.to_owned(), when));
+                    if st == "completed" {
+                        p.queue.clear();
+                    }
+                    self.commit_local(p);
+                }
+            }
         }
         if transient {
             self.later()
-        } else if st == "completed" && !before.is_some_and(|(s, _)| s == st) {
+        } else if st == "completed" && before.is_none_or(|(s, _)| s != st) {
             self.refresh()
         }
         self.render()

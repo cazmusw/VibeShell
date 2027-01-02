@@ -45,3 +45,5 @@ pub struct Catalogue {
 mod system_bus;
 pub mod system_model;
 mod system_pending;
+
+mod system_launch;

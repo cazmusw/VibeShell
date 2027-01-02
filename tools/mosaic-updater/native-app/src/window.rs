@@ -216,6 +216,16 @@ impl Window {
             let owner = Rc::downgrade(&w);
             action.connect_activate(move |_, _| {
                 if let Some(w) = owner.upgrade() {
+                    if w.modes.visible_child_name().as_deref() == Some("system") {
+                        if let Some(m) = w.manager.borrow().as_ref() {
+                            match key {
+                                "overview" => m.select(0),
+                                "changes" => m.show_queue(),
+                                _ => {}
+                            }
+                        }
+                        return;
+                    }
                     w.navigate(key)
                 }
             });
@@ -1771,6 +1781,82 @@ mod tests {
         w.restore_review();
         activate_dialog("confirm-file");
         assert_eq!(fs::read(&path).unwrap(), raw.as_bytes());
+        // Exercise the new system landing page in the existing installed-package VM
+        // gate, independently from the legacy project editor assertions above.
+        w.show_system();
+        let m = w.manager.borrow().as_ref().unwrap().clone();
+        let book = m.test_notebook();
+        assert_eq!(book.n_pages(), 3);
+        assert_eq!(book.tab_pos(), gtk::PositionType::Top);
+        let old_dpi = settings.gtk_xft_dpi();
+        let lang = t("ru", "en");
+        for pct in [100, 125, 150, 200] {
+            let dpi = 96 * 1024 * pct / 100;
+            settings.set_gtk_xft_dpi(dpi);
+            for (width, height) in [(640, 480), (800, 600), (990, 700), (1280, 800)] {
+                w.window.set_default_size(width, height);
+                spin(|| {
+                    w.window.width() == width
+                        && w.window.height() == height
+                        && m.root.is_mapped()
+                        && book.is_mapped()
+                });
+                assert_eq!(settings.gtk_xft_dpi(), dpi);
+                for (n, key) in ["system-catalog", "system-installed", "system-updates"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let detailed = format!("win.{key}");
+                    assert!(!app.accels_for_action(&detailed).is_empty());
+                    w.window.lookup_action(key).unwrap().activate(None);
+                    spin(|| book.current_page() == Some(n as u32));
+                    let page = book.nth_page(Some(n as u32)).unwrap();
+                    let label = book
+                        .tab_label(&page)
+                        .unwrap()
+                        .downcast::<gtk::Label>()
+                        .unwrap();
+                    spin(|| {
+                        label.is_mapped()
+                            && label.width() > 0
+                            && label.layout().pixel_size().0 <= label.width() + 1
+                    });
+                    assert_eq!(label.layout().line_count(), 1);
+                    assert!(!label.wraps());
+                    let bounds = label.compute_bounds(&w.window).unwrap();
+                    assert!(
+                        bounds.x() >= 0.0 && bounds.x() + bounds.width() <= width as f32 + 1.0,
+                        "tab clipped at {width}/{pct}/{lang}: {bounds:?}"
+                    );
+                }
+                w.window.lookup_action("search").unwrap().activate(None);
+                spin(|| {
+                    gtk::prelude::GtkWindowExt::focus(&w.window).is_some_and(|f| {
+                        f == m.search.clone().upcast::<gtk::Widget>() || f.is_ancestor(&m.search)
+                    })
+                });
+                assert!(w.window.child_focus(gtk::DirectionType::TabForward));
+                assert!(gtk::prelude::GtkWindowExt::focus(&w.window)
+                    .is_some_and(|f| f.is_ancestor(&m.root)));
+                if (width == 640 && pct == 200) || (width == 1280 && pct == 100) {
+                    if let Some(dir) = std::env::var_os("MOSAIC_VM_CAPTURES") {
+                        let case = format!("manager-{lang}-{width}-{pct}pct");
+                        let node = fresh_window_frame(&w.window, width, height, &case);
+                        let rect = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+                        let texture = w
+                            .window
+                            .renderer()
+                            .unwrap()
+                            .render_texture(&node, Some(&rect));
+                        texture
+                            .save_to_png(Path::new(&dir).join(format!("{case}.png")))
+                            .unwrap();
+                    }
+                }
+                eprintln!("system manager mapped: {lang} {width}x{height}, font DPI {pct}%, surface device scale {}, three tabs and keyboard focus",w.window.scale_factor());
+            }
+        }
+        settings.set_gtk_xft_dpi(old_dpi);
         w.window.close();
     }
 }
